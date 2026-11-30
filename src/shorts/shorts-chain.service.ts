@@ -31,9 +31,8 @@ import { ShortsScope } from './shorts-metadata.service';
 import { ShortsNodeAccessService } from './shorts-node-access.service';
 import {
   ShortsRelease,
-  shortsConfigJson,
   loadShortsRelease,
-  shortsArtifact,
+  loadShortsArtifact,
   shortsLikeMode,
   assertActiveShortsContract,
   assertShortsReleaseConfig,
@@ -114,26 +113,15 @@ export class ShortsChainService
   }
   async onModuleInit() {
     assertShortsEnvironment();
-    const {
-      SHORTS_OPERATOR_KEY_FILE,
-      SHORTS_DEPLOYMENT_FILE,
-      SHORTS_CONTRACT_ARTIFACT,
-    } = process.env;
+    const { SHORTS_OPERATOR_KEY_FILE } = process.env;
     if (this.sharedReceipts && SHORTS_OPERATOR_KEY_FILE)
       throw new Error('Mount the operator key only in the isolated publisher');
     if (process.env.NODE_ENV === 'production' && !this.sharedReceipts)
       throw new Error('Hosted Shorts require shared publishing');
-    if (
-      (!this.sharedReceipts && !SHORTS_OPERATOR_KEY_FILE) ||
-      !SHORTS_DEPLOYMENT_FILE ||
-      !SHORTS_CONTRACT_ARTIFACT
-    )
-      throw new Error('Missing testnet contract configuration');
+    if (!this.sharedReceipts && !SHORTS_OPERATOR_KEY_FILE)
+      throw new Error('Missing local testnet operator key');
     const deployment = await loadShortsRelease();
-    this.artifact = shortsArtifact(
-      await shortsConfigJson(SHORTS_CONTRACT_ARTIFACT),
-      deployment,
-    );
+    this.artifact = await loadShortsArtifact(deployment);
     this.release = deployment;
     const localAccount = this.sharedReceipts
       ? undefined

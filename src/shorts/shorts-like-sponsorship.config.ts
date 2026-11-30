@@ -3,7 +3,7 @@ import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
 import {
   loadShortsRelease,
   ShortsRelease,
-  shortsArtifact,
+  loadShortsArtifact,
   ShortsArtifact,
   shortsConfigJson,
 } from './shorts-release';
@@ -51,10 +51,7 @@ export async function likeSponsorConfig(
     throw new Error('Sponsorship requires authenticated testnet Shorts');
   }
   const release = await loadShortsRelease(env);
-  const artifact = shortsArtifact(
-    await shortsConfigJson(env.SHORTS_CONTRACT_ARTIFACT),
-    release,
-  );
+  const artifact = await loadShortsArtifact(release, env);
   const config = await shortsConfigJson(env.SHORTS_LIKE_SPONSOR_POLICY_FILE);
   const policy = likeSponsorshipPolicy(config);
   if (

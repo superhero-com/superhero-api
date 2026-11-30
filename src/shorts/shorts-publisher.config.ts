@@ -1,12 +1,13 @@
 import { isAbsolute } from 'node:path';
 import { publishingPolicy } from './shorts-publication-transaction';
+import { shortsPublicConfigFile } from './shorts-public-config';
 import type { PublishingDeployment } from './shorts-publication-boundary.service';
 import {
   ShortsRelease,
   ShortsArtifact,
   shortsConfigJson,
   loadShortsRelease,
-  shortsArtifact,
+  loadShortsArtifact,
 } from './shorts-release';
 
 export const publisherJson = shortsConfigJson;
@@ -36,7 +37,7 @@ async function deploymentForRelease(
     sourceHash: release.sourceHash,
     operator: release.operator,
     policy: publishingPolicy(
-      await publisherJson(env.SHORTS_PUBLISHING_POLICY_FILE),
+      await publisherJson(shortsPublicConfigFile('publishingPolicy', env)),
     ),
   };
 }
@@ -67,10 +68,7 @@ export async function shortsPublisherConfig(
     );
   const release = await loadShortsRelease(env);
   const deployment = await deploymentForRelease(release, env);
-  const artifact = shortsArtifact(
-    await publisherJson(env.SHORTS_CONTRACT_ARTIFACT),
-    release,
-  );
+  const artifact = await loadShortsArtifact(release, env);
   if (!isAbsolute(env.SHORTS_OPERATOR_KEY_FILE || ''))
     throw new Error('Mount the dedicated publisher key');
   if (

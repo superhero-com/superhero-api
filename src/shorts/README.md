@@ -31,7 +31,7 @@ An opt-in NestJS feature module connected to a real æternity testnet contract. 
 
 ## Database migrations
 
-Run all API migrations before enabling Shorts. Each feature group creates its schema in one TypeORM migration. Deploy a fresh contract with import mode disabled and mount its release manifest and compiled artifact. All Shorts data belongs to that contract. Original MP4 or MOV uploads use shared storage and the adaptive media worker.
+Run all API migrations before enabling Shorts. Each feature group creates its schema in one TypeORM migration. Select the bundled release for the intended network, or explicitly configure a verified fresh deployment with import mode disabled. All Shorts data belongs to that contract. Original MP4 or MOV uploads use shared storage and the adaptive media worker.
 
 ## Enable on staging
 
@@ -44,9 +44,9 @@ The normal API entrypoint supports a **single testnet staging instance** with
 Node 22.13+, `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`,
 `NODE_ENV=production` and `SHORTS_WEB_ORIGIN` set to the exact HTTPS website origin.
 The hosted API uses PostgreSQL and private S3 and must not set `SHORTS_DATA_DIR`.
-Decoding runs in the separate media worker. Mount the contract artifact,
-versioned release manifest and publishing-policy file using the paths in
-`shorts.env.example`. Mount the dedicated operator key only in the separate
+Decoding runs in the separate media worker. `AE_NETWORK_ID` selects the bundled
+contract artifact, versioned release manifest and publishing policy. The three
+file variables in `shorts.env.example` are optional overrides. Mount the dedicated operator key only in the separate
 [publisher process](PUBLISHER.md). Both local demo flags must be `0`; hosted startup rejects them.
 
 ### Media deployment
@@ -58,9 +58,29 @@ database login and signing key on the API side.
 
 ### Contract release identity
 
-`SHORTS_DEPLOYMENT_FILE` must contain the following versioned public manifest.
-Mount the same file read-only in the API, setup command and publisher. The node
-origin comes from this file; the API no longer silently uses a hardcoded node.
+The repository ships [mainnet](releases/mainnet/release.json) and
+[testnet](releases/testnet/release.json) identities, one shared
+[contract artifact](releases/artifacts/Shorts.json), and a publishing policy for
+each network. `AE_NETWORK_ID=ae_mainnet` or `AE_NETWORK_ID=ae_uat` selects them.
+There is no implicit network fallback. Nest copies these JSON files into the
+production build, so lookup works independently of the working directory.
+
+The mainnet identity is available for integration, but the existing mainnet
+runtime guards and feature flags still apply. Bundling configuration does not
+start services, enroll database roles, enable sponsorship or change contract
+write switches. The deployed contract's policy remains authoritative.
+
+The API, setup command and publisher must use the same release and policy.
+Their public configuration requires no external mounts by default. Existing
+deployments with custom identities or spending limits can retain the optional
+`SHORTS_DEPLOYMENT_FILE`, `SHORTS_CONTRACT_ARTIFACT` and
+`SHORTS_PUBLISHING_POLICY_FILE` overrides. An invalid override fails instead of
+falling back. Remove an override only after reconciling it with the bundled
+identity and enrolled database policy; existing bindings are not rewritten.
+Standalone media services retain their own deployment configuration.
+
+An external `SHORTS_DEPLOYMENT_FILE` must contain this versioned manifest. The node
+origin comes from the selected manifest; the API does not silently override it.
 The publisher's optional `SHORTS_PUBLISHER_NODE_URL` must match it exactly.
 HTTPS is required in production. Plain HTTP loopback is accepted only outside
 production for local tests. Configuration files must be absolute regular files,
@@ -81,7 +101,7 @@ not symlinks, and no larger than 1 MiB.
   "bytecodeHash": "<64 lowercase hex characters>",
   "aciHash": "<64 lowercase hex characters>",
   "likeFeeAetto": "0",
-  "treasuryBps": 2000
+  "treasuryBps": 0
 }
 ```
 
@@ -92,16 +112,20 @@ of `JSON.stringify(artifact.aci)` encoded as UTF-8, preserving array and propert
 order. Whitespace in the enclosing artifact file does not affect it. All digests
 use lowercase hex. `likeFeeAetto` is an exact integer string; `treasuryBps` uses
 10,000 basis points. The canonical wire manifest contains `previousContract: null`.
+The bundled nonpayable release keeps `treasury` as an operator-address alias for
+wire compatibility, with both economics fields zero; the contract has no treasury
+or rewards mechanism.
 
 The website independently pins the **normalized** manifest using
 `VITE_SHORTS_RELEASE_HASH`. After building the API, calculate the public value
-from the reviewed local file (with `SHORTS_DEPLOYMENT_FILE` already set):
+from the selected bundle or explicit override (with `AE_NETWORK_ID` set):
 
 ```sh
 node <<'NODE'
 const { shortsConfigJson, shortsRelease, releaseHash } = require('./dist/shorts/shorts-release');
+const { shortsPublicConfigFile } = require('./dist/shorts/shorts-public-config');
 (async () => {
-  const release = shortsRelease(await shortsConfigJson(process.env.SHORTS_DEPLOYMENT_FILE));
+  const release = shortsRelease(await shortsConfigJson(shortsPublicConfigFile('deployment')));
   console.log('VITE_SHORTS_RELEASE_HASH=' + releaseHash(JSON.stringify(release)));
 })().catch(() => { console.error('Invalid release manifest'); process.exitCode = 1; });
 NODE
@@ -124,7 +148,7 @@ preparing a signature. A mismatch fails closed.
 
 The manifest is trusted deployment configuration, not a digital signature or
 proof that an ABI was compiled from its declared source. Protect it through the
-release process and read-only mounts. The current runtime still rejects mainnet
+release process and immutable runtime files. The current runtime still rejects mainnet
 and non-default middleware. Sponsorship requires the verified nonpayable Like
 entrypoint and a live zero Like fee. Changing a manifest alone cannot change
 the deployed contract's behavior.

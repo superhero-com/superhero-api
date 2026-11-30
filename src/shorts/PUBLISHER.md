@@ -26,19 +26,21 @@ distributed ingress and capacity validation remain incomplete.
    to the publication journal, accounts, deployment bindings or principals. The
    publisher needs no access to any other application table. See
    [the database boundary](PUBLISHER-AUTHORITY.md) for required grants and checks.
-2. Copy [publisher-policy.example.json](publisher-policy.example.json). Choose the
-   spending and queue limits, then mount the **same policy file** in the API and
-   publisher. Amounts are integer aettos (1 AE = 10^18 aettos); the example permits
-   at most 0.002 AE per transaction and reserves up to 0.01 AE over 24 hours.
+2. Use the publishing policy bundled for `AE_NETWORK_ID`, or override
+   `SHORTS_PUBLISHING_POLICY_FILE` with reviewed custom limits. The API, setup
+   command and publisher must select the **same policy**. Amounts are integer
+   aettos (1 AE = 10^18 aettos); the bundled defaults and
+   [publisher-policy.example.json](publisher-policy.example.json) permit
+   at most 0.002 AE per transaction and reserve up to 0.01 AE over 24 hours.
    Reservations include the maximum declared gas and unresolved older transactions.
-   Prepare the [versioned release manifest](README.md#contract-release-identity)
-   and mount the same reviewed identity in setup, the API and publisher. Legacy
+   Select the same [versioned release](README.md#contract-release-identity)
+   in setup, the API and publisher. Legacy
    deployment receipts need the additional fields; they are not inferred from
    live chain responses or accepted with missing ABI/treasury commitments.
 3. With the migration login, run the setup command once using an explicit env file.
    It needs `ENABLE_SHORTS=true`, `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`,
-   `DB_*`, the absolute `SHORTS_DEPLOYMENT_FILE` and `SHORTS_PUBLISHING_POLICY_FILE`,
-   plus `SHORTS_PUBLISHER_API_ROLE` and `SHORTS_PUBLISHER_DB_ROLE`. Do **not** provide
+   `DB_*`, plus `SHORTS_PUBLISHER_API_ROLE` and `SHORTS_PUBLISHER_DB_ROLE`.
+   Public release, artifact and policy file overrides are optional. Do **not** provide
    `SHORTS_OPERATOR_KEY_FILE` to setup. The command initializes immutable bindings
    and enrolls the pre-created logins; it does not create passwords or transfer AE.
    Apply `1791763222001-ShortsUploadAdmission` first. Setup grants the API read access
@@ -53,9 +55,9 @@ distributed ingress and capacity validation remain incomplete.
    node --env-file=/secure/publisher-setup.env dist/shorts/publisher-setup-main
    ```
 
-4. On the hosted API, remove `SHORTS_OPERATOR_KEY_FILE` and its key mount. Set
-   `SHORTS_PUBLISHING_POLICY_FILE`, preserve its public deployment/artifact files,
-   and use the enrolled API database login. Excessive grants or a mismatched policy
+4. On the hosted API, remove `SHORTS_OPERATOR_KEY_FILE` and its key mount. Select
+   the same network and public configuration as setup, and use the enrolled API
+   database login. Excessive grants or a mismatched policy
    stop startup. No runtime service should use the migration-owner login.
 5. Copy [publisher.env.example](publisher.env.example) into a private deployment
    environment. Use the separate publisher database login. Its operator key JSON

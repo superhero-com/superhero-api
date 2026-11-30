@@ -3,12 +3,13 @@ import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
+import { shortsPublicConfigFile } from './shorts-public-config';
 import {
   ShortsContractPolicy,
   shortsContractPolicy,
 } from './shorts-contract-policy';
 
-/** Public release identity, mounted independently of the compiled artifact. */
+/** Reviewed public release identity, checked against the compiled artifact. */
 export interface ShortsArtifactIdentity {
   compiler: string;
   sourceHash: string;
@@ -167,16 +168,26 @@ export function assertSupportedShortsRelease(
     throw new Error('Shorts release middleware does not match the indexer');
 }
 
-/** All service roles consume the same reviewed manifest; no ambient config imports. */
+/** All API-side roles select the same manifest without loading ambient dotenv. */
 export async function loadShortsRelease(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ShortsRelease> {
   const release = shortsRelease(
-    await shortsConfigJson(env.SHORTS_DEPLOYMENT_FILE),
+    await shortsConfigJson(shortsPublicConfigFile('deployment', env)),
     env.NODE_ENV !== 'production',
   );
   assertSupportedShortsRelease(release, env);
   return release;
+}
+
+export async function loadShortsArtifact(
+  release: ShortsArtifactIdentity,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ShortsArtifact> {
+  return shortsArtifact(
+    await shortsConfigJson(shortsPublicConfigFile('artifact', env)),
+    release,
+  );
 }
 
 export function shortsArtifact(

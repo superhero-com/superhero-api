@@ -3,6 +3,7 @@ import { Injectable, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AccountMemory } from '@aeternity/aepp-sdk';
 import { readFileSync } from 'node:fs';
+import { loadShortsRelease } from './shorts-release';
 
 /** Local operator console. Business rules remain in the running Shorts module. */
 @Injectable()
@@ -39,9 +40,7 @@ class ShortsOperatorClient {
       return result;
     };
     const cfg = await request('/config');
-    const deployment = JSON.parse(
-      readFileSync(process.env.SHORTS_DEPLOYMENT_FILE, 'utf8'),
-    );
+    const deployment = await loadShortsRelease();
     if (
       cfg.network !== 'ae_uat' ||
       cfg.operator !== account.address ||

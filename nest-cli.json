@@ -5,6 +5,7 @@
   "compilerOptions": {
     "deleteOutDir": true,
     "assets": [
+      { "include": "shorts/releases/**/*.json", "outDir": "dist" },
       { "include": "profile-media/image-worker.cjs", "outDir": "dist" },
       { "include": "profile-media/image-worker.cjs", "outDir": "dist/src" },
       { "include": "../views/**/*", "outDir": "dist/views" },
