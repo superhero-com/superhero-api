@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { Token } from '@/tokens/entities/token.entity';
 import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
 import tgrConfig from '../config/tgr.config';
+import { CommunityRoom } from '../entities/community-room.entity';
 import { RoomMembership } from '../entities/room-membership.entity';
 import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { groupIdFor } from '../nostr/group-id';
@@ -123,6 +124,8 @@ export class ReconciliationService {
     private readonly config: ConfigType<typeof tgrConfig>,
     @InjectRepository(RoomRetiredPubkey)
     private readonly retiredRepo: Repository<RoomRetiredPubkey>,
+    @InjectRepository(CommunityRoom)
+    private readonly communityRoomRepo: Repository<CommunityRoom>,
   ) {}
 
   /** Reset the rotating cursor (tests). */
@@ -253,6 +256,10 @@ export class ReconciliationService {
     // do NOT open a second socket; the read helper is owned by Task 07.
     const relayMembers = await this.relay.fetchGroupMembers(groupId);
 
+    // Before the rows: a moderator `39001` lists already has role='admin' in
+    // them, so the converge keeps it.
+    const relayAdmins = await this.fetchRelayAdmins(groupId, saleAddress);
+
     // Read before the rows, so a row that uses a retired key took it after the
     // retirement and the entry is obsolete.
     const retired = await this.retiredRepo.find({
@@ -368,16 +375,19 @@ export class ReconciliationService {
       });
     }
 
-    // Admin-set self-heal (Task 08 converge). The relay's authoritative roles are
-    // served on `39001`; this task does not read `39001` separately, so we let the
-    // converge fall back to its own admin-aware diff (it filters non-admin pubkeys
-    // and never demotes the bot). Idempotent: equal sets enqueue nothing.
-    try {
-      await this.roomAdmins.convergeRoomAdmins(saleAddress);
-    } catch (error: any) {
-      this.logger.warn(
-        `convergeRoomAdmins(${saleAddress}) failed: ${error?.message ?? error}`,
-      );
+    // Admin-set self-heal (Task 08 converge); equal sets enqueue nothing.
+    if (relayAdmins) {
+      try {
+        await this.roomAdmins.convergeRoomAdmins(
+          saleAddress,
+          [...relayAdmins],
+          await this.moderatorPubkeys(saleAddress, rows),
+        );
+      } catch (error: any) {
+        this.logger.error(
+          `convergeRoomAdmins(${saleAddress}) failed: ${error?.message ?? error}`,
+        );
+      }
     }
 
     // Freshness (req §5): stamp every row of this room reconciled-now.
@@ -442,6 +452,41 @@ export class ReconciliationService {
       return true; // unknown height → be conservative, keep the member
     }
     return row.held_until_height > current;
+  }
+
+  /** `null` on a failed read: skip the admin converge, still reconcile members. */
+  private async fetchRelayAdmins(
+    groupId: string,
+    saleAddress: string,
+  ): Promise<Set<string> | null> {
+    try {
+      return await this.relay.fetchGroupAdmins(groupId);
+    } catch (error: any) {
+      this.logger.error(
+        `fetchGroupAdmins(${saleAddress}) failed: ${error?.message ?? error}`,
+      );
+      return null;
+    }
+  }
+
+  /** Muted moderators are left out, so they lose relay admin in the room. */
+  private async moderatorPubkeys(
+    saleAddress: string,
+    rows: RoomMembership[],
+  ): Promise<string[]> {
+    const moderators = rows.filter(
+      (row) => row.role === 'admin' && row.member_pubkey,
+    );
+    if (moderators.length === 0) {
+      return [];
+    }
+    const room = await this.communityRoomRepo.findOne({
+      where: { sale_address: saleAddress },
+    });
+    const muted = new Set(room?.muted ?? []);
+    return moderators
+      .filter((row) => !muted.has(row.member_address))
+      .map((row) => row.member_pubkey);
   }
 
   /** Read tip height via SyncState (`id='global'`); `null` on any failure. */

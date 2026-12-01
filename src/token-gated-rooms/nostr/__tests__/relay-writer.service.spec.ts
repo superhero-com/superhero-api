@@ -387,6 +387,49 @@ describe('RelayWriterService against a NIP-42 relay', () => {
       expect((writer as any).relay.openSubs.size).toBe(0);
     }, 15_000);
 
+    it('collects 39001 admins with a 39001 REQ, not the 39002 members', async () => {
+      const admin = getPublicKey(generateSecretKey());
+      await start({
+        onReq: (send, subId, [filter]) => {
+          if ((filter.kinds as number[])[0] === 39001) {
+            const event = finalizeEvent(
+              {
+                kind: 39001,
+                created_at: Math.floor(Date.now() / 1000),
+                tags: [
+                  ['d', groupOf(filter)],
+                  ['p', admin, 'Admin'],
+                ],
+                content: '',
+              },
+              generateSecretKey(),
+            );
+            send(['EVENT', subId, event]);
+          }
+          send(['EOSE', subId]);
+        },
+      });
+      await healthy();
+
+      await expect(writer.fetchGroupAdmins('ct_room')).resolves.toEqual(
+        new Set([admin]),
+      );
+      await expect(writer.fetchGroupMembers('ct_room')).resolves.toEqual(
+        new Set(),
+      );
+      expect((writer as any).relay.openSubs.size).toBe(0);
+    });
+
+    it('marks the relay down when an admin read times out', async () => {
+      await start({ onReq: () => undefined });
+      await healthy();
+
+      await expect(writer.fetchGroupAdmins('ct_room')).rejects.toThrow(
+        'Relay admin read timed out',
+      );
+      expect(writer.isHealthy()).toBe(false);
+    }, 15_000);
+
     it('reconnects after a read times out, like after a publish timeout', async () => {
       await start({ onReq: () => undefined });
       await healthy();
