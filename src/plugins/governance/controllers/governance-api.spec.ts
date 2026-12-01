@@ -7,8 +7,10 @@ import {
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import { GovernanceDelegationService } from '../services/governance-delegation.service';
 import { GovernanceVoteService } from '../services/governance-vote.service';
 import { GovernancePowerService } from '../services/governance-power.service';
+import { GovernanceDelegationsController } from './governance-delegations.controller';
 import { GovernanceVotesController } from './governance-votes.controller';
 import { GovernancePowerController } from './governance-power.controller';
 
@@ -18,21 +20,28 @@ const POLL = 'ct_DpHEeG2CWryVENFXmpzeCWWic3gaqTvryHYZF9oj4GoR7ofMr';
 describe('Governance API', () => {
   let app: INestApplication;
   const votes = { findAll: jest.fn(), findOne: jest.fn() };
+  const delegations = { findAll: jest.fn(), findHistoryByAccount: jest.fn() };
   const power = { getPollPower: jest.fn(), getDelegatedPower: jest.fn() };
   const get = (path: string) => request(app.getHttpServer()).get(path);
 
   beforeEach(async () => {
     jest.resetAllMocks();
     votes.findAll.mockResolvedValue({ items: [], meta: {} });
+    delegations.findAll.mockResolvedValue({ items: [], meta: {} });
     votes.findOne.mockResolvedValue({ poll: {}, votes: [] });
     power.getPollPower.mockResolvedValue({ poll_address: POLL });
     power.getDelegatedPower.mockResolvedValue({ account: ACCOUNT });
 
     const module = await Test.createTestingModule({
       imports: [CacheModule.register()],
-      controllers: [GovernanceVotesController, GovernancePowerController],
+      controllers: [
+        GovernanceVotesController,
+        GovernancePowerController,
+        GovernanceDelegationsController,
+      ],
       providers: [
         { provide: GovernanceVoteService, useValue: votes },
+        { provide: GovernanceDelegationService, useValue: delegations },
         { provide: GovernancePowerService, useValue: power },
       ],
     }).compile();
@@ -76,6 +85,33 @@ describe('Governance API', () => {
       await get(`/governance/votes?${query}`).expect(400);
     }
     expect(votes.findAll).not.toHaveBeenCalled();
+  });
+
+  it('rejects an out-of-range page or limit on both list routes', async () => {
+    for (const path of ['/governance/votes', '/governance/delegations']) {
+      for (const query of [
+        'limit=101',
+        'limit=10000000',
+        'limit=0',
+        'limit=-1',
+        'page=0',
+      ]) {
+        await get(`${path}?${query}`).expect(400);
+      }
+    }
+    expect(votes.findAll).not.toHaveBeenCalled();
+    expect(delegations.findAll).not.toHaveBeenCalled();
+
+    await get('/governance/votes?page=2&limit=100').expect(200);
+    expect(votes.findAll).toHaveBeenLastCalledWith(
+      { page: 2, limit: 100 },
+      { status: undefined, author: undefined },
+    );
+    await get('/governance/delegations?page=2&limit=1').expect(200);
+    expect(delegations.findAll).toHaveBeenLastCalledWith(
+      { page: 2, limit: 1 },
+      false,
+    );
   });
 
   it('serves poll detail and poll power under the same poll path', async () => {
