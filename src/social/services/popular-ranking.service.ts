@@ -24,6 +24,7 @@ import {
 } from '@/plugins/popular-ranking.interface';
 import { POPULAR_RANKING_CONTRIBUTOR } from '@/plugins/plugin.tokens';
 import type { PostLanguageFilter } from '../utils/post-language.util';
+import { paginateByAuthorDiversity } from '../utils/author-diversity-pagination';
 
 export type PopularWindow = '24h' | '7d' | 'all';
 
@@ -202,36 +203,6 @@ export class PopularRankingService implements OnModuleDestroy {
     return `${'type' in item ? item.type : 'post'}:${item.id}`;
   }
 
-  private diversifyRankedItems<T extends Post | PopularRankingContentItem>(
-    items: T[],
-    limit: number,
-  ): T[] {
-    if (!POPULAR_RANKING_CONFIG.AUTHOR_DIVERSITY.ENABLED || limit <= 0) {
-      return items.slice(0, limit);
-    }
-
-    const selected: T[] = [];
-    const deferred: T[] = [];
-    const selectedAuthors = new Set<string>();
-
-    for (const item of items) {
-      const authorKey = this.getDiversityAuthorKey(item);
-      if (!selectedAuthors.has(authorKey)) {
-        selected.push(item);
-        selectedAuthors.add(authorKey);
-
-        if (selected.length === limit) {
-          return selected;
-        }
-        continue;
-      }
-
-      deferred.push(item);
-    }
-
-    return selected.concat(deferred.slice(0, limit - selected.length));
-  }
-
   private paginateDiversifiedRankedItems<
     T extends Post | PopularRankingContentItem,
   >(items: T[], limit: number, offset: number): T[] {
@@ -239,25 +210,9 @@ export class PopularRankingService implements OnModuleDestroy {
       return items.slice(offset, offset + limit);
     }
 
-    const targetEnd = offset + limit;
-    const selectedItems: T[] = [];
-    let remainingItems = items;
-
-    while (selectedItems.length < targetEnd && remainingItems.length > 0) {
-      const pageItems = this.diversifyRankedItems(remainingItems, limit);
-      if (pageItems.length === 0) {
-        break;
-      }
-
-      selectedItems.push(...pageItems);
-
-      const selectedIds = new Set(pageItems.map((item) => item.id));
-      remainingItems = remainingItems.filter(
-        (item) => !selectedIds.has(item.id),
-      );
-    }
-
-    return selectedItems.slice(offset, targetEnd);
+    return paginateByAuthorDiversity(items, limit, offset, (item) =>
+      this.getDiversityAuthorKey(item),
+    );
   }
 
   private getVerifiedPopularIds(
@@ -650,6 +605,10 @@ export class PopularRankingService implements OnModuleDestroy {
         ]);
         return { items, totalItems };
       }
+      // Past the end the page is empty anyway; don't hydrate every ranked post.
+      if (offset >= verifiedIds.length) {
+        return { items: [], totalItems: verifiedIds.length };
+      }
 
       const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
       const hydrated = await this.hydrateRankedItems(
@@ -669,6 +628,9 @@ export class PopularRankingService implements OnModuleDestroy {
       weightOverrides,
       language,
     );
+    if (offset >= scored.length) {
+      return { items: [], totalItems: scored.length, scoredItems: scored };
+    }
     const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
     const paginatedIds = scored
       .slice(0, candidateEnd)
@@ -1302,20 +1264,28 @@ export class PopularRankingService implements OnModuleDestroy {
           weightOverrides,
           language,
         ));
-      const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-      const ids = scored.slice(0, candidateEnd).map((item) => item.postId);
-      const candidateItems = await this.hydrateRankedItems(window, ids);
-      items = this.paginateDiversifiedRankedItems(
-        candidateItems,
-        limit,
-        offset,
-      );
+      // Past the end the page is empty, including an offset that `page`
+      // overflowed to Infinity, which the pager rejects.
+      if (offset < scored.length) {
+        const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
+        const ids = scored.slice(0, candidateEnd).map((item) => item.postId);
+        items = this.paginateDiversifiedRankedItems(
+          await this.hydrateRankedItems(window, ids),
+          limit,
+          offset,
+        );
+      } else {
+        items = [];
+      }
     } else {
       const key = this.getRedisKey(window);
       const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
       const ids = await this.redis.zrevrange(key, 0, candidateEnd - 1);
       if (ids.length) {
-        const candidateItems = await this.hydrateRankedItems(window, ids);
+        // The range ends past `offset`, so a short one means the page is past
+        // the end of the ranking.
+        const candidateItems =
+          offset < ids.length ? await this.hydrateRankedItems(window, ids) : [];
         items = this.paginateDiversifiedRankedItems(
           candidateItems,
           limit,
