@@ -847,6 +847,94 @@ describe('PopularRankingService', () => {
 
       expect(result.items).toEqual([]);
       expect(result.totalItems).toBe(1);
+      expect(result.scoredItems).toHaveLength(1);
+      expect(postRepository.findBy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pages past the end', () => {
+    const poll = {
+      id: 'poll:1',
+      type: 'poll',
+      created_at: new Date(),
+      sender_address: 'ak_poll',
+      content: 'poll',
+      total_comments: 0,
+    };
+    let contributor: { name: string; getRankingCandidates: jest.Mock };
+    let svc: PopularRankingService;
+    let previousZrevrange: unknown;
+
+    beforeEach(() => {
+      previousZrevrange = (redisMock as any).zrevrange;
+      redisMock.zcard.mockResolvedValue(2);
+      (redisMock as any).zrevrange = jest
+        .fn()
+        .mockImplementation((...args: unknown[]) =>
+          Promise.resolve(
+            args.includes('WITHSCORES')
+              ? ['post-1', '10', 'poll:1', '5']
+              : ['post-1', 'poll:1'],
+          ),
+        );
+      contributor = {
+        name: 'poll',
+        getRankingCandidates: jest.fn().mockResolvedValue([poll]),
+      };
+      svc = new PopularRankingService(
+        postRepository,
+        tipRepository,
+        trendingTagRepository,
+        postReadsRepository,
+        [contributor as any],
+      );
+    });
+
+    afterEach(() => {
+      redisMock.zcard.mockResolvedValue(1);
+      (redisMock as any).zrevrange = previousZrevrange;
+    });
+
+    it('serves the last page of the cached ranking from posts and plugins', async () => {
+      const result = await svc.getPopularPostsPage('all', 10, 1);
+
+      expect(result.items.map((item) => item.id)).toEqual(['poll:1']);
+      expect(postRepository.findBy).toHaveBeenCalledTimes(1);
+      expect(contributor.getRankingCandidates).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a page past the cached ranking without hydrating it', async () => {
+      const result = await svc.getPopularPostsPage('all', 10, 2);
+
+      expect(result).toEqual({ items: [], totalItems: 2 });
+      expect(postRepository.findBy).not.toHaveBeenCalled();
+      expect(contributor.getRankingCandidates).not.toHaveBeenCalled();
+    });
+
+    it('explains a page past the ranking without hydrating it', async () => {
+      const cached = await svc.explain('all', 10, 2);
+      const personalized = await svc.explain('all', 10, 1, { reads: 'high' }, [
+        { postId: 'post-1', score: 1 },
+      ]);
+
+      expect(cached).toEqual([]);
+      expect(personalized).toEqual([]);
+      expect(postRepository.findBy).not.toHaveBeenCalled();
+      expect(contributor.getRankingCandidates).not.toHaveBeenCalled();
+    });
+
+    it('explains an overflowed page as empty instead of throwing', async () => {
+      // page=1e307&limit=100: the controller's offset overflows to Infinity.
+      const result = await svc.explain(
+        'all',
+        100,
+        Number.POSITIVE_INFINITY,
+        { reads: 'high' },
+        [{ postId: 'post-1', score: 1 }],
+      );
+
+      expect(result).toEqual([]);
+      expect(postRepository.findBy).not.toHaveBeenCalled();
     });
   });
 
