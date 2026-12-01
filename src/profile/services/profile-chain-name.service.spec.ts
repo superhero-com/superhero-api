@@ -5,6 +5,9 @@ jest.mock('../profile.constants', () => ({
   PROFILE_CHAIN_NAME_RETRY_BASE_SECONDS: 30,
   PROFILE_CHAIN_NAME_RETRY_MAX_SECONDS: 3600,
   PROFILE_CHAIN_NAME_MAX_RETRIES: 10,
+  PROFILE_CHAIN_NAME_MAX_WALLETS_PER_IP_PER_DAY: 2,
+  PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT: 20,
+  PROFILE_CHAIN_NAME_SPONSOR_PAUSED: false,
 }));
 
 jest.mock('@aeternity/aepp-sdk', () => {
@@ -22,6 +25,8 @@ jest.mock('@aeternity/aepp-sdk', () => {
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import {
@@ -41,11 +46,13 @@ import { Account } from '@/account/entities/account.entity';
 
 describe('ProfileChainNameService', () => {
   const validAddress = 'ak_2A9A8vXrX3tQzN5xW1TfFjBgfDkJtN2gQq7mB7cDgY7xT2R9s';
+  const clientIp = '203.0.113.7';
 
   const getService = () => {
     const claimRepository = {
       findOne: jest.fn(),
       find: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
       delete: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn().mockImplementation(async (value) => value),
       create: jest.fn().mockImplementation((value) => value),
@@ -203,6 +210,7 @@ describe('ProfileChainNameService', () => {
       challengeNonce: 'a'.repeat(24),
       challengeExpiresAt: Date.now() + 10_000,
       signatureHex: 'b'.repeat(128),
+      clientIp,
     });
 
     expect(result.status).toBe('pending');
@@ -229,6 +237,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow(ServiceUnavailableException);
 
@@ -254,6 +263,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow(ConflictException);
 
@@ -281,6 +291,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow('Address already has an in-progress chain name claim');
   });
@@ -304,6 +315,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow('This name is already being claimed by another address');
 
@@ -351,6 +363,7 @@ describe('ProfileChainNameService', () => {
       challengeNonce: 'a'.repeat(24),
       challengeExpiresAt: futureExpiry,
       signatureHex: 'b'.repeat(128),
+      clientIp,
     });
 
     expect(result.status).toBe('ok');
@@ -405,6 +418,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: futureExpiry,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow('This name is already being claimed by another address');
 
@@ -435,6 +449,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow('This name is already taken on-chain');
 
@@ -468,6 +483,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow(BadRequestException);
 
@@ -497,6 +513,7 @@ describe('ProfileChainNameService', () => {
         challengeNonce: 'a'.repeat(24),
         challengeExpiresAt: Date.now() + 10_000,
         signatureHex: 'b'.repeat(128),
+        clientIp,
       }),
     ).rejects.toThrow('This name is already being claimed by another address');
   });
@@ -1406,8 +1423,293 @@ describe('ProfileChainNameService', () => {
           challengeNonce: 'a'.repeat(24),
           challengeExpiresAt: Date.now() + 10_000,
           signatureHex: 'b'.repeat(128),
+          clientIp,
         }),
       ).rejects.toThrow('insufficient sponsor funds');
+    });
+  });
+
+  describe('abuse limits', () => {
+    const constants = jest.requireMock('../profile.constants');
+    const defaults = { ...constants };
+    const nameFee = BigInt(
+      getMinimumNameFee('myuniquename123.chain').toFixed(),
+    );
+    const aettos = (ae: number) => BigInt(ae * 1e6) * 10n ** 12n;
+
+    afterEach(() => Object.assign(constants, defaults));
+
+    // A new wallet asking for a free name, with a valid proof and a free name.
+    const setupClaims = () => {
+      const ctx = getService();
+      const consume = jest
+        .spyOn(ctx.service as any, 'verifyAndConsumeChallenge')
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(ctx.service as any, 'processClaimWithGuard')
+        .mockResolvedValue(undefined);
+      jest
+        .spyOn(ctx.service as any, 'getNameStateIfPresent')
+        .mockResolvedValue(null);
+      const claim = (address: string, ip = clientIp) =>
+        ctx.service.requestChainName({
+          address,
+          name: 'myuniquename123',
+          challengeNonce: 'a'.repeat(24),
+          challengeExpiresAt: Date.now() + 10_000,
+          signatureHex: 'b'.repeat(128),
+          clientIp: ip,
+        });
+      const sponsorship = (ip = clientIp) =>
+        ctx.service.checkNameSponsorship('myuniquename123', ip);
+      return { ...ctx, consume, claim, sponsorship };
+    };
+
+    it('refuses a wallet past the per-IP limit and offers a paid claim instead', async () => {
+      const { claim, sponsorship } = setupClaims();
+      await claim('ak_first');
+      await claim('ak_second');
+
+      const refusal = await claim('ak_third').catch((error) => error);
+
+      expect(refusal).toBeInstanceOf(HttpException);
+      expect(refusal.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      // The web app shows its "temporarily unavailable" text for this phrase.
+      expect(refusal.message).toContain('temporarily unavailable');
+      expect(await sponsorship()).toMatchObject({
+        sponsorable: false,
+        reason: 'Sponsored name limit reached for this network',
+      });
+      await expect(claim('ak_third', '198.51.100.1')).resolves.toMatchObject({
+        status: 'ok',
+      });
+      expect((await sponsorship('198.51.100.1')).sponsorable).toBe(true);
+    });
+
+    it('lets a wallet retry its failed claim when its IP is at the limit', async () => {
+      const { claim, claimRepository } = setupClaims();
+      await claim('ak_first');
+      await claim('ak_second');
+      claimRepository.findOne.mockImplementation(async ({ where }) =>
+        where.address === 'ak_first'
+          ? {
+              address: 'ak_first',
+              name: 'other-name-12345.chain',
+              status: 'failed',
+            }
+          : null,
+      );
+
+      await expect(claim('ak_first')).resolves.toMatchObject({ status: 'ok' });
+    });
+
+    it('frees the slot of a claim that is refused', async () => {
+      const { claim, consume } = setupClaims();
+      await claim('ak_first');
+      consume.mockRejectedValueOnce(
+        new BadRequestException('Invalid challenge signature'),
+      );
+      await expect(claim('ak_second')).rejects.toThrow(
+        'Invalid challenge signature',
+      );
+
+      await expect(claim('ak_third')).resolves.toMatchObject({ status: 'ok' });
+    });
+
+    it('keeps the slot of a claim whose overlapping request fails', async () => {
+      const { claim, consume } = setupClaims();
+      await claim('ak_first');
+      consume.mockRejectedValueOnce(
+        new BadRequestException('Challenge not found'),
+      );
+
+      const [failed, accepted] = await Promise.allSettled([
+        claim('ak_second'),
+        claim('ak_second'),
+      ]);
+
+      expect(failed.status).toBe('rejected');
+      expect(accepted).toMatchObject({
+        status: 'fulfilled',
+        value: { status: 'ok' },
+      });
+      await expect(claim('ak_third')).rejects.toThrow(
+        'temporarily unavailable for this network',
+      );
+    });
+
+    it('still resumes a claim in progress when its IP is at the limit', async () => {
+      const { claim, claimRepository } = setupClaims();
+      await claim('ak_first');
+      await claim('ak_second');
+      claimRepository.findOne.mockResolvedValueOnce({
+        address: 'ak_third',
+        name: 'myuniquename123.chain',
+        status: 'preclaimed',
+      });
+
+      await expect(claim('ak_third')).resolves.toMatchObject({
+        status: 'preclaimed',
+      });
+    });
+
+    it('refuses new claims while paused but lets started ones resume', async () => {
+      const { claim, consume, sponsorship, claimRepository, aeSdkService } =
+        setupClaims();
+      constants.PROFILE_CHAIN_NAME_SPONSOR_PAUSED = true;
+
+      await expect(claim('ak_first')).rejects.toThrow(
+        'Chain name claiming is temporarily unavailable',
+      );
+      expect(consume).not.toHaveBeenCalled();
+      expect(await sponsorship()).toMatchObject({
+        sponsorable: false,
+        sponsor_configured: true,
+        reason: 'Chain name sponsoring is paused',
+      });
+      expect(aeSdkService.sdk.getBalance).not.toHaveBeenCalled();
+
+      claimRepository.findOne.mockResolvedValueOnce({
+        address: 'ak_second',
+        name: 'myuniquename123.chain',
+        status: 'pending',
+      });
+      await expect(claim('ak_second')).resolves.toMatchObject({
+        status: 'pending',
+      });
+
+      constants.PROFILE_CHAIN_NAME_SPONSOR_PAUSED = false;
+      await expect(claim('ak_first')).resolves.toMatchObject({ status: 'ok' });
+    });
+
+    it('accepts a claim only if the claims in flight can still be paid', async () => {
+      const { claim, sponsorship, claimRepository, aeSdkService, consume } =
+        setupClaims();
+      claimRepository.find.mockResolvedValue([
+        { name: 'in-flight-name1.chain', status: 'pending' },
+      ]);
+      // Covers one whole claim but not two.
+      aeSdkService.sdk.getBalance.mockResolvedValue((2n * nameFee).toString());
+
+      await expect(claim('ak_first')).rejects.toThrow(
+        'insufficient sponsor funds',
+      );
+      expect(consume).not.toHaveBeenCalled();
+      const check = await sponsorship();
+      expect(check.sponsorable).toBe(false);
+      expect(BigInt(check.required_balance_aettos)).toBeGreaterThan(
+        2n * nameFee,
+      );
+
+      aeSdkService.sdk.getBalance.mockResolvedValue(
+        (2n * nameFee + aettos(0.01)).toString(),
+      );
+      await expect(claim('ak_first')).resolves.toMatchObject({ status: 'ok' });
+      expect((await sponsorship()).sponsorable).toBe(true);
+    });
+
+    it('reserves only the steps a claim in flight has left', async () => {
+      const { claim, claimRepository, aeSdkService } = setupClaims();
+      claimRepository.find.mockResolvedValue([
+        { name: 'in-flight-name1.chain', status: 'claimed' },
+      ]);
+      aeSdkService.sdk.getBalance.mockResolvedValue(
+        (nameFee + aettos(0.01)).toString(),
+      );
+
+      await expect(claim('ak_first')).resolves.toMatchObject({ status: 'ok' });
+    });
+
+    it('lets a claim in flight pay its next step whatever else is in flight', async () => {
+      const { service, aeSdkService, claimRepository, lockedClaimRepository } =
+        getService();
+      const row = {
+        address: validAddress,
+        name: 'myuniquename123.chain',
+        status: 'pending',
+      };
+      lockedClaimRepository.createQueryBuilder.mockReturnValue({
+        setLock: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue({ ...row }),
+      });
+      claimRepository.findOne.mockResolvedValue({ ...row });
+      claimRepository.find.mockResolvedValue(
+        ['one', 'two', 'three'].map((n) => ({
+          name: `in-flight-${n}-name.chain`,
+          status: 'pending',
+        })),
+      );
+      // Exactly one claim, so any reservation would bounce the preclaim.
+      aeSdkService.sdk.getBalance.mockResolvedValue(
+        (service as any).estimateTotalClaimCost(row.name).toString(),
+      );
+      const preclaim = jest
+        .fn()
+        .mockResolvedValue({ hash: 'th_p', nameSalt: 1, blockHeight: 99 });
+      jest
+        .spyOn(service as any, 'createNameInstance')
+        .mockReturnValue({ preclaim });
+
+      await (service as any).processClaimInternal(validAddress);
+
+      expect(preclaim).toHaveBeenCalledTimes(1);
+    });
+
+    it('estimates the same cost for every label of one length', () => {
+      const { service } = getService();
+      const compute = jest.spyOn(service as any, 'computeRemainingClaimCost');
+      const estimate = (name: string, status: string) =>
+        (service as any).estimateRemainingClaimCost(name, status);
+
+      for (const status of ['pending', 'preclaimed', 'claimed']) {
+        for (const [a, b] of [
+          ['aaaaaaaaaaaaa.chain', 'zz-9-zz-9-zz9.chain'],
+          ['myuniquename123.chain', '000000000000000.chain'],
+        ]) {
+          expect((service as any).computeRemainingClaimCost(b, status)).toBe(
+            (service as any).computeRemainingClaimCost(a, status),
+          );
+          compute.mockClear();
+          expect(estimate(a, status)).toBe(estimate(b, status));
+          expect(compute).toHaveBeenCalledTimes(1);
+        }
+      }
+    });
+
+    it('logs one error per hour once daily claims reach the alert level', async () => {
+      const { service, claim, claimRepository } = setupClaims();
+      const error = jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+      claimRepository.count.mockResolvedValue(19);
+
+      await claim('ak_first');
+      expect(error).not.toHaveBeenCalled();
+
+      claimRepository.count.mockResolvedValue(20);
+      await claim('ak_second');
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error.mock.calls[0][0]).toContain(
+        'PROFILE_CHAIN_NAME_SPONSOR_PAUSED',
+      );
+
+      await claim('ak_third', '198.51.100.1');
+      expect(error).toHaveBeenCalledTimes(1);
+
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60 * 1000 + 1);
+      await claim('ak_fourth', '198.51.100.1');
+      expect(error).toHaveBeenCalledTimes(2);
+    });
+
+    it('starts the claim even when the alert count fails', async () => {
+      const { service, claim, claimRepository } = setupClaims();
+      jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+      claimRepository.count.mockRejectedValue(new Error('db down'));
+
+      await expect(claim('ak_first')).resolves.toMatchObject({ status: 'ok' });
     });
   });
 });
