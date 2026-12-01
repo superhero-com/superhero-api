@@ -171,8 +171,14 @@ exports.assembledIndex = async (t, f) => {
       const expected = [id, ...ids], items = [], cursors = new Set();
       let next;
       do {
-        const page = await request(b, '/feed' + (next ? '?cursor=' + encodeURIComponent(next) : ''));
-        assert.equal(page.status, 200);
+        const page = await until(async () => {
+          const response = await request(b, '/feed' + (next ? '?cursor=' + encodeURIComponent(next) : ''));
+          // The real shared SQL budget also serves background reconciliation.
+          // Honor its bounded capacity retry, but surface every other error.
+          if (response.status === 503 && /^Shorts (database|catalog) is busy/.test(response.body.message)) return false;
+          assert.equal(response.status, 200, JSON.stringify(response.body));
+          return response;
+        }, 5000);
         items.push(...page.body.items.map(item => item.id));
         next = page.body.next;
         if (next) { assert.equal(cursors.has(next), false); cursors.add(next); }
