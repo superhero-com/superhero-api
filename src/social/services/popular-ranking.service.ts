@@ -1240,80 +1240,14 @@ export class PopularRankingService implements OnModuleDestroy {
     return decayed - this.computeStalePenalty(input);
   }
 
-  async explain(
-    window: PopularWindow,
-    limit = 20,
-    offset = 0,
+  // Takes the items the page returned, so debug=1 describes exactly that page
+  // and never runs the ranking a second time.
+  explain(
+    items: readonly (Post | PopularRankingContentItem)[],
     weightOverrides?: PopularRankingWeightOverrides,
-    precomputedScored?: PopularScoreItem[],
-    language?: PostLanguageFilter,
   ) {
     const personalized = this.hasWeightOverrides(weightOverrides);
-    const appliedWeights = personalized
-      ? this.resolveWeights(weightOverrides)
-      : this.resolveWeights();
-
-    let items: (Post | PopularRankingContentItem)[];
-
-    if (personalized) {
-      const scored =
-        precomputedScored ??
-        (await this.buildScoredItems(
-          window,
-          this.getDefaultMaxCandidates(window),
-          weightOverrides,
-          language,
-        ));
-      // Past the end the page is empty, including an offset that `page`
-      // overflowed to Infinity, which the pager rejects.
-      if (offset < scored.length) {
-        const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-        const ids = scored.slice(0, candidateEnd).map((item) => item.postId);
-        items = this.paginateDiversifiedRankedItems(
-          await this.hydrateRankedItems(window, ids),
-          limit,
-          offset,
-        );
-      } else {
-        items = [];
-      }
-    } else {
-      const key = this.getRedisKey(window);
-      const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-      const ids = await this.redis.zrevrange(key, 0, candidateEnd - 1);
-      if (ids.length) {
-        // The range ends past `offset`, so a short one means the page is past
-        // the end of the ranking.
-        const candidateItems =
-          offset < ids.length ? await this.hydrateRankedItems(window, ids) : [];
-        items = this.paginateDiversifiedRankedItems(
-          candidateItems,
-          limit,
-          offset,
-        );
-      } else {
-        const fallbackQb = this.postRepository
-          .createQueryBuilder('post')
-          .where('post.is_hidden = false')
-          .andWhere('post.post_id IS NULL');
-        if (language) {
-          fallbackQb.andWhere('post.language = :language', { language });
-        }
-        items = await fallbackQb
-          .orderBy('post.created_at', 'DESC')
-          .limit(limit)
-          .getMany();
-      }
-    }
-
-    // The ranked-cache read above is language-agnostic; drop items that don't
-    // match the active filter (and plugin items, which have no language) so the
-    // debug view mirrors the served page.
-    if (language) {
-      items = items.filter(
-        (item) => 'language' in item && item.language === language,
-      );
-    }
+    const appliedWeights = this.resolveWeights(weightOverrides);
 
     return items.map((item) => ({
       id: item.id,

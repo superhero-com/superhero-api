@@ -9,6 +9,38 @@ jest.mock('nestjs-typeorm-paginate', () => ({
   paginate: jest.fn().mockResolvedValue({ items: [], meta: {} }),
 }));
 
+const popularPost = {
+  id: 'post-popular',
+  sender_address: 'ak_author',
+  created_at: new Date().toISOString(),
+  content: 'popular post',
+  total_comments: 0,
+};
+
+function createPopularController(
+  popularRankingService: object,
+  hydratedPosts: object[] = [],
+) {
+  return new PostsController(
+    {
+      createQueryBuilder: jest.fn().mockReturnValue({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(hydratedPosts),
+      }),
+    } as any,
+    {} as any,
+    popularRankingService as any,
+    {} as any,
+    { getProfilesByAddresses: jest.fn().mockResolvedValue([]) } as any,
+    {
+      getCurrentFactory: jest.fn().mockResolvedValue({ collections: {} }),
+      mapCollectionInfo: jest.fn().mockReturnValue(null),
+    } as any,
+    {} as any,
+  );
+}
+
 describe('PostsController', () => {
   let controller: PostsController;
   let postRepository: {
@@ -208,40 +240,15 @@ describe('PostsController', () => {
   });
 
   it('uses all-time ranking for popular posts and ignores legacy window queries', async () => {
-    const popularPost = {
-      id: 'post-popular',
-      sender_address: 'ak_author',
-      created_at: new Date().toISOString(),
-      content: 'popular post',
-      total_comments: 0,
-    };
     const popularRankingService = {
       getPopularPostsPage: jest.fn().mockResolvedValue({
         items: [popularPost],
         totalItems: 1,
       }),
     };
-    const hydratedPostQueryBuilder = {
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      getMany: jest.fn().mockResolvedValue([popularPost]),
-    };
-    const popularController = new PostsController(
-      {
-        createQueryBuilder: jest.fn().mockReturnValue(hydratedPostQueryBuilder),
-      } as any,
-      {} as any,
-      popularRankingService as any,
-      {} as any,
-      {
-        getProfilesByAddresses: jest.fn().mockResolvedValue([]),
-      } as any,
-      {
-        getCurrentFactory: jest.fn().mockResolvedValue({ collections: {} }),
-        mapCollectionInfo: jest.fn().mockReturnValue(null),
-      } as any,
-      {} as any,
-    );
+    const popularController = createPopularController(popularRankingService, [
+      popularPost,
+    ]);
 
     await popularController.popular({
       page: 1,
@@ -257,6 +264,38 @@ describe('PostsController', () => {
       expect.any(Object),
       undefined,
     );
+  });
+
+  it('builds popular debug entries from the items it returns', async () => {
+    const popularRankingService = {
+      getPopularPostsPage: jest.fn().mockResolvedValue({
+        items: [popularPost],
+        totalItems: 1,
+      }),
+      explain: jest.fn((items: Array<{ id: string }>) =>
+        items.map((item) => ({ id: item.id })),
+      ),
+    };
+    const popularController = createPopularController(popularRankingService, [
+      popularPost,
+    ]);
+
+    const response = await popularController.popular({
+      page: 1,
+      limit: 20,
+      debug: 1,
+      comments: 'high',
+      language: 'en',
+    } as any);
+
+    expect(popularRankingService.explain).toHaveBeenCalledWith(
+      [popularPost],
+      expect.objectContaining({ comments: 'high' }),
+    );
+    expect(response.debug).toEqual([{ id: 'post-popular' }]);
+    expect(response.items.map((item: { id: string }) => item.id)).toEqual([
+      'post-popular',
+    ]);
   });
 
   it('limits the posts list to accounts the viewer follows', async () => {
@@ -309,25 +348,7 @@ describe('PostsController', () => {
         totalItems: 0,
       }),
     };
-    const hydratedPostQueryBuilder = {
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      getMany: jest.fn().mockResolvedValue([]),
-    };
-    const popularController = new PostsController(
-      {
-        createQueryBuilder: jest.fn().mockReturnValue(hydratedPostQueryBuilder),
-      } as any,
-      {} as any,
-      popularRankingService as any,
-      {} as any,
-      { getProfilesByAddresses: jest.fn().mockResolvedValue([]) } as any,
-      {
-        getCurrentFactory: jest.fn().mockResolvedValue({ collections: {} }),
-        mapCollectionInfo: jest.fn().mockReturnValue(null),
-      } as any,
-      {} as any,
-    );
+    const popularController = createPopularController(popularRankingService);
 
     await popularController.popular({
       page: 1,
