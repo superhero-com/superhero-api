@@ -14,8 +14,9 @@ video delivery starts only after confirmation and the current content policy all
 The browser follows the same request after interruptions; a retry cannot create a
 second signed transaction for that request.
 
-This runtime currently accepts **testnet only**. Mainnet requires a separately
-verified deployment and release configuration. The local, loopback demo retains
+The signing runtime currently accepts **testnet only**. Public setup and hosted
+indexing also accept the bundled mainnet deployment; this does not activate the
+signer or unpause the contract. The local, loopback demo retains
 its existing inline signer. The full API still requires one instance while its
 distributed ingress and capacity validation remain incomplete.
 
@@ -40,6 +41,8 @@ distributed ingress and capacity validation remain incomplete.
 3. With the migration login, run the setup command once using an explicit env file.
    It needs `ENABLE_SHORTS=true`, `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`,
    `DB_*`, plus `SHORTS_PUBLISHER_API_ROLE` and `SHORTS_PUBLISHER_DB_ROLE`.
+   For public mainnet setup, use `AE_NETWORK_ID=ae_mainnet` and omit
+   `SHORTS_TESTNET_MVP`; signing remains disabled.
    Public release, artifact and policy JSON overrides are optional. Do **not** provide
    `SHORTS_OPERATOR_KEY_JSON` to setup. The command initializes immutable bindings
    and enrolls the pre-created logins; it does not create passwords or transfer AE.

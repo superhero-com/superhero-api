@@ -211,7 +211,7 @@ execute grant. Its owner must remain a trusted migration identity, never the med
 worker. This follows PostgreSQL's [security-definer guidance](https://www.postgresql.org/docs/16/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY).
 
 A DBA then creates a dedicated login and enrolls it for the API's initialized
-testnet deployment. Substitute the database, schema and contract below. Set its
+network deployment. Substitute the database, schema, network and contract below. Set its
 password through your secret manager or the interactive `psql` `\password` command;
 do not put the password in a SQL file or shell history.
 
@@ -230,7 +230,8 @@ INSERT INTO public.shorts_worker_principals(role_oid,role_name,network,contract)
 COMMIT;
 ```
 
-Use this login in the dedicated worker environment. Startup refuses superusers,
+Keep this login on the API server in `SHORTS_WORKER_DB_CREDENTIALS_JSON`.
+The media worker calls the authenticated HTTP coordinator. Startup refuses superusers,
 role memberships, creation privileges, application-table access and access to
 other application security-definer functions. Inherited PUBLIC grants count too.
 If it fails, have the DBA correct excessive grants; do not relax the check or use

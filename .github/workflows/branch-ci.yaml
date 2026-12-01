@@ -96,7 +96,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: superhero-com/superhero-shorts
-          ref: 514d9359c454d9f6faf820a0127d4cbdc8f85bd3
+          ref: 3d6634623afaea1e42460633eca1219b45d0c353
           path: shorts-services
           ssh-key: ${{ secrets.SHORTS_MEDIA_READ_KEY }}
           persist-credentials: false
@@ -114,7 +114,9 @@ jobs:
 
       - name: Build pinned playback edge
         run: |
-          docker build --iidfile "$RUNNER_TEMP/edge-image" "$RUNNER_TEMP/shorts-services/streaming/edge"
+          docker build --build-arg APK_SOURCE=archives \
+            --build-context apk-archives="$RUNNER_TEMP/shorts-services/streaming/edge/apk-retained" \
+            --iidfile "$RUNNER_TEMP/edge-image" "$RUNNER_TEMP/shorts-services/streaming/edge"
           echo "SHORTS_TEST_EDGE_IMAGE=$(cat "$RUNNER_TEMP/edge-image")" >> "$GITHUB_ENV"
 
       - name: Set up storage fixture compiler
