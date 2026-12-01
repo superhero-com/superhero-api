@@ -1,9 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
 import { BigNumber } from 'bignumber.js';
-import { Contract, Encoded } from '@aeternity/aepp-sdk';
+import { Contract, Encoded, NodeInvocationError } from '@aeternity/aepp-sdk';
 import { AeSdkService } from '@/ae/ae-sdk.service';
 import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from '../entities/community-room.entity';
@@ -98,8 +98,6 @@ export interface RoomStateUpsertResult {
  */
 @Injectable()
 export class RoomStateService {
-  private readonly logger = new Logger(RoomStateService.name);
-
   static readonly MAX_CACHED_CONTRACTS = 150;
 
   private contractCache: Record<string, CachedContract> = {};
@@ -124,55 +122,48 @@ export class RoomStateService {
       where: { sale_address: token.sale_address },
     });
 
-    // A community we have ALREADY flagged deleted is terminal (relay 9008
-    // recreate is impossible — task 10). If management is still gone we no-op.
+    // A read never deletes a room: the contracts can't delete a community, and
+    // the relay never recreates a 9008'd group. A failed read throws and writes
+    // nothing; a row already flagged deleted just stays as it is.
     const alreadyDeletedCommunity =
       !!existing?.is_community && !!existing.deleted;
 
     let managementAddress: Encoded.ContractAddress | undefined;
     try {
       managementAddress = await this.resolveManagement(token.sale_address);
-    } catch (error: any) {
-      // A revert here typically means the community/DAO is gone. If we already
-      // tracked it as a live community, mark it deleted; if already deleted,
-      // no-op; otherwise treat as not-a-community and fall through to defaults.
-      this.logger.warn(
-        `get_community_management reverted for ${token.sale_address}: ${error?.message ?? error}`,
-      );
+    } catch (error: unknown) {
       if (alreadyDeletedCommunity) {
         return this.terminalNoop(token, existing as CommunityRoom);
       }
-      if (existing?.is_community) {
-        return this.markDeleted(token, existing);
+      // The factory fails the call ("Maps: Key does not exist") for a sale with
+      // no community. A timeout or a dry-run error says nothing about the sale.
+      if (!(error instanceof NodeInvocationError)) {
+        throw error;
       }
       managementAddress = undefined;
     }
 
-    // Not a community ([TG] token) — apply defaults. But if we *previously* knew
-    // it as a community, this is a deletion (DAO removed), not a downgrade.
     if (!managementAddress) {
       if (alreadyDeletedCommunity) {
         return this.terminalNoop(token, existing as CommunityRoom);
       }
       if (existing?.is_community) {
-        return this.markDeleted(token, existing);
+        // The factory never drops an entry, so either the create tx was
+        // reorged out or the factory address is wrong.
+        throw new Error(
+          `factory has no community for ${token.sale_address}, tracked as one; room left unchanged`,
+        );
       }
+      // Not a community ([TG] token).
       return this.applyDefaults(token, existing);
     }
 
     let state: CommunityManagementState;
     try {
       state = await this.readManagementState(managementAddress);
-    } catch (error: any) {
-      // get_state reverted: the community/DAO is gone.
-      this.logger.warn(
-        `CommunityManagement.get_state reverted for ${managementAddress} (${token.sale_address}): ${error?.message ?? error}`,
-      );
+    } catch (error: unknown) {
       if (alreadyDeletedCommunity) {
         return this.terminalNoop(token, existing as CommunityRoom);
-      }
-      if (existing?.is_community) {
-        return this.markDeleted(token, existing);
       }
       throw error;
     }
@@ -240,23 +231,8 @@ export class RoomStateService {
   }
 
   /**
-   * Mark an existing community room as `deleted` (DAO/community removed). The row
-   * is RETAINED (relay 9008 recreate is terminal — task 10 owns the publish).
-   */
-  private async markDeleted(
-    token: Token,
-    existing: CommunityRoom,
-  ): Promise<RoomStateUpsertResult> {
-    const desired: Partial<CommunityRoom> = {
-      ...existing,
-      deleted: true,
-    };
-    return this.writeAndMaybeEmit(token, desired, existing);
-  }
-
-  /**
-   * Terminal state: an already-deleted community whose management is still gone.
-   * Nothing to write, nothing to emit (deletion is terminal — task 10).
+   * Terminal state: an already-deleted community whose read failed or found
+   * nothing. Nothing to write, nothing to emit (deletion is terminal — task 10).
    */
   private terminalNoop(
     token: Token,

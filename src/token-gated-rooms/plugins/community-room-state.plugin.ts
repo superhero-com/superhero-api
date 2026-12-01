@@ -159,12 +159,9 @@ export class CommunityRoomStatePlugin
         return;
       }
     } catch (error: any) {
-      // A transient DB pool/connection blip (e.g. "timeout exceeded when trying
-      // to connect" under a backlog drain) is NOT a real failure here: the
-      // resumable backfill re-derives community-created rooms and the periodic
-      // state-sync re-reads management changes, so anything skipped self-heals.
-      // Log it at WARN (no stack) to avoid scary ERROR spam during load spikes;
-      // keep ERROR for genuine logic faults.
+      // Nothing replays a live tx: provisioning redoes a roomless token, and a
+      // missed management change waits for the next one. DB pool blips under a
+      // backlog drain log at WARN so load spikes don't flood ERROR.
       if (isDatabaseConnectionOrPoolError(error)) {
         this.logger.warn(
           `onLiveTx deferred to backfill for ${tx?.hash} (transient DB pressure): ${error?.message ?? error}`,

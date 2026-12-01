@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { BigNumber } from 'bignumber.js';
+import { NodeInvocationError } from '@aeternity/aepp-sdk';
 import { DataSource, Repository } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SchedulerRegistry } from '@nestjs/schedule';
@@ -63,11 +64,14 @@ d('Community-room state indexer (integration)', () => {
           get_state: async () => ({ decodedResult: stateByMgmt[address] }),
         };
       }
-      // factory
+      // Factory: like mainnet, it fails the call for a sale with no community.
       return {
-        get_community_management: async (sale: string) => ({
-          decodedResult: managementBySale[sale],
-        }),
+        get_community_management: async (sale: string) => {
+          if (!managementBySale[sale]) {
+            throw new NodeInvocationError('Maps: Key does not exist');
+          }
+          return { decodedResult: managementBySale[sale] };
+        },
       };
     });
   };
@@ -139,7 +143,7 @@ d('Community-room state indexer (integration)', () => {
 
     managementBySale = {
       [SALE_COMMUNITY]: MGMT,
-      [SALE_TG]: undefined, // None → [TG] defaults
+      [SALE_TG]: undefined, // no community → [TG] defaults
     };
     stateByMgmt = {
       [MGMT]: {
