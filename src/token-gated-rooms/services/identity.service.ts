@@ -4,10 +4,49 @@ import { In, Repository } from 'typeorm';
 import { ConfigType } from '@nestjs/config';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Account } from '@/account/entities/account.entity';
-import { RoomMembership } from '../entities/room-membership.entity';
-import { TGR_LINK_CHANGED, TgrLinkChangedPayload } from '../events';
+import {
+  RoomMembership,
+  RoomMembershipRelayState,
+  RoomMembershipRole,
+} from '../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
+import {
+  TGR_LINK_CHANGED,
+  TGR_PUBKEY_RETIRED,
+  TgrLinkChangedPayload,
+  TgrPubkeyRetiredPayload,
+} from '../events';
 import tgrConfig from '../config/tgr.config';
 import { normalizePubkey } from '../nostr/pubkey';
+
+/** Which `room_membership` rows {@link IdentityService.setMemberPubkey} writes. */
+export type MembershipPubkeyTarget =
+  { member_address: string } | { id: number };
+
+/** Columns {@link IdentityService.setMemberPubkey} may write in the same statement. */
+export interface MembershipRowValues {
+  eligible?: boolean;
+  role?: RoomMembershipRole;
+  relay_state?: RoomMembershipRelayState;
+}
+
+/** A key a row stopped using, as recorded in `room_retired_pubkey`. */
+export interface RetiredMemberPubkey {
+  saleAddress: string;
+  memberAddress: string;
+  pubkey: string;
+  /** The row's `relay_state` before this write. */
+  relayState: RoomMembershipRelayState;
+}
+
+const ROW_VALUE_COLUMNS = ['eligible', 'role', 'relay_state'] as const;
+
+function quotedTable(metadata: { schema?: string; tableName: string }): string {
+  return [metadata.schema, metadata.tableName]
+    .filter(Boolean)
+    .map((part) => `"${part}"`)
+    .join('.');
+}
 
 /**
  * AE-address ↔ nostr-pubkey resolution for token-gated rooms (Task 05).
@@ -48,6 +87,8 @@ export class IdentityService {
     private readonly accountRepo: Repository<Account>,
     @InjectRepository(RoomMembership)
     private readonly membershipRepo: Repository<RoomMembership>,
+    @InjectRepository(RoomRetiredPubkey)
+    private readonly retiredRepo: Repository<RoomRetiredPubkey>,
     @Inject(tgrConfig.KEY)
     private readonly config: ConfigType<typeof tgrConfig>,
     private readonly eventEmitter: EventEmitter2,
@@ -253,10 +294,7 @@ export class IdentityService {
 
     // Mirror onto the desired-state ledger for this member across all rooms.
     // Validation discipline: `hex` is HEX64-valid or null — never malformed.
-    await this.membershipRepo.update(
-      { member_address: address },
-      { member_pubkey: hex ?? null },
-    );
+    await this.setMemberPubkey({ member_address: address }, hex ?? null);
 
     if (hex) {
       this.logger.log(`Link resolved: ${address} -> ${hex.slice(0, 8)}…`);
@@ -268,5 +306,87 @@ export class IdentityService {
       const payload: TgrLinkChangedPayload = { address };
       this.eventEmitter.emit(TGR_LINK_CHANGED, payload);
     }
+  }
+
+  /**
+   * The only writer of `room_membership.member_pubkey`. In the same statement it
+   * records each key it replaces in `room_retired_pubkey`: nothing else would ever
+   * remove that key from the relay, so the member would keep the seat after selling.
+   */
+  async setMemberPubkey(
+    target: MembershipPubkeyTarget,
+    memberPubkey: string | null,
+    values: MembershipRowValues = {},
+  ): Promise<RetiredMemberPubkey[]> {
+    const [targetColumn, targetValue] =
+      'id' in target
+        ? ['id', target.id]
+        : ['member_address', target.member_address];
+    const params: unknown[] = [targetValue, memberPubkey];
+    const assignments = ['member_pubkey = $2::varchar', 'updated_at = now()'];
+    for (const column of ROW_VALUE_COLUMNS) {
+      if (values[column] !== undefined) {
+        params.push(values[column]);
+        assignments.push(`${column} = $${params.length}`);
+      }
+    }
+    const membership = quotedTable(this.membershipRepo.metadata);
+    const retired = quotedTable(this.retiredRepo.metadata);
+
+    // FOR UPDATE makes `prev` the version this UPDATE overwrites, even when a
+    // concurrent writer committed in between.
+    const rows: Array<{
+      sale_address: string;
+      member_address: string;
+      pubkey: string;
+      relay_state: RoomMembershipRelayState;
+    }> = await this.membershipRepo.query(
+      `WITH prev AS (
+         SELECT id, sale_address, member_address, member_pubkey, relay_state
+         FROM ${membership}
+         WHERE ${targetColumn} = $1
+         ORDER BY id
+         FOR UPDATE
+       ), upd AS (
+         UPDATE ${membership} m
+         SET ${assignments.join(', ')}
+         FROM prev
+         WHERE m.id = prev.id
+         RETURNING prev.sale_address, prev.member_address,
+           prev.member_pubkey AS old_pubkey, prev.relay_state AS old_relay_state
+       ), changed AS (
+         SELECT * FROM upd
+         WHERE old_pubkey IS NOT NULL AND old_pubkey IS DISTINCT FROM $2::varchar
+       ), recorded AS (
+         INSERT INTO ${retired} AS r (sale_address, pubkey, member_address)
+         SELECT sale_address, old_pubkey, member_address FROM changed
+         ON CONFLICT (sale_address, pubkey) DO UPDATE
+         SET member_address = EXCLUDED.member_address,
+             retired_at = now(),
+             retire_count = r.retire_count + 1
+       )
+       SELECT sale_address, member_address, old_pubkey AS pubkey,
+         old_relay_state AS relay_state
+       FROM changed`,
+      params,
+    );
+
+    const retiredKeys = rows.map((row) => ({
+      saleAddress: row.sale_address,
+      memberAddress: row.member_address,
+      pubkey: row.pubkey,
+      relayState: row.relay_state,
+    }));
+    for (const key of retiredKeys) {
+      // A `removed` row's 9001 already succeeded; reconciliation still checks it.
+      if (key.relayState === 'removed') continue;
+      const payload: TgrPubkeyRetiredPayload = {
+        saleAddress: key.saleAddress,
+        memberAddress: key.memberAddress,
+        pubkey: key.pubkey,
+      };
+      this.eventEmitter.emit(TGR_PUBKEY_RETIRED, payload);
+    }
+    return retiredKeys;
   }
 }

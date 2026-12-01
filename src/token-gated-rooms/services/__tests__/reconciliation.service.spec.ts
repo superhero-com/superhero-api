@@ -1,7 +1,11 @@
 import { NIP29_KIND } from '../../nostr/nip29';
 import { RoomMembership } from '../../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../../entities/room-retired-pubkey.entity';
 import { Token } from '@/tokens/entities/token.entity';
-import { ReconciliationService } from '../reconciliation.service';
+import {
+  RETIRED_PUBKEY_SETTLE_MS,
+  ReconciliationService,
+} from '../reconciliation.service';
 
 /**
  * Unit coverage for the rotating read-back reconciliation (Task 11 §A). Repos /
@@ -13,6 +17,7 @@ import { ReconciliationService } from '../reconciliation.service';
 const SALE = 'ct_sale';
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
+const BOT = 'f'.repeat(64);
 
 function membership(over: Partial<RoomMembership> = {}): RoomMembership {
   return {
@@ -47,6 +52,8 @@ interface Harness {
   relayMembers: Set<string>;
   convergeRoomAdmins: jest.Mock;
   markReconciledFor: string[];
+  membershipRepo: { find: jest.Mock };
+  retiredRepo: { find: jest.Mock; delete: jest.Mock };
 }
 
 function setup(opts: {
@@ -56,6 +63,7 @@ function setup(opts: {
   isConfiguredAdmin?: (pubkey: string) => boolean;
   isHealthy?: boolean;
   rooms?: Token[];
+  retired?: RoomRetiredPubkey[];
 }): Harness {
   const relayMembers = new Set(opts.relayMembers ?? []);
   const markReconciledFor: string[] = [];
@@ -97,9 +105,17 @@ function setup(opts: {
     ),
   };
 
+  const retiredRepo = {
+    find: jest.fn(async ({ where }: any) =>
+      (opts.retired ?? []).filter((r) => r.sale_address === where.sale_address),
+    ),
+    delete: jest.fn().mockResolvedValue({ affected: 1 }),
+  };
+
   const queue = { add: jest.fn().mockResolvedValue({ id: 'p' }) };
 
   const relay = {
+    pubkey: BOT,
     isHealthy: jest.fn().mockReturnValue(opts.isHealthy ?? true),
     fetchGroupMembers: jest.fn().mockResolvedValue(relayMembers),
   };
@@ -126,6 +142,7 @@ function setup(opts: {
     relay as any,
     roomAdmins as any,
     config as any,
+    retiredRepo as any,
   );
 
   return {
@@ -135,6 +152,8 @@ function setup(opts: {
     relayMembers,
     convergeRoomAdmins,
     markReconciledFor,
+    membershipRepo,
+    retiredRepo,
   };
 }
 
@@ -291,6 +310,106 @@ describe('ReconciliationService.reconcileRoom diff', () => {
 
     expect(markReconciledFor).toContain(SALE);
     expect(convergeRoomAdmins).toHaveBeenCalledWith(SALE);
+  });
+});
+
+function retiredKey(over: Partial<RoomRetiredPubkey> = {}): RoomRetiredPubkey {
+  return {
+    sale_address: SALE,
+    pubkey: B,
+    member_address: 'ak_member',
+    retire_count: 1,
+    retired_at: new Date(),
+    ...over,
+  };
+}
+
+describe('ReconciliationService.reconcileRoom retired keys', () => {
+  it('removes (9001) a retired key still in 39002 and keeps its entry', async () => {
+    const { service, queue, retiredRepo } = setup({
+      rows: [membership({ id: 1, member_pubkey: A, eligible: true })],
+      relayMembers: [A, B],
+      retired: [retiredKey({ pubkey: B })],
+    });
+
+    const result = await service.reconcileRoom(token());
+
+    expect(result).toEqual(
+      expect.objectContaining({ removed: 0, retiredRemoved: 1 }),
+    );
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    const job = queue.add.mock.calls[0][0];
+    expect(job.template.kind).toBe(NIP29_KIND.REMOVE_USER);
+    expect(job.template.tags[1]).toEqual(['p', B]);
+    expect(job.meta.reason).toBe('reconcile:reconcile-retired');
+    expect(retiredRepo.delete).not.toHaveBeenCalled();
+  });
+
+  it('drops the entry of a retired key a row uses again, without a 9001', async () => {
+    const { service, queue, retiredRepo } = setup({
+      rows: [membership({ id: 1, member_pubkey: B, eligible: true })],
+      relayMembers: [B],
+      retired: [retiredKey({ pubkey: B, retire_count: 3 })],
+    });
+
+    const result = await service.reconcileRoom(token());
+
+    expect(result.retiredRemoved).toBe(0);
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(retiredRepo.delete).toHaveBeenCalledWith({
+      sale_address: SALE,
+      pubkey: B,
+      retire_count: 3,
+    });
+  });
+
+  it('drops an absent retired key only once it has settled', async () => {
+    const old = new Date(Date.now() - RETIRED_PUBKEY_SETTLE_MS - 60_000);
+    const C = 'c'.repeat(64);
+    const { service, queue, retiredRepo } = setup({
+      rows: [],
+      relayMembers: [],
+      retired: [
+        retiredKey({ pubkey: B, retired_at: old }),
+        retiredKey({ pubkey: C, retired_at: new Date() }),
+      ],
+    });
+
+    await service.reconcileRoom(token());
+
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(retiredRepo.delete).toHaveBeenCalledTimes(1);
+    expect(retiredRepo.delete).toHaveBeenCalledWith(
+      expect.objectContaining({ pubkey: B }),
+    );
+  });
+
+  it('never removes the bot key or a configured admin, and drops their entries', async () => {
+    const { service, queue, retiredRepo } = setup({
+      rows: [],
+      relayMembers: [BOT, A],
+      retired: [retiredKey({ pubkey: BOT }), retiredKey({ pubkey: A })],
+      isConfiguredAdmin: (pk) => pk === A,
+    });
+
+    const result = await service.reconcileRoom(token());
+
+    expect(result.retiredRemoved).toBe(0);
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(retiredRepo.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the retired keys before the rows', async () => {
+    const { service, retiredRepo, membershipRepo } = setup({
+      rows: [membership({ id: 1, member_pubkey: A })],
+      relayMembers: [A],
+    });
+
+    await service.reconcileRoom(token());
+
+    expect(retiredRepo.find.mock.invocationCallOrder[0]).toBeLessThan(
+      membershipRepo.find.mock.invocationCallOrder[0],
+    );
   });
 });
 

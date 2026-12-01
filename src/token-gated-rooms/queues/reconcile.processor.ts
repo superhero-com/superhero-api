@@ -151,6 +151,7 @@ export class ReconcileProcessor implements OnModuleInit {
     const result = await this.reconciliation.reconcileBatch();
     this.logger.debug(
       `[reconcile] rooms=${result.roomsScanned} +${result.added} -${result.removed} ` +
+        `-${result.retiredRemoved} retired ` +
         `cursor=${result.nextCursor ?? '<wrapped>'}`,
     );
   }

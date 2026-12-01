@@ -8,6 +8,7 @@ import { Token } from '@/tokens/entities/token.entity';
 import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
 import tgrConfig from '../config/tgr.config';
 import { RoomMembership } from '../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { groupIdFor } from '../nostr/group-id';
 import { putUser, removeUser } from '../nostr/nip29';
 import { RELAY_WRITER, type RelayWriter } from '../nostr/relay-writer.contract';
@@ -21,6 +22,13 @@ const HOURS_PER_DAY = 24;
 const SECONDS_PER_DAY = HOURS_PER_DAY * 60 * 60;
 
 /**
+ * How long a retired key must stay absent from `39002` before its entry is
+ * dropped: a `9000` queued before the retirement can still land after the `9001`
+ * (concurrent publishes, retries).
+ */
+export const RETIRED_PUBKEY_SETTLE_MS = SECONDS_PER_DAY * 1000;
+
+/**
  * Result of reconciling one room against its relay `39002` (for tests/observability).
  */
 export interface RoomReconcileResult {
@@ -29,6 +37,8 @@ export interface RoomReconcileResult {
   added: number;
   /** `9001` re-removes enqueued (present-but-desired-removed non-admin members). */
   removed: number;
+  /** `9001`s enqueued for retired keys (`room_retired_pubkey`) still in `39002`. */
+  retiredRemoved: number;
 }
 
 /**
@@ -41,6 +51,8 @@ export interface ReconcileBatchResult {
   added: number;
   /** Total corrective `9001`s enqueued. */
   removed: number;
+  /** Total `9001`s enqueued for retired keys. */
+  retiredRemoved: number;
   /** The sale_address cursor advanced to (for the next run); null = wrapped. */
   nextCursor: string | null;
 }
@@ -109,6 +121,8 @@ export class ReconciliationService {
     private readonly roomAdmins: RoomAdminsService,
     @Inject(tgrConfig.KEY)
     private readonly config: ConfigType<typeof tgrConfig>,
+    @InjectRepository(RoomRetiredPubkey)
+    private readonly retiredRepo: Repository<RoomRetiredPubkey>,
   ) {}
 
   /** Reset the rotating cursor (tests). */
@@ -148,6 +162,7 @@ export class ReconciliationService {
       roomsScanned: 0,
       added: 0,
       removed: 0,
+      retiredRemoved: 0,
       nextCursor: this.cursor || null,
     };
 
@@ -175,12 +190,14 @@ export class ReconciliationService {
 
     let added = 0;
     let removed = 0;
+    let retiredRemoved = 0;
     let scanned = 0;
     for (const token of rooms) {
       try {
         const result = await this.reconcileRoom(token);
         added += result.added;
         removed += result.removed;
+        retiredRemoved += result.retiredRemoved;
       } catch (error: any) {
         this.logger.error(
           `reconcileRoom(${token.sale_address}) failed: ${error?.message ?? error}`,
@@ -207,12 +224,13 @@ export class ReconciliationService {
     }
 
     this.logger.debug(
-      `reconcile batch: ${scanned} room(s), +${added} re-add, -${removed} re-remove`,
+      `reconcile batch: ${scanned} room(s), +${added} re-add, -${removed} re-remove, -${retiredRemoved} retired`,
     );
     return {
       roomsScanned: scanned,
       added,
       removed,
+      retiredRemoved,
       nextCursor: this.cursor || null,
     };
   }
@@ -234,6 +252,12 @@ export class ReconciliationService {
     // Authoritative `39002` set (hex pubkeys) on Task 07's authed connection. We
     // do NOT open a second socket; the read helper is owned by Task 07.
     const relayMembers = await this.relay.fetchGroupMembers(groupId);
+
+    // Read before the rows, so a row that uses a retired key took it after the
+    // retirement and the entry is obsolete.
+    const retired = await this.retiredRepo.find({
+      where: { sale_address: saleAddress },
+    });
 
     // Desired ledger for this room.
     const rows = await this.membershipRepo.find({
@@ -291,6 +315,24 @@ export class ReconciliationService {
       }
     }
 
+    // ── retired keys: removed until absent from 39002, then forgotten ──────────
+    const retiredToRemove: RoomRetiredPubkey[] = [];
+    const retiredSettled: RoomRetiredPubkey[] = [];
+    const settledBefore = Date.now() - RETIRED_PUBKEY_SETTLE_MS;
+    for (const entry of retired) {
+      if (
+        byPubkey.has(entry.pubkey) ||
+        entry.pubkey === this.relay.pubkey ||
+        this.roomAdmins.isConfiguredAdmin(entry.pubkey)
+      ) {
+        retiredSettled.push(entry);
+      } else if (relayMembers.has(entry.pubkey)) {
+        retiredToRemove.push(entry);
+      } else if (new Date(entry.retired_at).getTime() < settledBefore) {
+        retiredSettled.push(entry);
+      }
+    }
+
     // ── emit corrective publishes (self-heal) ──────────────────────────────────
     for (const row of toAdd) {
       const role = row.role === 'admin' ? 'admin' : undefined;
@@ -309,6 +351,22 @@ export class ReconciliationService {
         'reconcile-reremove',
       );
     }
+    for (const entry of retiredToRemove) {
+      await this.enqueue(
+        removeUser(groupId, entry.pubkey),
+        groupId,
+        saleAddress,
+        'reconcile-retired',
+      );
+    }
+    for (const entry of retiredSettled) {
+      // A re-retirement since our read bumped `retire_count`; keep that entry.
+      await this.retiredRepo.delete({
+        sale_address: entry.sale_address,
+        pubkey: entry.pubkey,
+        retire_count: entry.retire_count,
+      });
+    }
 
     // Admin-set self-heal (Task 08 converge). The relay's authoritative roles are
     // served on `39001`; this task does not read `39001` separately, so we let the
@@ -325,7 +383,12 @@ export class ReconciliationService {
     // Freshness (req §5): stamp every row of this room reconciled-now.
     await this.markReconciled(saleAddress);
 
-    return { saleAddress, added: toAdd.length, removed: toRemove.length };
+    return {
+      saleAddress,
+      added: toAdd.length,
+      removed: toRemove.length,
+      retiredRemoved: retiredToRemove.length,
+    };
   }
 
   /**

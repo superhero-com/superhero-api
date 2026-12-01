@@ -11,8 +11,14 @@ import { RoomNotificationPreference } from '../../entities/room-notification-pre
 import { RoomMessageSeen } from '../../entities/room-message-seen.entity';
 import { TokenBalance } from '../../entities/token-balance.entity';
 import { RoomBackfillState } from '../../entities/room-backfill-state.entity';
+import { RoomRetiredPubkey } from '../../entities/room-retired-pubkey.entity';
 import { NIP29_KIND } from '../../nostr/nip29';
-import { ReconciliationService } from '../reconciliation.service';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { IdentityService } from '../identity.service';
+import {
+  RETIRED_PUBKEY_SETTLE_MS,
+  ReconciliationService,
+} from '../reconciliation.service';
 import { ReorgEvictionService } from '../reorg-eviction.service';
 
 if (typeof (globalThis as { WebSocket?: unknown }).WebSocket === 'undefined') {
@@ -83,6 +89,7 @@ d('Task 11 reconciliation + reorg (integration)', () => {
         RoomMessageSeen,
         TokenBalance,
         RoomBackfillState,
+        RoomRetiredPubkey,
       ],
     });
     await ds.initialize();
@@ -95,6 +102,7 @@ d('Task 11 reconciliation + reorg (integration)', () => {
 
   beforeEach(async () => {
     await membershipRepo.clear();
+    await ds.getRepository(RoomRetiredPubkey).clear();
     await roomRepo.clear();
     await tokenRepo.clear();
     await syncStateRepo.clear();
@@ -121,6 +129,7 @@ d('Task 11 reconciliation + reorg (integration)', () => {
       relay as any,
       roomAdmins as any,
       config,
+      ds.getRepository(RoomRetiredPubkey),
     );
     reorg = new ReorgEvictionService(
       membershipRepo,
@@ -255,6 +264,60 @@ d('Task 11 reconciliation + reorg (integration)', () => {
     await reconciliation.reconcileBatch();
 
     expect(publishQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('retired key: a relinked member’s old key is removed until it leaves 39002, then forgotten', async () => {
+    const NEW_KEY = 'b'.repeat(64);
+    const retiredRepo = ds.getRepository(RoomRetiredPubkey);
+    await seedRoom();
+    await setHeight(1000);
+    await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        eligible: true,
+        relay_state: 'added',
+      }),
+    );
+    const identity = new IdentityService(
+      {} as any,
+      membershipRepo,
+      retiredRepo,
+      { nostrLinkProvider: 'nostr' } as any,
+      new EventEmitter2(),
+    );
+    await identity.setMemberPubkey({ member_address: MEMBER }, NEW_KEY);
+    relayMembers = new Set([PUBKEY]); // the old key still holds the seat
+
+    const first = await reconciliation.reconcileBatch();
+
+    expect(first.retiredRemoved).toBe(1);
+    const published = publishQueue.add.mock.calls.map(([job]) => [
+      job.template.kind,
+      job.template.tags[1][1],
+    ]);
+    expect(published).toEqual(
+      expect.arrayContaining([
+        [NIP29_KIND.REMOVE_USER, PUBKEY],
+        [NIP29_KIND.PUT_USER, NEW_KEY],
+      ]),
+    );
+    expect(await retiredRepo.count()).toBe(1);
+
+    // Gone from 39002 and older than the settle window → the entry is dropped.
+    relayMembers = new Set([NEW_KEY]);
+    await retiredRepo.update(
+      { sale_address: SALE, pubkey: PUBKEY },
+      { retired_at: new Date(Date.now() - RETIRED_PUBKEY_SETTLE_MS - 60_000) },
+    );
+    publishQueue.add.mockClear();
+
+    const second = await reconciliation.reconcileBatch();
+
+    expect(second.retiredRemoved).toBe(0);
+    expect(publishQueue.add).not.toHaveBeenCalled();
+    expect(await retiredRepo.count()).toBe(0);
   });
 
   // ── §B reorg buffer + flush ───────────────────────────────────────────────────

@@ -12,6 +12,7 @@ import { RoomNotificationPreference } from '@/token-gated-rooms/entities/room-no
 import { RoomMessageSeen } from '@/token-gated-rooms/entities/room-message-seen.entity';
 import { TokenBalance } from '@/token-gated-rooms/entities/token-balance.entity';
 import { RoomBackfillState } from '@/token-gated-rooms/entities/room-backfill-state.entity';
+import { RoomRetiredPubkey } from '@/token-gated-rooms/entities/room-retired-pubkey.entity';
 import { IdentityService } from '@/token-gated-rooms/services/identity.service';
 import { IdentityBackfillService } from '@/token-gated-rooms/services/identity-backfill.service';
 import { TGR_LINK_CHANGED } from '@/token-gated-rooms/events';
@@ -114,6 +115,7 @@ d('IdentityService / IdentityBackfillService (integration)', () => {
         RoomMessageSeen,
         TokenBalance,
         RoomBackfillState,
+        RoomRetiredPubkey,
       ],
       migrations: TGR_MIGRATIONS,
       migrationsTableName: 'migrations_tgr_identity_test',
@@ -129,9 +131,9 @@ d('IdentityService / IdentityBackfillService (integration)', () => {
         TypeOrmModule.forRoot({
           ...(DATABASE_CONFIG as any),
           synchronize: false,
-          entities: [Account, RoomMembership, Token],
+          entities: [Account, RoomMembership, RoomRetiredPubkey, Token],
         }),
-        TypeOrmModule.forFeature([Account, RoomMembership]),
+        TypeOrmModule.forFeature([Account, RoomMembership, RoomRetiredPubkey]),
       ],
       providers: [
         IdentityService,
