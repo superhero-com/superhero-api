@@ -71,7 +71,11 @@ export function decodeFeedCursor(
   }
 
   const offset = (parsed as { offset?: unknown }).offset;
-  if (typeof offset !== 'number' || !Number.isFinite(offset) || offset < 0) {
+  if (
+    typeof offset !== 'number' ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  ) {
     throw new BadRequestException('Invalid cursor');
   }
   return { sort: 'hot', offset };
