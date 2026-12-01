@@ -115,6 +115,7 @@ d('Task 11 reconciliation + reorg (integration)', () => {
       isHealthy: () => true,
       publish: jest.fn(),
       fetchGroupMembers: jest.fn(async () => new Set(relayMembers)),
+      fetchGroupAdmins: jest.fn(async () => new Set<string>()),
     };
     const roomAdmins = {
       isConfiguredAdmin: () => false,
@@ -130,6 +131,7 @@ d('Task 11 reconciliation + reorg (integration)', () => {
       roomAdmins as any,
       config,
       ds.getRepository(RoomRetiredPubkey),
+      roomRepo,
     );
     reorg = new ReorgEvictionService(
       membershipRepo,

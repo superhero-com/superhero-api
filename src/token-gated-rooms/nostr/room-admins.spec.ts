@@ -123,6 +123,20 @@ describe('room-admins (pure)', () => {
       expect(new Set(toDemote)).toEqual(new Set([hex(2), hex(3)]));
     });
 
+    it('never demotes a kept admin (a room moderator), in any pubkey form', () => {
+      const configured = [hex(1)];
+      const current = [hex(1), hex(2), hex(3), bot];
+      const keep = [npub(hex(2)), hex(4)];
+      const { toPromote, toDemote } = diffRoomAdmins(
+        configured,
+        current,
+        bot,
+        keep,
+      );
+      expect(toPromote).toEqual([]);
+      expect(toDemote).toEqual([hex(3)]);
+    });
+
     it('equal sets → no publishes', () => {
       const configured = [hex(1), hex(2)];
       const current = [hex(2), hex(1), bot];
