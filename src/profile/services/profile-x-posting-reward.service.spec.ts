@@ -2708,6 +2708,190 @@ describe('ProfileXPostingRewardService (rewards v2)', () => {
     expect(ledger[0].status).toBe('paid');
   });
 
+  describe('identity bound on another address', () => {
+    const OTHER = ADDRESS.replace('ak_2EZ', 'ak_2EX');
+    const inMs = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const onboardingSpends = (spend: jest.Mock) =>
+      spend.mock.calls.filter((c) => c[0] === ONBOARDING_AETTOS).length;
+    const reopenScanWindow = (rows: Map<string, RewardRow>, address: string) =>
+      rows.set(address, {
+        ...rows.get(address)!,
+        last_x_api_scan_at: new Date(Date.now() - 48 * 3600 * 1000),
+      });
+
+    // ADDRESS earns onboarding with @poster (id 100) and re-links @parking;
+    // OTHER then links @poster and posts again. The account fake ignores the
+    // address, so one account object stands in for whichever wallet acts.
+    const farmSecondWallet = async () => {
+      userIdByUsername = { poster: '100', parking: '200', fresh: '300' };
+      followersByUserId = { '100': 5000, '200': 5000, '300': 5000 };
+      tweetsByUserId['100'] = [
+        {
+          id: '6001',
+          text: 'gm superhero.com',
+          created_at: '2026-06-01T00:00:00Z',
+        },
+      ];
+      const account: any = { address: ADDRESS, links: { x: 'poster' } };
+      const ctx = makeService({ account, rows: [baseRow()] });
+      await ctx.service.requestManualRecheck(ADDRESS);
+      expect(ctx.rows.get(ADDRESS)?.status).toBe('paid');
+      expect(ctx.rows.get(ADDRESS)?.rewarded_x_user_id).toBe('100');
+
+      account.links = { x: 'parking' };
+      await ctx.service.upsertVerifiedCandidate(ADDRESS, 'parking');
+      expect(ctx.rows.get(ADDRESS)?.x_user_id ?? null).toBeNull();
+
+      account.address = OTHER;
+      account.links = { x: 'poster' };
+      await ctx.service.upsertVerifiedCandidate(OTHER, 'poster');
+      tweetsByUserId['100'].push({
+        id: '6002',
+        text: 'gm again superhero.com',
+        created_at: inMs(60_000),
+      });
+      const refused = await ctx.service.requestManualRecheck(OTHER);
+      return { ...ctx, account, refused };
+    };
+
+    it('pays onboarding once per X identity when the earning address re-linked', async () => {
+      const { rows, spend, refused } = await farmSecondWallet();
+
+      expect(onboardingSpends(spend)).toBe(1);
+      expect(refused).toMatchObject({
+        status: 'pending',
+        onboarding_status: 'not_started',
+        error: 'This X account is already being used for another reward.',
+      });
+      expect(rows.get(OTHER)?.error).toBe('x_identity_already_rewarded');
+      expect(rows.get(OTHER)?.qualified_posts_count).toBe(0);
+      expect(rows.get(OTHER)?.rewarded_x_user_id ?? null).toBeNull();
+      // Not sticky, and the identity's unique slot stays free.
+      expect(rows.get(OTHER)?.status).toBe('pending');
+      expect(rows.get(OTHER)?.x_user_id ?? null).toBeNull();
+    });
+
+    it('still lets the refused address earn with an X account of its own', async () => {
+      const { service, rows, spend, account } = await farmSecondWallet();
+      tweetsByUserId['300'] = [
+        { id: '7001', text: 'gm superhero.com', created_at: inMs(120_000) },
+      ];
+      account.links = { x: 'fresh' };
+      await service.upsertVerifiedCandidate(OTHER, 'fresh');
+      reopenScanWindow(rows, OTHER);
+
+      await service.requestManualRecheck(OTHER);
+
+      expect(rows.get(OTHER)?.status).toBe('paid');
+      expect(rows.get(OTHER)?.rewarded_x_user_id).toBe('300');
+      expect(onboardingSpends(spend)).toBe(2);
+    });
+
+    it('lets the earning address re-link its own X account afterwards', async () => {
+      const { service, rows, spend, account, ledger } =
+        await farmSecondWallet();
+      account.address = ADDRESS;
+      account.links = { x: 'poster' };
+      await service.upsertVerifiedCandidate(ADDRESS, 'poster');
+      tweetsByUserId['100'].push({
+        id: '6003',
+        text: 'ref',
+        created_at: inMs(180_000),
+        entities: { urls: [refUrl()] },
+      });
+      reopenScanWindow(rows, ADDRESS);
+
+      await service.requestManualRecheck(ADDRESS);
+
+      expect(rows.get(ADDRESS)?.status).toBe('paid');
+      expect(rows.get(ADDRESS)?.error ?? null).toBeNull();
+      expect(rows.get(ADDRESS)?.x_user_id).toBe('100');
+      expect(ledger.filter((row) => row.address === ADDRESS)).toHaveLength(1);
+      expect(onboardingSpends(spend)).toBe(1);
+    });
+
+    it('keeps an address already bound to the identity earning', async () => {
+      tweetsByUserId['100'] = [
+        {
+          id: '8001',
+          text: 'ref',
+          created_at: '2026-06-10T00:00:00Z',
+          entities: { urls: [refUrl()] },
+        },
+      ];
+      const { service, ledger } = makeService({
+        account: { address: ADDRESS, links: { x: 'poster' } },
+        rows: [
+          baseRow({
+            x_user_id: '100',
+            rewarded_x_user_id: '100',
+            status: 'paid',
+          }),
+          {
+            address: OTHER,
+            x_username: 'parking',
+            x_user_id: null,
+            rewarded_x_user_id: '100',
+            status: 'paid',
+          },
+        ],
+      });
+
+      await service.requestManualRecheck(ADDRESS);
+
+      expect(ledger).toHaveLength(1);
+      expect(ledger[0].status).toBe('paid');
+    });
+
+    it('refuses the identity while the address bound to it is blocked', async () => {
+      tweetsByUserId['100'] = [
+        {
+          id: '9001',
+          text: 'gm superhero.com',
+          created_at: '2026-06-01T00:00:00Z',
+        },
+      ];
+      // A paid, bound row turns blocked when a re-link hits the x_user_id
+      // unique index, and it stays bound.
+      const { service, rows, spend } = makeService({
+        account: { address: OTHER, links: { x: 'poster' } },
+        rows: [
+          {
+            address: ADDRESS,
+            x_username: 'parking',
+            x_user_id: null,
+            rewarded_x_user_id: '100',
+            status: 'blocked_x_identity_conflict',
+          },
+          baseRow({ address: OTHER }),
+        ],
+      });
+
+      await service.requestManualRecheck(OTHER);
+
+      expect(onboardingSpends(spend)).toBe(0);
+      expect(rows.get(OTHER)?.error).toBe('x_identity_already_rewarded');
+    });
+
+    it('binds the identity when the settle pass pays onboarding', async () => {
+      const { service, rows, spend } = makeService({
+        account: { address: ADDRESS, links: { x: 'poster' } },
+        rows: [
+          baseRow({
+            x_user_id: '100',
+            qualified_posts_count: 1,
+            last_x_api_scan_at: new Date(),
+          }),
+        ],
+      });
+
+      await service.refreshInBackgroundIfDue(ADDRESS);
+
+      expect(onboardingSpends(spend)).toBe(1);
+      expect(rows.get(ADDRESS)?.rewarded_x_user_id).toBe('100');
+    });
+  });
+
   /* ---------------------------------------------------------------- */
   /* Daily scan slot: an UNEXPECTED scan failure must surface (not a   */
   /* false success) and release the slot; a HANDLED X failure must     */

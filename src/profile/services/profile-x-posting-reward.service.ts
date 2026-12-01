@@ -1250,6 +1250,22 @@ export class ProfileXPostingRewardService {
       return;
     }
 
+    // A re-link clears x_user_id on the address that earned, so the check above
+    // misses it. Not sticky, and x_user_id is dropped so this row doesn't hold
+    // the identity's unique slot against the address it belongs to.
+    if (
+      !rewardEntry.rewarded_x_user_id &&
+      (await this.isXIdentityRewardedElsewhere(
+        rewardEntry.address,
+        xUserProfile.id,
+      ))
+    ) {
+      rewardEntry.x_user_id = null;
+      rewardEntry.error = 'x_identity_already_rewarded';
+      await this.postingRewardRepository.save(rewardEntry);
+      return;
+    }
+
     // Participation gate: below the minimum follower count nothing accrues and
     // the (paid) posts fetch is skipped entirely. Already-accrued payouts still
     // settle through runPayouts.
@@ -1834,6 +1850,15 @@ export class ProfileXPostingRewardService {
       new Date(reward.next_retry_at).getTime() > Date.now()
     ) {
       return;
+    }
+
+    // The settle pass pays without a scan, and only the scan binds. Bound before
+    // the claim so a failure here can't strand the in-progress sentinel.
+    if (!reward.rewarded_x_user_id && reward.x_user_id) {
+      await this.postingRewardRepository.update(
+        { address: reward.address, rewarded_x_user_id: IsNull() } as any,
+        { rewarded_x_user_id: reward.x_user_id },
+      );
     }
 
     const claimed = await this.claimOnboardingPayoutAttempt(reward.address);
@@ -2760,6 +2785,17 @@ export class ProfileXPostingRewardService {
       }
     }
     return null;
+  }
+
+  private async isXIdentityRewardedElsewhere(
+    address: string,
+    xUserId: string,
+  ): Promise<boolean> {
+    // Any status: the unique-violation handler can overwrite `paid` with `blocked`.
+    const bound = await this.postingRewardRepository.findOne({
+      where: { rewarded_x_user_id: xUserId, address: Not(address) },
+    });
+    return !!bound;
   }
 
   private pickNewestTweetId(
