@@ -17,6 +17,7 @@ import {
   GovernanceVoteDto,
 } from '../dto/governance-vote.dto';
 import { ApiOkResponsePaginated } from '@/utils/api-type';
+import { assertPagination } from '@/utils/pagination';
 import { Pagination } from 'nestjs-typeorm-paginate';
 import {
   AeContractAddressPipe,
@@ -29,7 +30,12 @@ export class GovernanceVotesController {
   constructor(private readonly governanceVoteService: GovernanceVoteService) {}
 
   @ApiQuery({ name: 'page', type: 'number', required: false })
-  @ApiQuery({ name: 'limit', type: 'number', required: false })
+  @ApiQuery({
+    name: 'limit',
+    type: 'number',
+    required: false,
+    description: '1–100, default 100.',
+  })
   @ApiQuery({
     name: 'status',
     enum: GovernancePollStatus,
@@ -59,6 +65,7 @@ export class GovernanceVotesController {
     status?: GovernancePollStatus,
     @Query('author', OptionalAeAccountAddressPipe) author?: string,
   ): Promise<Pagination<GovernancePollDto>> {
+    assertPagination(page, limit);
     return this.governanceVoteService.findAll(
       { page, limit },
       { status, author },

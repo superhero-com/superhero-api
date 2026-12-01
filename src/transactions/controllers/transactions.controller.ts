@@ -2,6 +2,7 @@ import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { TokensService } from '@/tokens/tokens.service';
 import { attachTokenRanks } from '@/tokens/utils/token-rank.util';
 import { ApiOkResponsePaginated } from '@/utils/api-type';
+import { assertPagination } from '@/utils/pagination';
 import {
   Controller,
   DefaultValuePipe,
@@ -59,7 +60,12 @@ export class TransactionsController {
     required: false,
   })
   @ApiQuery({ name: 'page', type: 'number', required: false })
-  @ApiQuery({ name: 'limit', type: 'number', required: false })
+  @ApiQuery({
+    name: 'limit',
+    type: 'number',
+    required: false,
+    description: '1–100, default 100.',
+  })
   @ApiQuery({
     name: 'includes',
     enum: ['token'],
@@ -82,6 +88,7 @@ export class TransactionsController {
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit = 100,
   ): Promise<Pagination<Transaction>> {
+    assertPagination(page, limit);
     const queryBuilder =
       this.transactionsRepository.createQueryBuilder('transactions');
     if (includes === 'token' || account_address) {

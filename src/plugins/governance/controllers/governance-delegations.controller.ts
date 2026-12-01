@@ -14,6 +14,7 @@ import {
   GovernanceDelegationHistoryItemDto,
 } from '../dto/governance-delegation.dto';
 import { ApiOkResponsePaginated } from '@/utils/api-type';
+import { assertPagination } from '@/utils/pagination';
 import { Pagination } from 'nestjs-typeorm-paginate';
 import { AeAccountAddressPipe } from '@/common/validation/request-validation';
 
@@ -25,7 +26,12 @@ export class GovernanceDelegationsController {
   ) {}
 
   @ApiQuery({ name: 'page', type: 'number', required: false })
-  @ApiQuery({ name: 'limit', type: 'number', required: false })
+  @ApiQuery({
+    name: 'limit',
+    type: 'number',
+    required: false,
+    description: '1–100, default 100.',
+  })
   @ApiQuery({
     name: 'includeRevoked',
     type: 'boolean',
@@ -46,6 +52,7 @@ export class GovernanceDelegationsController {
     @Query('includeRevoked', new DefaultValuePipe(false), ParseBoolPipe)
     includeRevoked = false,
   ): Promise<Pagination<GovernanceDelegationWithRevokedDto>> {
+    assertPagination(page, limit);
     return this.governanceDelegationService.findAll(
       { page, limit },
       includeRevoked,
