@@ -3,6 +3,8 @@ import { Account } from '@/account/entities/account.entity';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   ServiceUnavailableException,
@@ -30,6 +32,7 @@ import {
   In,
   IsNull,
   LessThanOrEqual,
+  Raw,
   Repository,
 } from 'typeorm';
 import {
@@ -39,11 +42,15 @@ import {
 import { ProfileChainNameChallenge } from '../entities/profile-chain-name-challenge.entity';
 import {
   PROFILE_CHAIN_NAME_CHALLENGE_TTL_SECONDS,
+  PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT,
   PROFILE_CHAIN_NAME_MAX_RETRIES,
+  PROFILE_CHAIN_NAME_MAX_WALLETS_PER_IP_PER_DAY,
   PROFILE_CHAIN_NAME_PRIVATE_KEY,
   PROFILE_CHAIN_NAME_RETRY_BASE_SECONDS,
   PROFILE_CHAIN_NAME_RETRY_MAX_SECONDS,
+  PROFILE_CHAIN_NAME_SPONSOR_PAUSED,
 } from '../profile.constants';
+import { ProfileChainNameIpLimiter } from './profile-chain-name-ip-limiter';
 import { verifyAeAddressSignature } from './profile-signature.util';
 import { ProfileSpendQueueService } from './profile-spend-queue.service';
 import { mapWithConcurrency } from '@/utils/concurrency.util';
@@ -62,12 +69,18 @@ const MAX_PRECLAIM_AGE_BLOCKS = 250;
 const STUB_ADDRESS: `ak_${string}` =
   'ak_11111111111111111111111111111111273Yts';
 const STUB_NONCE = 1;
+const VOLUME_ALERT_INTERVAL_MS = 60 * 60 * 1000;
 
 @Injectable()
 export class ProfileChainNameService {
   private readonly logger = new Logger(ProfileChainNameService.name);
   private readonly processingByAddress = new Map<string, Promise<void>>();
   private isCronRunning = false;
+  private readonly ipLimiter = new ProfileChainNameIpLimiter(
+    PROFILE_CHAIN_NAME_MAX_WALLETS_PER_IP_PER_DAY,
+  );
+  private readonly claimCostCache = new Map<string, bigint>();
+  private lastVolumeAlertAt = 0;
 
   constructor(
     @InjectRepository(ProfileChainNameClaim)
@@ -113,6 +126,7 @@ export class ProfileChainNameService {
     challengeNonce: string;
     challengeExpiresAt: number;
     signatureHex: string;
+    clientIp: string;
   }): Promise<{ status: string; message: string }> {
     if (!PROFILE_CHAIN_NAME_PRIVATE_KEY) {
       this.logger.error(
@@ -146,7 +160,52 @@ export class ProfileChainNameService {
       };
     }
 
-    await this.assertSponsorHasFunds(fullName);
+    if (PROFILE_CHAIN_NAME_SPONSOR_PAUSED) {
+      throw new ServiceUnavailableException(
+        'Chain name claiming is temporarily unavailable',
+      );
+    }
+    const releaseIpSlot = this.ipLimiter.reserve(
+      params.clientIp || 'unknown',
+      params.address,
+    );
+    if (!releaseIpSlot) {
+      throw new HttpException(
+        'Sponsored chain name claiming is temporarily unavailable for this network',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    try {
+      await this.createClaim(params, existing, fullName);
+    } catch (error) {
+      releaseIpSlot();
+      throw error;
+    }
+
+    void this.processClaimWithGuard(params.address);
+    await this.alertOnClaimVolume();
+
+    return {
+      status: 'ok',
+      message: `Chain name ${fullName} claim started for ${params.address}`,
+    };
+  }
+
+  private async createClaim(
+    params: {
+      address: string;
+      challengeNonce: string;
+      challengeExpiresAt: number;
+      signatureHex: string;
+    },
+    existing: ProfileChainNameClaim | null,
+    fullName: string,
+  ): Promise<void> {
+    await this.assertSponsorHasFunds(
+      fullName,
+      'pending',
+      await this.getReservedClaimCost(),
+    );
 
     const existingName = await this.claimRepository.findOne({
       where: { name: fullName },
@@ -224,16 +283,12 @@ export class ProfileChainNameService {
       }
       throw error;
     }
-
-    void this.processClaimWithGuard(params.address);
-
-    return {
-      status: 'ok',
-      message: `Chain name ${fullName} claim started for ${params.address}`,
-    };
   }
 
-  async checkNameSponsorship(name: string): Promise<{
+  async checkNameSponsorship(
+    name: string,
+    clientIp?: string,
+  ): Promise<{
     name: string;
     sponsorable: boolean;
     sponsor_configured: boolean;
@@ -242,39 +297,41 @@ export class ProfileChainNameService {
     reason: string | null;
   }> {
     const fullName = `${name}.chain`;
-    const requiredBalance = this.estimateTotalClaimCost(fullName);
-    const requiredBalanceAettos = requiredBalance.toString();
+    const claimCost = this.estimateTotalClaimCost(fullName);
+    const notSponsorable = (reason: string) => ({
+      name: fullName,
+      sponsorable: false,
+      sponsor_configured: Boolean(PROFILE_CHAIN_NAME_PRIVATE_KEY),
+      sponsor_balance_aettos: null,
+      required_balance_aettos: claimCost.toString(),
+      reason,
+    });
 
     if (!PROFILE_CHAIN_NAME_PRIVATE_KEY) {
-      return {
-        name: fullName,
-        sponsorable: false,
-        sponsor_configured: false,
-        sponsor_balance_aettos: null,
-        required_balance_aettos: requiredBalanceAettos,
-        reason: 'Chain name sponsoring is not configured',
-      };
+      return notSponsorable('Chain name sponsoring is not configured');
+    }
+    // Every claim refusal must show here too: the web app offers a self-paid
+    // claim only when this says the sponsor won't pay.
+    if (PROFILE_CHAIN_NAME_SPONSOR_PAUSED) {
+      return notSponsorable('Chain name sponsoring is paused');
+    }
+    if (!this.ipLimiter.hasRoom(clientIp || 'unknown')) {
+      return notSponsorable('Sponsored name limit reached for this network');
     }
 
     const funds = await this.getSponsorFundsStatus(fullName);
     if (!funds.balanceAvailable) {
-      return {
-        name: fullName,
-        sponsorable: false,
-        sponsor_configured: true,
-        sponsor_balance_aettos: null,
-        required_balance_aettos: requiredBalanceAettos,
-        reason: 'Unable to verify sponsor balance',
-      };
+      return notSponsorable('Unable to verify sponsor balance');
     }
 
+    const requiredBalance = claimCost + (await this.getReservedClaimCost());
     const sponsorable = funds.balance >= requiredBalance;
     return {
       name: fullName,
       sponsorable,
       sponsor_configured: true,
       sponsor_balance_aettos: funds.balance.toString(),
-      required_balance_aettos: requiredBalanceAettos,
+      required_balance_aettos: requiredBalance.toString(),
       reason: sponsorable ? null : 'Insufficient sponsor funds',
     };
   }
@@ -798,8 +855,10 @@ export class ProfileChainNameService {
   private async assertSponsorHasFunds(
     fullName: string,
     status: ChainNameClaimStatus = 'pending',
+    reservedAettos = 0n,
   ): Promise<void> {
-    const requiredBalance = this.estimateRemainingClaimCost(fullName, status);
+    const requiredBalance =
+      this.estimateRemainingClaimCost(fullName, status) + reservedAettos;
     const funds = await this.getSponsorFundsStatus(fullName);
     if (!funds.balanceAvailable) {
       throw new ServiceUnavailableException(
@@ -836,6 +895,52 @@ export class ProfileChainNameService {
     }
   }
 
+  // Accepted claims must still be paid, so a new one is accepted only on top of
+  // them. Not in sponsorCanPay, where claims in flight would block each other.
+  private async getReservedClaimCost(): Promise<bigint> {
+    const inFlight = await this.claimRepository.find({
+      select: { name: true, status: true },
+      where: { status: In(RETRYABLE_STATUSES) },
+    });
+    return inFlight.reduce(
+      (sum, claim) =>
+        sum + this.estimateRemainingClaimCost(claim.name, claim.status),
+      0n,
+    );
+  }
+
+  // Production keeps only error logs; at most one an hour while volume is high.
+  private async alertOnClaimVolume(): Promise<void> {
+    const threshold = PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT;
+    const now = Date.now();
+    if (
+      threshold <= 0 ||
+      now - this.lastVolumeAlertAt < VOLUME_ALERT_INTERVAL_MS
+    ) {
+      return;
+    }
+    try {
+      const count = await this.claimRepository.count({
+        // created_at is filled by Postgres's clock, so the window is too.
+        where: {
+          created_at: Raw(
+            (column) => `${column} >= LOCALTIMESTAMP - interval '24 hours'`,
+          ),
+        },
+      });
+      if (count < threshold) return;
+      this.lastVolumeAlertAt = now;
+      this.logger.error(
+        `${count} sponsored chain name claims started in the last 24 h (alert at ${threshold}). If this is abuse, set PROFILE_CHAIN_NAME_SPONSOR_PAUSED=true.`,
+      );
+    } catch (error) {
+      this.logger.error(
+        'Failed to count recent sponsored chain name claims',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
   private estimateTotalClaimCost(fullName: string): bigint {
     return this.estimateRemainingClaimCost(fullName, 'pending');
   }
@@ -843,6 +948,21 @@ export class ProfileChainNameService {
   // Steps already on-chain are paid for. Charging them again stalls the claim
   // whose name fee took the wallet below the cost of a whole claim.
   private estimateRemainingClaimCost(
+    fullName: string,
+    status: ChainNameClaimStatus,
+  ): bigint {
+    // The cost depends only on these two (labels are ASCII). One estimate takes
+    // ~2 ms, and the reservation repeats it for every claim in flight.
+    const key = `${status}:${fullName.length}`;
+    let cost = this.claimCostCache.get(key);
+    if (cost === undefined) {
+      cost = this.computeRemainingClaimCost(fullName, status);
+      this.claimCostCache.set(key, cost);
+    }
+    return cost;
+  }
+
+  private computeRemainingClaimCost(
     fullName: string,
     status: ChainNameClaimStatus,
   ): bigint {
