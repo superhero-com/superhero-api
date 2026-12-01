@@ -475,7 +475,7 @@ describe('ProfileXPostingRewardService (rewards v2)', () => {
         cb({
           getRepository: (entity: any) => {
             if (entity === ProfileXPostingReward) {
-              return { save: postingRewardRepository.save };
+              return { update: postingRewardRepository.update };
             }
             // Per-post ledger inserts now run inside the scan transaction; route
             // them to the same in-memory ledger repo used outside it.
