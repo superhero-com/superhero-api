@@ -1,4 +1,7 @@
+import camelcaseKeysDeep from 'camelcase-keys-deep';
+import { Tx } from '@/mdw-sync/entities/tx.entity';
 import { SyncDirectionEnum } from '@/mdw-sync/types/sync-direction';
+import { toMdwTx } from '@/mdw-sync/utils/to-mdw-tx';
 import { INVITATION_CLAIMED_EVENT } from '../events';
 import { BclAffiliationTransactionProcessorService } from './bcl-affiliation-transaction-processor.service';
 
@@ -42,6 +45,7 @@ describe('BclAffiliationTransactionProcessorService', () => {
     micro_time: '1700000000000',
     raw: {
       result: 'ok',
+      returnType: 'ok',
       arguments: [{ type: 'address', value: 'ak_invitee' }],
     },
   } as any;
@@ -67,7 +71,10 @@ describe('BclAffiliationTransactionProcessorService', () => {
   });
 
   it.each([
-    ['did not succeed on chain', { raw: { result: 'error' } }],
+    ['reverted', { raw: { ...redeemTx.raw, returnType: 'revert' } }],
+    ['failed', { raw: { ...redeemTx.raw, returnType: 'error' } }],
+    ['has no return type', { raw: { ...redeemTx.raw, returnType: undefined } }],
+    ['has no raw payload', { raw: null }],
     ['has no function name', { function: undefined }],
   ])('skips a call that %s', async (_label, overrides) => {
     const { service, invitationRepository } = setup();
@@ -79,6 +86,58 @@ describe('BclAffiliationTransactionProcessorService', () => {
       ),
     ).resolves.toBeNull();
     expect(invitationRepository.manager.transaction).not.toHaveBeenCalled();
+  });
+
+  it('skips a real middleware revert and applies the same call when it succeeds', async () => {
+    // Mainnet revert th_c8dTqoi4...; that code is still unredeemed on chain.
+    const fromMiddleware = (returnType: string) =>
+      toMdwTx(
+        camelcaseKeysDeep({
+          hash: 'th_c8dTqoi4baVx6oBJCG8bBEBAcq2iicmxBgnWe3W9uXgKcrFSt',
+          block_height: 1260723,
+          micro_time: 1772782636307,
+          tx: {
+            type: 'ContractCallTx',
+            contract_id:
+              'ct_2GG42rs2FDPTXuUCWHMn98bu5Ab6mgNxY7KdGAKUNsrLqutNxZ',
+            caller_id: 'ak_2ArsAgxPBDqPMzUKmx87PhRhuxwjN6JTy4uZKMFDazhadS6QoZ',
+            function: 'redeem_invitation_code',
+            arguments: [
+              {
+                type: 'address',
+                value: 'ak_2jYv6nyvbheGZcc46wE41TutGCeQCuYedw18U6fzd5qarfSZ5T',
+              },
+            ],
+            result: 'ok',
+            return: 'invalid',
+            return_type: returnType,
+          },
+        }),
+      ) as Tx;
+    const { service, repo, invitationRepository, eventEmitter } = setup();
+    repo.findOne.mockResolvedValue(claimed);
+
+    await expect(
+      service.processTransaction(
+        fromMiddleware('revert'),
+        SyncDirectionEnum.Live,
+      ),
+    ).resolves.toBeNull();
+    expect(invitationRepository.manager.transaction).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+
+    await service.processTransaction(
+      fromMiddleware('ok'),
+      SyncDirectionEnum.Live,
+    );
+    expect(repo.update).toHaveBeenCalledWith(
+      '7',
+      expect.objectContaining({
+        status: 'claimed',
+        invitee_address:
+          'ak_2jYv6nyvbheGZcc46wE41TutGCeQCuYedw18U6fzd5qarfSZ5T',
+      }),
+    );
   });
 
   it('ignores other affiliation functions without writing or emitting', async () => {
