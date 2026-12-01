@@ -20,11 +20,13 @@ import { RoomMembership } from '../entities/room-membership.entity';
 import {
   TGR_COMMUNITY_UPSERTED,
   TGR_ELIGIBILITY_CHANGED,
+  TGR_PUBKEY_RETIRED,
   TGR_PUBLISH_ACK,
   TGR_ROOM_CREATED,
   TGR_RELAY_READY,
   type TgrCommunityUpsertedPayload,
   type TgrEligibilityChangedPayload,
+  type TgrPubkeyRetiredPayload,
   type TgrPublishAckPayload,
   type TgrRoomCreatedPayload,
 } from '../events';
@@ -76,6 +78,11 @@ export function roomConfirmedCreated(
     return false;
   }
   return token.nostr_room_state === 'created' || token.room_id != null;
+}
+
+/** Moderators keep their seat below the threshold (§6.7, see `nextRelayState`). */
+function keepsSeat(row: RoomMembership): boolean {
+  return row.eligible || row.role === 'admin';
 }
 
 /**
@@ -294,6 +301,90 @@ export class MembershipSyncService
       }
     } catch (error: any) {
       this.logger.error(`onCommunityUpserted(${saleAddress}) failed`, error);
+    }
+  }
+
+  @OnEvent(TGR_PUBKEY_RETIRED, { async: true, promisify: true })
+  async onPubkeyRetired(payload: TgrPubkeyRetiredPayload): Promise<void> {
+    const saleAddress = payload?.saleAddress;
+    const memberAddress = payload?.memberAddress;
+    const pubkey = payload?.pubkey;
+    if (
+      !saleAddress ||
+      !memberAddress ||
+      !pubkey ||
+      !isRelayConfigured(this.config)
+    ) {
+      return;
+    }
+    try {
+      await this.removeRetiredPubkey(saleAddress, pubkey);
+      await this.readdCurrentPubkey(saleAddress, memberAddress);
+    } catch (error: any) {
+      this.logger.error(`onPubkeyRetired(${saleAddress}) failed`, error);
+    }
+  }
+
+  /**
+   * Enqueue a `9001` for a key that no row of the room uses any more. If it is
+   * lost, reconciliation retries it from `room_retired_pubkey`.
+   *
+   * @returns true iff a `9001` was enqueued.
+   */
+  async removeRetiredPubkey(
+    saleAddress: string,
+    pubkey: string,
+  ): Promise<boolean> {
+    if (
+      pubkey === this.relay.pubkey ||
+      this.roomAdmins.isConfiguredAdmin(pubkey)
+    ) {
+      return false;
+    }
+    const token = await this.tokenRepo.findOne({
+      where: { sale_address: saleAddress },
+    });
+    if (!roomConfirmedCreated(token)) {
+      return false;
+    }
+    const room = await this.communityRoomRepo.findOne({
+      where: { sale_address: saleAddress },
+    });
+    if (room?.deleted) {
+      return false;
+    }
+    const inUse = await this.membershipRepo.exists({
+      where: { sale_address: saleAddress, member_pubkey: pubkey },
+    });
+    if (inUse) {
+      return false;
+    }
+    const groupId = groupIdFor({
+      sale_address: saleAddress,
+      nostr_group_id: token?.nostr_group_id,
+    });
+    await this.enqueue(
+      removeUser(groupId, pubkey),
+      groupId,
+      saleAddress,
+      'retired-key',
+    );
+    return true;
+  }
+
+  /**
+   * A relinked row stays `added`, so nothing else puts its new key on the relay;
+   * relinking back to a key whose 9001 already landed would leave it out.
+   */
+  private async readdCurrentPubkey(
+    saleAddress: string,
+    memberAddress: string,
+  ): Promise<void> {
+    const row = await this.membershipRepo.findOne({
+      where: { sale_address: saleAddress, member_address: memberAddress },
+    });
+    if (row?.member_pubkey && row.relay_state === 'added' && keepsSeat(row)) {
+      await this.publishForRow({ ...row, relay_state: 'pending_add' });
     }
   }
 
@@ -532,6 +623,27 @@ export class MembershipSyncService
     if (kind === NIP29_KIND.REMOVE_USER) {
       if (row.relay_state === 'removed') {
         return; // idempotent re-observed ACK
+      }
+      // We only request a removal for a row that loses its seat or is
+      // `pending_remove`. Any other row wants this key back (relinked to it, or
+      // rebought), so the 9001 was stale: re-add instead of revoking access.
+      if (keepsSeat(row) && row.relay_state !== 'pending_remove') {
+        // Only if the row is unchanged since the read, so a concurrent sale or
+        // relink is not overwritten.
+        const { affected } = await this.membershipRepo.update(
+          {
+            id: row.id,
+            member_pubkey: row.member_pubkey,
+            eligible: row.eligible,
+            role: row.role,
+            relay_state: row.relay_state,
+          },
+          { relay_state: 'pending_add' },
+        );
+        if (affected) {
+          await this.publishForRow({ ...row, relay_state: 'pending_add' });
+        }
+        return;
       }
       await this.membershipRepo.update(
         { id: row.id },
