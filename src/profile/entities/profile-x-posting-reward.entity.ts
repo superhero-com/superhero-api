@@ -41,7 +41,8 @@ export class ProfileXPostingReward {
    * re-link, so a later scan that resolves a DIFFERENT identity is rejected: a
    * paid/earning address cannot farm per-post/streak rewards across multiple X
    * handles (onboarding is already once-per-address). A genuine handle RENAME
-   * keeps the same x_user_id and passes.
+   * keeps the same x_user_id and passes. It also stops another address from
+   * earning with this identity after this one re-links.
    */
   @Column({
     nullable: true,
