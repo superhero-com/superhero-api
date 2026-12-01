@@ -85,6 +85,35 @@ export const PROFILE_CHAIN_NAME_RETRY_MAX_SECONDS = parseInt(
 
 export const PROFILE_CHAIN_NAME_MAX_RETRIES = 10;
 
+const nonNegativeIntFromEnv = (raw: string | undefined, fallback: number) => {
+  const parsed = parseInt(raw ?? String(fallback), 10);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+};
+
+/**
+ * Wallets one client IP can get a sponsored name for per rolling 24 h; 0 = off.
+ * Well above one so people sharing a network (an event, an office) all get one.
+ */
+export const PROFILE_CHAIN_NAME_MAX_WALLETS_PER_IP_PER_DAY =
+  nonNegativeIntFromEnv(
+    process.env.PROFILE_CHAIN_NAME_MAX_WALLETS_PER_IP_PER_DAY,
+    10,
+  );
+
+/** Logs an error once sponsored claims in the last 24 h reach this; 0 = off. */
+export const PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT = nonNegativeIntFromEnv(
+  process.env.PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT,
+  20,
+);
+
+/**
+ * Refuses new sponsored claims but lets started ones finish. Removing the
+ * private key instead would strand those, possibly after the name fee is paid.
+ */
+export const PROFILE_CHAIN_NAME_SPONSOR_PAUSED =
+  (process.env.PROFILE_CHAIN_NAME_SPONSOR_PAUSED || '').trim().toLowerCase() ===
+  'true';
+
 /* -------------------------------------------------------------------------- */
 /* X reward program v2 (referral links, per-post rewards, streak bonus)        */
 /* -------------------------------------------------------------------------- */

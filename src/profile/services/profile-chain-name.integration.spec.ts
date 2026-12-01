@@ -15,6 +15,7 @@ import { fetchJson, FetchJsonHttpError } from '@/utils/common';
 import { ProfileCache } from '../entities/profile-cache.entity';
 import { ProfileChainNameClaim } from '../entities/profile-chain-name-claim.entity';
 import { ProfileChainNameChallenge } from '../entities/profile-chain-name-challenge.entity';
+import { PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT } from '../profile.constants';
 import { ProfileChainNameService } from './profile-chain-name.service';
 import { ProfileReadService } from './profile-read.service';
 
@@ -238,5 +239,65 @@ describeWithDb('sponsored name to public profile (integration)', () => {
     expect((await profile().expect(200)).body.public_name).toBe(NAME);
     expect(update).toHaveBeenCalledTimes(1);
     expect(transfer).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserves funds only for claims still in flight', async () => {
+    const statuses = [
+      'pending',
+      'preclaimed',
+      'claimed',
+      'completed',
+      'failed',
+    ] as const;
+    await db.dataSource.getRepository(ProfileChainNameClaim).save(
+      statuses.map((status, i) => ({
+        address: `ak_flight_${i}`,
+        name: `inflight-${status}-name.chain`,
+        status,
+      })),
+    );
+    const estimate = (status: string) =>
+      (claims as any).estimateRemainingClaimCost(
+        `inflight-${status}-name.chain`,
+        status,
+      );
+
+    expect(await (claims as any).getReservedClaimCost()).toBe(
+      estimate('pending') + estimate('preclaimed') + estimate('claimed'),
+    );
+  });
+
+  it('alerts on claims started in the last 24 hours only', async () => {
+    const repo = db.dataSource.getRepository(ProfileChainNameClaim);
+    const seed = (prefix: string, count: number) =>
+      repo.save(
+        Array.from({ length: count }, (_, i) => ({
+          address: `ak_${prefix}_${i}`,
+          name: `${prefix}-claim-name-${i}.chain`,
+          status: 'completed' as const,
+        })),
+      );
+    const error = jest
+      .spyOn((claims as any).logger, 'error')
+      .mockImplementation(() => undefined);
+    await seed('old', 5);
+    await db.dataSource.query(
+      "UPDATE profile_chain_name_claims SET created_at = LOCALTIMESTAMP - interval '25 hours'",
+    );
+    await seed('recent', PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT - 1);
+
+    await (claims as any).alertOnClaimVolume();
+    expect(error).not.toHaveBeenCalled();
+
+    await repo.save({
+      address: 'ak_last',
+      name: 'last-claim-name-0.chain',
+      status: 'completed',
+    });
+    await (claims as any).alertOnClaimVolume();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0][0]).toContain(
+      `${PROFILE_CHAIN_NAME_DAILY_CLAIMS_ALERT} sponsored chain name claims`,
+    );
   });
 });
