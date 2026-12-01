@@ -1,6 +1,6 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import moment from 'moment';
-import { PortfolioService } from './portfolio.service';
+import { MAX_SERIES_POINTS, PortfolioService } from './portfolio.service';
 import { batchTimestampToAeHeight } from '@/utils/getBlochHeight';
 import { DailyPnlWindow, TokenPnlResult } from './bcl-pnl.service';
 import { fetchJson } from '@/utils/common';
@@ -565,6 +565,90 @@ describe('PortfolioService', () => {
       expect(result).toEqual([]);
       expect(bclPnlService.calculateDailyPnlBatch).not.toHaveBeenCalled();
     });
+
+    describe('point cap', () => {
+      const DAY_MS = 86_400_000;
+      const pointsFor = async (startDate: string, days: number) => {
+        const { service, bclPnlService } = createService();
+        bclPnlService.calculateDailyPnlBatch.mockResolvedValue(new Map());
+        const start = moment.utc(startDate);
+        const series = await service.getPnlTimeSeries('ak_test', {
+          startDate: start,
+          endDate: start.clone().add(days, 'days'),
+          interval: 86400,
+        });
+        // The cap bounds the PnL query, not just the response.
+        const [, windows]: [string, DailyPnlWindow[]] =
+          bclPnlService.calculateDailyPnlBatch.mock.calls[0];
+        expect(windows).toHaveLength(series.length);
+        return series.map((p) => p.timestamp.valueOf());
+      };
+
+      it(`keeps the requested interval up to ${MAX_SERIES_POINTS} points`, async () => {
+        const points = await pointsFor('2020-01-01', MAX_SERIES_POINTS - 1);
+
+        expect(points).toHaveLength(MAX_SERIES_POINTS);
+        expect(points[1] - points[0]).toBe(DAY_MS);
+      });
+
+      it('widens the interval by the smallest whole factor past the cap', async () => {
+        const points = await pointsFor('2020-01-01', MAX_SERIES_POINTS);
+
+        expect(points).toHaveLength(MAX_SERIES_POINTS / 2 + 1);
+        expect(points[1] - points[0]).toBe(2 * DAY_MS);
+      });
+
+      it('covers a decades-long range up to its end within the cap', async () => {
+        const start = Date.UTC(1999, 0, 1);
+        const days = moment.utc('2026-11-01').diff(start, 'days');
+        const points = await pointsFor('1999-01-01', days);
+        const step = points[1] - points[0];
+
+        expect(points.length).toBeLessThanOrEqual(MAX_SERIES_POINTS);
+        expect(points[0]).toBe(start);
+        expect(step % DAY_MS).toBe(0);
+        expect(Date.UTC(2026, 10, 1) - points[points.length - 1]).toBeLessThan(
+          step,
+        );
+      });
+    });
+  });
+
+  it(`caps a history that has only a start date at ${MAX_SERIES_POINTS} snapshots`, async () => {
+    const { service, aeSdkService, coinGeckoService, bclPnlService } =
+      createService();
+    (batchTimestampToAeHeight as jest.Mock).mockImplementation(
+      async (timestamps: number[]) =>
+        new Map(timestamps.map((ts) => [ts, 100])),
+    );
+    coinGeckoService.getHistoricalPrice.mockResolvedValue([
+      [Date.UTC(2026, 0, 1), 1],
+    ]);
+    coinGeckoService.getPriceData.mockResolvedValue({ usd: 1 });
+    aeSdkService.sdk.getBalance.mockResolvedValue('1000000000000000000');
+    bclPnlService.calculateTokenPnlsBatch.mockResolvedValue(
+      new Map([[100, basePnlResult]]),
+    );
+    bclPnlService.calculateDailyPnlBatch.mockResolvedValue(new Map());
+
+    const snapshots = await service.getPortfolioHistory('ak_test', {
+      startDate: moment.utc('1753-01-01T00:00:00.000Z'),
+      interval: 86400,
+      includePnl: true,
+      useRangeBasedPnl: true,
+    });
+
+    const times = snapshots.map((s) => moment(s.timestamp).valueOf());
+    const step = times[1] - times[0];
+    expect(times.length).toBeLessThanOrEqual(MAX_SERIES_POINTS);
+    expect(step % 86_400_000).toBe(0);
+    expect(times.every((t, i) => i === 0 || t - times[i - 1] === step)).toBe(
+      true,
+    );
+    expect(Date.now() - times[times.length - 1]).toBeLessThan(step);
+    const [, windows]: [string, DailyPnlWindow[]] =
+      bclPnlService.calculateDailyPnlBatch.mock.calls[0];
+    expect(windows).toHaveLength(times.length);
   });
 
   describe('getCurrentPortfolioValue', () => {

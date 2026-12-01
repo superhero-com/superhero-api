@@ -24,6 +24,22 @@ import {
 import { fetchJson } from '@/utils/common';
 import { mapWithConcurrency } from '@/utils/concurrency.util';
 
+// Each point costs a PnL window (and on history a height lookup and an AE node
+// call), so a longer range gets a wider step instead of more points.
+export const MAX_SERIES_POINTS = 1000;
+
+/** Multiplies `interval` by the smallest whole factor that keeps the range within MAX_SERIES_POINTS. */
+function capSeriesInterval(
+  startMs: number,
+  endMs: number,
+  interval: number,
+): number {
+  const factor = Math.ceil(
+    (endMs - startMs) / 1000 / interval / (MAX_SERIES_POINTS - 1),
+  );
+  return Number.isFinite(factor) && factor > 1 ? interval * factor : interval;
+}
+
 export interface PortfolioHistorySnapshot {
   timestamp: Moment | Date;
   block_height: number;
@@ -156,7 +172,11 @@ export class PortfolioService {
     const cappedEnd = moment.min(end, now);
 
     const defaultInterval = 86400; // Default daily (24 hours)
-    const safeInterval = interval > 0 ? interval : defaultInterval;
+    const safeInterval = capSeriesInterval(
+      start.valueOf(),
+      cappedEnd.valueOf(),
+      interval > 0 ? interval : defaultInterval,
+    );
 
     // Generate timestamp intervals
     const timestamps: Moment[] = [];
@@ -469,7 +489,11 @@ export class PortfolioService {
     const start = startDate ?? moment().subtract(30, 'days');
     const end = endDate ? moment(endDate) : now;
     const cappedEnd = moment.min(end, now);
-    const safeInterval = interval > 0 ? interval : 86400;
+    const safeInterval = capSeriesInterval(
+      start.valueOf(),
+      cappedEnd.valueOf(),
+      interval > 0 ? interval : 86400,
+    );
 
     const timestamps: Moment[] = [];
     const current = moment(start);

@@ -36,7 +36,8 @@ export class GetPortfolioHistoryQueryDto {
     name: 'interval',
     type: 'number',
     required: false,
-    description: 'Interval in seconds (default: 86400 for daily)',
+    description:
+      'Interval in seconds (default: 86400 for daily). Raised for longer ranges; a response has at most 1,000 points.',
     example: 86400,
     default: 86400,
   })
