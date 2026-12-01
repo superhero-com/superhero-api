@@ -15,9 +15,10 @@ const { Global, Module } = require('@nestjs/common');
   const schema = process.env.SHORTS_TEST_SCHEMA;
   assert.equal(url.hostname, '127.0.0.1');
   assert.match(schema, /^shorts_assembled_[a-f0-9]+$/);
-  const manifest = JSON.parse(await readFile(process.env.SHORTS_DEPLOYMENT_FILE, 'utf8'));
-  const artifact = JSON.parse(await readFile(join(dirname(process.env.SHORTS_DEPLOYMENT_FILE), 'artifact.json'), 'utf8'));
-  const db = await new DataSource({ type: 'postgres', url: url.href, schema,
+  const manifest = JSON.parse(process.env.SHORTS_DEPLOYMENT_JSON);
+  const artifact = JSON.parse(process.env.SHORTS_CONTRACT_ARTIFACT_JSON);
+  const db = await new DataSource({ type: 'postgres', host: url.hostname, port: Number(url.port),
+    username: url.username, password: url.password, database: url.pathname.slice(1), schema,
     extra: { options: `-c search_path=${schema}`, max: 4 } }).initialize();
   class DatabaseModule {}
   Global()(DatabaseModule);
@@ -33,7 +34,7 @@ const { Global, Module } = require('@nestjs/common');
   const { shortsContractPolicy } = runtimeRequire('../shorts-contract-policy');
   const configuration = [{ operator: manifest.operator, max_video_bytes: 100000000, max_comment_chars: 280,
     max_comment_bytes: 1120, comment_cooldown: 0, publishing_enabled: true, likes_enabled: true, comments_enabled: true }, 3];
-  const chainState = async () => JSON.parse(await readFile(join(dirname(process.env.SHORTS_DEPLOYMENT_FILE), 'chain.json'), 'utf8'));
+  const chainState = async () => JSON.parse(await readFile(join(process.env.SHORTS_TEST_FIXTURE_DIR, 'chain.json'), 'utf8'));
   const social = await require('./assembled-social.cjs').socialRuntime(db);
   const module = await Test.createTestingModule({ imports: [DatabaseModule, ...social.imports, ShortsFeatureModule.register()] })
     .overrideProvider(ShortsChainService).useFactory({ inject: [ShortsWorkQueueService], factory: work => ({
@@ -74,8 +75,15 @@ const { Global, Module } = require('@nestjs/common');
       },
       write: () => assert.fail('Hosted API must not sign or write to a chain'),
     }) }).setLogger(false).compile();
-  const app = module.createNestApplication({ logger: false });
-  app.enableShutdownHooks(); await app.listen(0, '127.0.0.1');
+  const app = module.createNestApplication({ logger: false, rawBody: true, bodyParser: false });
+  // Keep the fixture's historical public/socket paths while exposing the exact
+  // production internal target. Express retains originalUrl for HMAC verification.
+  app.use((req, _res, next) => {
+    if (req.url.startsWith('/api/shorts/internal/')) req.url = req.url.slice(4);
+    next();
+  });
+  app.useBodyParser('json', { limit: '2mb', inflate: false });
+  app.enableShutdownHooks(); await app.listen(Number(process.env.SHORTS_TEST_API_PORT || 0), '127.0.0.1');
   assert.equal(app.get(ShortsStoreService).shared, true);
   assert.throws(() => app.get(ShortsStoreService).db, /unavailable/);
   const shorts = app.get(ShortsService);

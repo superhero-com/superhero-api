@@ -42,6 +42,7 @@ export const SHORTS_HTTP_POLICY: Record<string, ShortsHttpPolicy> = {
   commentAuthor: { group: 'read' },
   commentPage: { group: 'read' },
   videoStats: { group: 'read' },
+  tipSummary: { group: 'read' },
   playbackHealth: { group: 'health' },
   challenge: { group: 'auth' },
   verify: { group: 'auth' },

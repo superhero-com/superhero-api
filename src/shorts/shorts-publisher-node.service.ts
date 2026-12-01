@@ -1,3 +1,4 @@
+import { shortsJsonValue } from './shorts-environment';
 import { Inject, Injectable, OnModuleInit } from '@nestjs/common';
 import { AccountMemory, AeSdk, Contract, Node } from '@aeternity/aepp-sdk';
 import { shortsContractPolicy, shortsVideo } from './shorts-contract-policy';
@@ -6,7 +7,6 @@ import { createHash } from 'node:crypto';
 import {
   SHORTS_PUBLISHER_CONFIG,
   ShortsPublisherConfig,
-  publisherJson,
 } from './shorts-publisher.config';
 import { PublicationIntent } from './shorts-publication-transaction';
 import { SignedPublicationClaim } from './shorts-publication-boundary.service';
@@ -104,7 +104,11 @@ export class ShortsPublisherNodeService implements OnModuleInit {
     private readonly config: ShortsPublisherConfig,
   ) {}
   async onModuleInit() {
-    const key = await publisherJson(this.config.keyFile, true);
+    const key = shortsJsonValue(
+      this.config.keyJson,
+      'SHORTS_OPERATOR_KEY_JSON',
+      4096,
+    );
     try {
       this.account = new AccountMemory(key.secretKey);
     } catch {

@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { ShortsPrivateObjectsModule } from '../shorts/shorts-private-objects.module';
+import { DynamicModule, Module } from '@nestjs/common';
 import {
   privateObjectConfig,
   ShortsPrivateObjectsService,
@@ -38,4 +39,21 @@ import {
     ProfileMediaUploads,
   ],
 })
-export class ProfileMediaCoreModule {}
+export class ProfileMediaCoreModule {
+  static forApi(): DynamicModule {
+    return {
+      module: ProfileMediaCoreModule,
+      ...(process.env.ENABLE_SHORTS === 'true'
+        ? {
+            imports: [ShortsPrivateObjectsModule],
+            providers: [
+              {
+                provide: PROFILE_MEDIA_OBJECTS,
+                useExisting: ShortsPrivateObjectsService,
+              },
+            ],
+          }
+        : {}),
+    };
+  }
+}

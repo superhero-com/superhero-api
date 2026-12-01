@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -22,29 +24,29 @@ function environment(t, values) {
   t.after(()=>{for(const [key,value]of Object.entries(old))if(value===undefined)delete process.env[key];else process.env[key]=value;});
 }
 
-test('private cleanup control defaults off and requires its own flag and mounted credential', async t => {
-  environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:undefined,SHORTS_STORAGE_CONTROL_TOKEN_FILE:undefined,SHORTS_IPFS_EXPIRING_WRITES:'true'});
+test('private cleanup control defaults off and requires its own flag and runtime credential', async t => {
+  environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:undefined,SHORTS_SERVICE_SECRET:fixtureValue(undefined),SHORTS_IPFS_EXPIRING_WRITES:'true'});
   await assert.rejects(new Guard().canActivate({}),{status:404});
-  process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED='true';assert.throws(()=>new Guard(),/absolute/);
-  process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE='relative';assert.throws(()=>new Guard(),/absolute/);
+  process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED='true';assert.throws(()=>new Guard(),/SHORTS_SERVICE_SECRET/);
+  process.env.SHORTS_SERVICE_SECRET=fixtureValue('relative');assert.throws(()=>new Guard(),/SHORTS_SERVICE_SECRET/);
   process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED='invalid';assert.throws(()=>new Verifier(),/flag/);
 });
 
-test('HTTP cleanup verification authenticates, rotates credentials and never enables the independent pin routes', async t => {
+test('HTTP cleanup verification authenticates, reloads rotated runtime credentials and never enables the independent pin routes', async t => {
   const directory=await mkdtemp(join(tmpdir(),'shorts-cleanup-control-'));t.after(()=>rm(directory,{recursive:true,force:true}));
   const file=join(directory,'key'), key=randomBytes(32).toString('hex');await writeFile(file,key,{mode:0o600});
-  environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_STORAGE_CONTROL_TOKEN_FILE:file,SHORTS_IPFS_EXPIRING_WRITES:undefined});
+  environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_SERVICE_SECRET:fixtureValue(file),SHORTS_IPFS_EXPIRING_WRITES:undefined});
   const operation=randomUUID(), verification=randomUUID(), calls=[];let available=true;
   const verifier={verify:async(op,id)=>{if(!available||op!==operation)throw new NotFoundException();calls.push([op,id]);
     return {id,operation_id:op,verified_at:new Date().toISOString(),expires_at:new Date(Date.now()+30000).toISOString()};},
     verifyMany:async rows=>rows.map(row=>({id:row.verificationId,operation_id:row.operationId,verified_at:new Date().toISOString(),expires_at:new Date(Date.now()+30000).toISOString()}))};
   class FixtureModule {}
-  Module({controllers:[Controller,ShortsStorageControlController],providers:[Guard,ShortsStorageControlGuard,
+  Module({controllers:[Controller,ShortsStorageControlController],providers:[serviceAuth.provider(),Guard,ShortsStorageControlGuard,
     {provide:Verifier,useValue:verifier},{provide:ShortsService,useValue:{}}]})(FixtureModule);
-  const app=await NestFactory.create(FixtureModule,{logger:false});await app.listen(0,'127.0.0.1');t.after(()=>app.close());
+  const app=await NestFactory.create(FixtureModule,{logger:false,rawBody:true});await app.listen(0,'127.0.0.1');t.after(()=>app.close());
   const root=await app.getUrl(), path=`/shorts/internal/private-input-cleanup/${operation}/verify`;
-  const request=async(body={verificationId:verification},headers={Authorization:`Bearer ${key}`},route=path)=>{
-    const result=await fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+  const request=async(body={verificationId:verification},headers={key},route=path)=>{
+    const result=await fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json',...(headers.key ? serviceAuth.headers(route, body, headers.key) : headers)},body:JSON.stringify(body)});
     return {status:result.status,value:await result.json()};
   };
   for(const headers of [{},{Authorization:'Bearer bad'},{Authorization:`Bearer ${'0'.repeat(64)}`},{Authorization:`Bearer ${key}`,Origin:'https://browser.example'}])
@@ -56,11 +58,11 @@ test('HTTP cleanup verification authenticates, rotates credentials and never ena
   assert.deepEqual(Object.keys(result.value).sort(),['expires_at','id','operation_id','verified_at']);
   assert.equal((await request(undefined,undefined,'/shorts/internal/storage/short/pins')).status,404);
   available=false;assert.equal((await request()).status,404);available=true;
-  const rotated=randomBytes(32).toString('hex');await writeFile(file,rotated,{mode:0o600});
+  const rotated=randomBytes(32).toString('hex');process.env.SHORTS_SERVICE_SECRET=rotated;
   assert.equal((await request()).status,401);
-  assert.equal((await request(undefined,{Authorization:`Bearer ${rotated}`})).status,200);
+  assert.equal((await request(undefined,{key:rotated})).status,200);
   assert.equal(calls.length,2);
-  const batchRoute='/shorts/internal/private-input-cleanup/verify-batch',headers={Authorization:`Bearer ${rotated}`};
+  const batchRoute='/shorts/internal/private-input-cleanup/verify-batch',headers={key:rotated};
   const operations=[{operationId:operation,verificationId:verification},{operationId:randomUUID(),verificationId:randomUUID()}];
   assert.equal((await request({operations},headers,batchRoute)).value.proofs.length,2);
   assert.equal((await request({operations},{},batchRoute)).status,401);
@@ -88,7 +90,7 @@ test('cleanup verification bounds concurrent media proofs and drains them on can
   await assert.rejects(service.verify(randomUUID(),randomUUID()),{status:503});assert.equal(started,2);
 });
 
-test('operator HTTP client bounds responses, rejects redirects and wrong proofs, and rotates its mounted token', async t => {
+test('operator HTTP client bounds responses, rejects redirects and wrong proofs, and reloads its runtime token', async t => {
   const directory=await mkdtemp(join(tmpdir(),'shorts-cleanup-client-'));t.after(()=>rm(directory,{recursive:true,force:true}));
   const file=join(directory,'key');let key=randomBytes(32).toString('hex');await writeFile(file,key,{mode:0o600});
   const operation=randomUUID(),verification=randomUUID();let mode='ok',requests=0,redirects=0;
@@ -96,10 +98,10 @@ test('operator HTTP client bounds responses, rejects redirects and wrong proofs,
   const server=createServer(async(req,res)=>{
     requests++;
     if(req.url==='/redirect'){redirects++;res.end('{}');return;}
-    if(req.headers.authorization!==`Bearer ${key}`){res.writeHead(401).end();return;}
     const batch=req.url==='/api/shorts/internal/private-input-cleanup/verify-batch';
     if(!batch)assert.equal(req.url,`/api/shorts/internal/private-input-cleanup/${operation}/verify`);assert.equal(req.method,'POST');
     const parts=[];for await(const part of req)parts.push(part);
+    try { serviceAuth.outgoing('http://fixture'+req.url, { method: req.method, headers: req.headers, body: Buffer.concat(parts).toString() }, 'api'); } catch { res.writeHead(401).end(); return; }
     assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()),batch?{operations:batchRequests}:{verificationId:verification});
     if(batch){
       if(mode==='batch-large'){res.end(' '.repeat(65537));return;}
@@ -120,10 +122,10 @@ test('operator HTTP client bounds responses, rejects redirects and wrong proofs,
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);}));
   const endpoint=`http://127.0.0.1:${server.address().port}`;
-  environment(t,{SHORTS_STORAGE_CONTROL_URL:endpoint,SHORTS_STORAGE_CONTROL_TOKEN_FILE:file,NODE_ENV:'test'});
-  const client=new Client(),signal=new AbortController().signal;
+  environment(t,{SUPERHERO_API_URL:endpoint,SHORTS_SERVICE_SECRET:fixtureValue(file),NODE_ENV:'test'});
+  let client=new Client(); const signal=new AbortController().signal;
   assert.deepEqual(await client.verify(operation,verification,signal),{id:verification});
-  key=randomBytes(32).toString('hex');await writeFile(file,key,{mode:0o600});assert.deepEqual(await client.verify(operation,verification,signal),{id:verification});
+  key=randomBytes(32).toString('hex');process.env.SHORTS_SERVICE_SECRET=key;client=new Client();assert.deepEqual(await client.verify(operation,verification,signal),{id:verification});
   for(const value of ['redirect','error','large','invalid','identity','expiry','extra']){
     mode=value;await assert.rejects(client.verify(operation,verification,signal));
   }
@@ -135,9 +137,9 @@ test('operator HTTP client bounds responses, rejects redirects and wrong proofs,
   await assert.rejects(client.verify(operation,verification,AbortSignal.abort()),{name:'AbortError'});
   await assert.rejects(client.verify('../escape',verification,signal));assert.equal(requests,before);
   for(const value of ['http://remote.example','https://user@example.com','https://example.com/api','https://example.com?x=1']){
-    process.env.SHORTS_STORAGE_CONTROL_URL=value;assert.throws(()=>new Client());
+    process.env.SUPERHERO_API_URL=value;assert.throws(()=>new Client());
   }
-  process.env.SHORTS_STORAGE_CONTROL_URL=endpoint;process.env.NODE_ENV='production';assert.throws(()=>new Client());
+  process.env.SUPERHERO_API_URL=endpoint;process.env.NODE_ENV='production';assert.throws(()=>new Client());
 });
 
 test('operator bounds in-flight recovery and drains cancellation without recording a false removal', async t => {

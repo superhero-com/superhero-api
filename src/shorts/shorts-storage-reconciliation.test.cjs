@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const {
   ShortsDeliveryPackages,
   ShortsMetadata,
@@ -202,12 +204,12 @@ test('reference reconciliation preserves encrypted upload parts, shared referenc
     const manifestPath=join(dir,'deployment.json'),credentials=join(dir,'credentials.json'),keys=join(dir,'keys.json'),request=join(dir,'request.json');
     await writeFile(manifestPath,JSON.stringify(releaseFixture({...scope,sourceHash}).release));await writeFile(credentials,JSON.stringify(storage.credentials),{mode:0o600});
     await writeFile(keys,JSON.stringify({activeKeyId:'key1',keys:{key1:config.objects.keys.key1.toString('hex')}}),{mode:0o600});
-    const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_FILE:manifestPath,
+    const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_JSON:fixtureValue(manifestPath),
       SHORTS_DB_CONCURRENCY:'1',DB_HOST:url.hostname,DB_PORT:url.port,DB_DATABASE:url.pathname.slice(1),DB_USER:role,DB_PASSWORD:password,PGOPTIONS:`-c search_path=${schema}`,
-      SHORTS_PRIVATE_S3_ENDPOINT:endpoint.origin,SHORTS_PRIVATE_S3_REGION:storage.region,SHORTS_PRIVATE_S3_BUCKET:storage.bucket,
-      SHORTS_PRIVATE_S3_PREFIX:prefix,SHORTS_PRIVATE_S3_CREDENTIALS_FILE:credentials,SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE:keys,SHORTS_PRIVATE_S3_ALLOW_LOOPBACK:'1'};
+      SHORTS_SERVICE_URL:endpoint.origin,SHORTS_PRIVATE_S3_REGION:storage.region,SHORTS_PRIVATE_S3_BUCKET:storage.bucket,
+      SHORTS_PRIVATE_S3_PREFIX:prefix,SHORTS_PRIVATE_S3_CREDENTIALS_JSON:fixtureValue(credentials),SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON:fixtureValue(keys),SHORTS_PRIVATE_S3_ALLOW_LOOPBACK:'1'};
     assert.equal((await storageReconciliationConfig(env)).storageId,config.storageId);
-    for(const change of [{SHORTS_OPERATOR_KEY_FILE:'/unneeded'},{AWS_ACCESS_KEY_ID:'ambient'},{SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE:undefined},{ENABLE_SHORTS:'false'},{AE_NETWORK_ID:'ae_mainnet'}])await assert.rejects(storageReconciliationConfig({...env,...change}));
+    for(const change of [{SHORTS_OPERATOR_KEY_JSON:fixtureValue('/unneeded')},{AWS_ACCESS_KEY_ID:'ambient'},{SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON:fixtureValue(undefined)},{ENABLE_SHORTS:'false'},{AE_NETWORK_ID:'ae_mainnet'}])await assert.rejects(storageReconciliationConfig({...env,...change}));
     const run=async(action,input)=>{await writeFile(request,JSON.stringify(input));const r=await promisify(execFile)(process.execPath,['dist/shorts/storage-reconciliation-main.js',action,request],{env,timeout:15000});assert.equal(r.stderr,'');return JSON.parse(r.stdout);};
     const id=randomUUID();assert.equal((await run('start',{id,inventoryId})).roots,'0');assert.equal((await run('scan',{id,pages:1})).roots,'1');
     assert.equal((await run('scan',{id})).referenceTraversalComplete,true);assert.equal((await run('status',{id})).references,'8');
@@ -222,7 +224,7 @@ test('delegated version verification binds each receipt to its challenge and ver
   const { versionReadbackProof } = require('./shorts-transfer-protocol');
   const dir = await mkdtemp(join(tmpdir(), 'shorts-version-proof-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const vars = ['SHORTS_VERSION_READBACK_URL', 'SHORTS_VERSION_READBACK_KEY_FILE'];
+  const vars = ['SHORTS_SERVICE_URL', 'SHORTS_SERVICE_SECRET'];
   const original = vars.map(name => process.env[name]);
   const nativeFetch = global.fetch;
   t.after(() => {
@@ -247,16 +249,17 @@ test('delegated version verification binds each receipt to its challenge and ver
   assert.deepEqual(await local.verifyVersionCopies(scope, object, 'before'), stored);
   await local.verifyStoredVersion(scope, object, 'current');
   const key = randomBytes(32).toString('hex');
-  process.env.SHORTS_VERSION_READBACK_KEY_FILE = join(dir, 'version-token');
+  process.env.SHORTS_SERVICE_URL = 'https://versions.test';
+  process.env.SHORTS_SERVICE_SECRET = fixtureValue(join(dir, 'version-token'));
   assert.throws(() => new ShortsVersionReadbackService(deployment, objects));
-  await writeFile(process.env.SHORTS_VERSION_READBACK_KEY_FILE, key, { mode: 0o600 });
-  process.env.SHORTS_VERSION_READBACK_URL = 'https://versions.test';
+  process.env.SHORTS_SERVICE_SECRET = key;
+  process.env.SHORTS_SERVICE_URL = 'https://versions.test';
   const remote = new ShortsVersionReadbackService(deployment, objects);
   let captured;
-  const answer = (body, receipt) => ({ version: 1, receipt, proof: versionReadbackProof(key, body, receipt) });
+  const answer = (body, receipt) => ({ version: 1, receipt, proof: versionReadbackProof(serviceAuth.proof('versions'), body, receipt) });
   global.fetch = async (url, options) => {
     assert.equal(url, 'https://versions.test/internal/media/verify-versions');
-    assert.equal(options.headers.Authorization, 'Bearer ' + key);
+    serviceAuth.outgoing(url, options);
     assert.equal(options.redirect, 'error');
     const req = JSON.parse(options.body);
     assert.deepEqual(req.object, object);

@@ -1,3 +1,4 @@
+import { serviceHeaders } from './shorts-service-protocol';
 import { Injectable } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { HlsPackage, sourceKey } from './hls-protocol/hls-package';
@@ -37,9 +38,16 @@ export class ShortsHlsReadbackService {
       !descriptor.derivatives
     )
       throw new Error('HLS readback identity unavailable');
-    const key = await shortsStreamKey(this.connection.keyFile, signal);
+    const key = await shortsStreamKey(this.connection.key, signal);
     const source = sourceKey(descriptor);
     const challenge = randomBytes(32).toString('hex');
+    const request = JSON.stringify({
+      version: 1,
+      challenge,
+      source,
+      cid: prepared.cid,
+      generation: descriptor.derivatives.generation.job,
+    });
     const response = await fetch(
       `${this.connection.origin}/internal/videos/${encodeURIComponent(descriptor.id)}/verify-prepared`,
       {
@@ -47,16 +55,15 @@ export class ShortsHlsReadbackService {
         redirect: 'error',
         signal,
         headers: {
-          Authorization: `Bearer ${key}`,
+          ...serviceHeaders(
+            'media',
+            'POST',
+            `/internal/videos/${encodeURIComponent(descriptor.id)}/verify-prepared`,
+            request,
+          ),
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          version: 1,
-          challenge,
-          source,
-          cid: prepared.cid,
-          generation: descriptor.derivatives.generation.job,
-        }),
+        body: request,
       },
     );
     if (response.status !== 200) {

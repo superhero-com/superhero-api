@@ -1,3 +1,4 @@
+import { shortsJsonValue } from './shorts-environment';
 import {
   Inject,
   Injectable,
@@ -31,7 +32,7 @@ import {
   observeSponsoredLike,
   proveSponsoredLikeExpiry,
 } from './shorts-sponsored-observation';
-import { shortsConfigJson, shortsLikeMode } from './shorts-release';
+import { shortsLikeMode } from './shorts-release';
 import { shortsContractPolicy } from './shorts-contract-policy';
 import { publisherTransport } from './shorts-publisher-node.service';
 import { PublisherAttempt } from './shorts-publisher-attempt';
@@ -55,13 +56,17 @@ export class ShortsLikeSponsorWorker
   ) {}
   async onModuleInit() {
     const c = this.config;
-    if (!c.release || !c.keyFile)
+    if (!c.release || !c.keyJson)
       throw new Error('Isolated sponsorship configuration required');
     try {
-      const key = await shortsConfigJson(c.keyFile, true);
+      const key = shortsJsonValue(
+        c.keyJson,
+        'SHORTS_LIKE_SPONSOR_KEY_JSON',
+        4096,
+      );
       this.account = new AccountMemory(key.secretKey);
     } catch {
-      throw new Error('Like sponsor key file is invalid');
+      throw new Error('Like sponsor signing key is invalid');
     }
     if (this.account.address !== c.payer)
       throw new Error('Like sponsor key identity mismatch');

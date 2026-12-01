@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { ShortsMetadata, ShortsMultipartInventory } = require('./testing/schema-migrations.cjs');
 const { releaseFixture } = require('./shorts-release.fixture.cjs');
 require('reflect-metadata');
@@ -691,7 +692,7 @@ test(
           NODE_ENV: 'test',
           ENABLE_SHORTS: 'true',
           AE_NETWORK_ID: 'ae_uat',
-          SHORTS_DEPLOYMENT_FILE: manifest,
+          SHORTS_DEPLOYMENT_JSON: fixtureValue(manifest),
           DB_HOST: pg.hostname,
           DB_PORT: pg.port,
           DB_DATABASE: pg.pathname.slice(1),
@@ -699,13 +700,13 @@ test(
           DB_PASSWORD: password,
           PGOPTIONS: `-c search_path=${schema}`,
           SHORTS_DB_CONCURRENCY: '1',
-          SHORTS_PRIVATE_S3_ENDPOINT: endpoint.origin,
+          SHORTS_SERVICE_URL: endpoint.origin,
           SHORTS_PRIVATE_S3_REGION: c.storage.region,
           SHORTS_PRIVATE_S3_BUCKET: c.storage.bucket,
           SHORTS_PRIVATE_S3_PREFIX: c.prefix,
           SHORTS_PRIVATE_S3_PATH_STYLE: 'true',
           SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1',
-          SHORTS_PRIVATE_S3_CREDENTIALS_FILE: credentials,
+          SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue(credentials),
         };
         assert.equal(
           (await storageInventoryConfig(env)).storageId,

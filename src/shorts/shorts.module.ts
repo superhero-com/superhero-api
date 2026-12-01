@@ -1,8 +1,14 @@
+import { ShortsServiceModule } from './shorts-service.module';
+import {
+  ShortsServiceGuard,
+  ShortsServiceCatalogController,
+} from './shorts-service-catalog.controller';
 import {
   SHORTS_UPLOAD_POLICY,
   shortsUploadPolicyConfig,
   ShortsUploadPolicyService,
 } from './shorts-upload-policy.service';
+import { ShortsWorkerApiModule } from './shorts-worker-api.module';
 import { ShortsStreamingService } from './shorts-streaming.service';
 import { ShortsSafetyService } from './shorts-safety.service';
 import {
@@ -97,9 +103,12 @@ export class ShortsTestnetModule {
     options: { operationsOnly?: boolean } = {},
   ): Promise<DynamicModule> {
     if (indexed) {
-      if (process.env.AE_NETWORK_ID !== 'ae_uat')
-        throw new Error('Hosted Shorts indexing requires AE_NETWORK_ID=ae_uat');
+      if (!['ae_uat', 'ae_mainnet'].includes(process.env.AE_NETWORK_ID || ''))
+        throw new Error(
+          'Hosted Shorts indexing requires an explicit AE network',
+        );
       const { ShortsIndexModule } = await import('./shorts-index.module');
+      const { ShortsTipsModule } = await import('./shorts-tips.module');
       const { ShortsIndexService } = await import('./shorts-index.service');
       const { ShortsMetadataModule } = await import('./shorts-metadata.module');
       const { ShortsRateModule } = await import('./shorts-rate.module');
@@ -126,17 +135,22 @@ export class ShortsTestnetModule {
       return {
         module: ShortsTestnetModule,
         controllers: [
+          ShortsServiceCatalogController,
           ShortsStorageControlController,
           ShortsPrivateInputCleanupControlController,
         ],
         imports: [
+          ShortsServiceModule,
+          ShortsWorkerApiModule,
           ShortsIndexModule,
+          ShortsTipsModule,
           ShortsRateModule,
           ShortsMetadataModule,
           ShortsSharedUploadsModule,
           ShortsPublicationBoundaryModule,
         ],
         providers: [
+          ShortsServiceGuard,
           ShortsOriginalRestagingService,
           ShortsDeliveryAcknowledgementService,
           ShortsStorageControlGuard,

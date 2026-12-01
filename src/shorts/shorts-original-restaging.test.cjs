@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const schemaMigrations = require('./testing/schema-migrations.cjs');
 const {
   ShortsDeliveryStaging: Migration,
@@ -194,9 +196,9 @@ test('remote restaging authenticates a maximum-sized plan, its caption bytes and
   t.after(async () => { process.env = env; global.fetch = oldFetch; await rm(dir, {recursive:true,force:true}); });
   delete process.env.SHORTS_MEDIA_TRANSFER_RESTAGING;
   assert.equal(new ShortsMediaTransferClientService().restagingEnabled, false);
-  const key = randomBytes(32).toString('hex'), keyFile = join(dir, 'key');
-  await writeFile(keyFile, key, {mode:0o600});
-  Object.assign(process.env, {NODE_ENV:'test',SHORTS_MEDIA_TRANSFER_RESTAGING:'true',SHORTS_MEDIA_TRANSFER_URL:'http://127.0.0.1:3336',SHORTS_MEDIA_TRANSFER_KEY_FILE:keyFile});
+  const key = randomBytes(32).toString('hex'), keyJson = join(dir, 'key');
+  await writeFile(keyJson, key, {mode:0o600});
+  Object.assign(process.env, {NODE_ENV:'test',SHORTS_MEDIA_TRANSFER_RESTAGING:'true',SHORTS_SERVICE_URL:'http://127.0.0.1:3336',SHORTS_SERVICE_SECRET:fixtureValue(keyJson)});
   const client=new ShortsMediaTransferClientService(), short=originalRecord(), scope={network:'ae_uat',contract:'ct_test'};
   short.bytes=100000000;
   const caption=Buffer.alloc(8192,65); short.captions=true;
@@ -212,7 +214,7 @@ test('remote restaging authenticates a maximum-sized plan, its caption bytes and
     const req=JSON.parse(init.body),phase=new URL(url).pathname.split('-').at(-1);
     assert.ok(Buffer.byteLength(init.body)<32768); assert.ok(!init.body.includes(claim.token));
     assert.equal(req.descriptor.cid,short.cid);assert.equal(req.sourceHash,source);
-    const sign=result=>({version:1,result,proof:restagingProof(key,init.body,phase,result)});
+    const sign=result=>({version:1,result,proof:restagingProof(serviceAuth.proof('transfer'),init.body,phase,result)});
     if(phase==='write'){assert.equal(req.expires,claim.expiresAt);assert.equal(req.grant.leaseHash,hash(claim.token));assert.equal(req.grant.fence,claim.fence);}
     return Response.json(handler(req,sign));
   };

@@ -22,7 +22,7 @@ exports.assembledAdaptivePlayback = async (t, f) => {
   const { sourceKey, validateSourcePackage } = require(join(repo, 'dist/streaming/hls-package'));
   const { parseMaster } = require(join(repo, 'dist/streaming/hls-adaptive'));
   const namespace = `adaptive-${randomUUID()}`, children = [], sockets = new Set(), ownedPins = new Set();
-  const redis = new Redis(endpoints.REDIS_URL.href);
+  const redis = new Redis(f.mediaRedisUrl);
   const workerDir = join(dir, 'adaptive-worker'), serverDir = join(dir, 'adaptive-server');
   const edgeKey = randomBytes(32).toString('hex');
   let server, worker, viewer, removeEdge, edgeBase, sourceHeld = false, closed = false, edgeSegment, pinWrites = 0;
@@ -116,9 +116,9 @@ exports.assembledAdaptivePlayback = async (t, f) => {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^(SHORTS_|STREAM_|AWS_|REDIS_|PORT$|HOST$)/.test(key)) delete env[key];
   Object.assign(env, { NODE_ENV: 'development', DOTENV_CONFIG_PATH: '/dev/null', SHORTS_TEST_STREAMING_REPO: repo,
-    STREAM_CATALOG_URL: b.base + '/shorts', STREAM_IPFS_API: `http://127.0.0.1:${proxy.address().port}/api/v0`,
-    STREAM_REDIS_URL: endpoints.REDIS_URL.href, STREAM_NAMESPACE: namespace,
-    STREAM_INTERNAL_KEY_FILE: join(dir, 'stream.key'), STREAM_PLAYBACK_KEY_FILE: join(dir, 'playback.key'), STREAM_EDGE_KEY_FILE: join(dir, 'edge.key'),
+    SUPERHERO_API_URL: b.base, ...f.serviceAuthority, STREAM_IPFS_API: `http://127.0.0.1:${proxy.address().port}/api/v0`,
+    SHORTS_LOCAL_REDIS_URL: f.mediaRedisUrl, STREAM_NAMESPACE: namespace,
+    STREAM_PLAYBACK_KEY: (await readFile(join(dir, 'playback.key'), 'utf8')).trim(), STREAM_EDGE_KEY: edgeKey,
     ...(viewer ? { STREAM_ALLOWED_ORIGINS: viewer.origin } : {}),
     STREAM_DISK_MAX_USED_PERCENT: '99', STREAM_CATALOG_TTL_SECONDS: '2', STREAM_PLAYBACK_TTL_SECONDS: '30', STREAM_VERSIONED_MEASUREMENTS: 'true' });
   const start = async role => {

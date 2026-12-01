@@ -1,3 +1,4 @@
+const serviceAuth = require('./service-auth.cjs'); serviceAuth.install();
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { mkdtemp, writeFile, rm } = require('node:fs/promises');
@@ -15,11 +16,11 @@ module.exports = async f => {
   const {t, owner, scope, base, target, operator, verifier, add, barrier, inventory, retention}=f;
   const directory=await mkdtemp(join(tmpdir(),'shorts-operator-'));
   const keyFile=join(directory,'key'); await writeFile(keyFile,randomBytes(32).toString('hex'),{mode:0o600});
-  const keys=['SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED','SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED','SHORTS_STORAGE_CONTROL_URL','SHORTS_STORAGE_CONTROL_TOKEN_FILE','NODE_ENV'];
+  const keys=['SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED','SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED','SUPERHERO_API_URL','SHORTS_SERVICE_SECRET','NODE_ENV'];
   const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
   t.after(async()=>{for(const[key,value]of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;await rm(directory,{recursive:true,force:true});});
   process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED='true';process.env.SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED='true';
-  process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE=keyFile;process.env.NODE_ENV='test';
+  process.env.SHORTS_SERVICE_SECRET=await require('node:fs/promises').readFile(keyFile,'utf8');process.env.NODE_ENV='test';
   const [binding]=await owner.query('SELECT storage_id,source_hash FROM shorts_private_input_barriers WHERE id=$1',[barrier]);
   const config={scope,storageId:binding.storage_id,sourceHash:binding.source_hash,objectPrefix:target.key.split('/').slice(0,2).join('/')+'/'};
   const [{role}]=await operator.db.query('SELECT current_user AS role');await owner.query(`GRANT SELECT ON shorts_runtime TO ${role}`);
@@ -30,9 +31,9 @@ module.exports = async f => {
   }};
   const api=new Verifier(shorts,media,new ShortsDeliverySelectionService(owner),verifier.journal);
   class FixtureModule {}
-  Module({controllers:[Controller],providers:[Guard,{provide:Verifier,useValue:api}]})(FixtureModule);
-  const app=await NestFactory.create(FixtureModule,{logger:false});app.setGlobalPrefix('api');await app.listen(0,'127.0.0.1');t.after(()=>app.close());
-  process.env.SHORTS_STORAGE_CONTROL_URL=await app.getUrl();
+  Module({controllers:[Controller],providers:[serviceAuth.provider(),Guard,{provide:Verifier,useValue:api}]})(FixtureModule);
+  const app=await NestFactory.create(FixtureModule,{logger:false,rawBody:true});app.setGlobalPrefix('api');await app.listen(0,'127.0.0.1');t.after(()=>app.close());
+  process.env.SUPERHERO_API_URL=await app.getUrl();
   const client=new Client(), absent=new Set();let deletes=0, observations=0, failBefore=false, failAfter=false, beforeDelete;
   const storage={
     remove:async(s,ref,version,signal,issue)=>{

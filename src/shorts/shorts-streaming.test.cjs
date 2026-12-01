@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdtemp, writeFile, rm } = require('node:fs/promises');
@@ -11,7 +13,7 @@ test('dispatch requires the current adaptive acknowledgement and leaves incomple
   const env = { ...process.env }, fetch = global.fetch, fixture = require('./testing/hls-v3.json');
   const directory = await mkdtemp(join(tmpdir(), 'shorts-durable-outbox-')), key = join(directory,'key');
   await writeFile(key,'a'.repeat(64));
-  Object.assign(process.env,{SHORTS_STREAM_INTERNAL_URL:'http://127.0.0.1:3337',SHORTS_STREAM_KEY_FILE:key,SHORTS_IPFS_EXPIRING_WRITES:'true'});
+  Object.assign(process.env,{SHORTS_SERVICE_URL:'http://127.0.0.1:3337',SHORTS_SERVICE_SECRET:fixtureValue(key),SHORTS_IPFS_EXPIRING_WRITES:'true'});
 
   const db = new DatabaseSync(join(directory,'outbox.sqlite'));
   const short = {...structuredClone(fixture.descriptor),publication:'published',moderation:'approved',safety:{status:'no_flags'}};
@@ -37,7 +39,7 @@ test('HLS outbox survives failed dispatch and service restart, deduplicates publ
   const env = { ...process.env }; const fetch = global.fetch;
   const directory = await mkdtemp(join(tmpdir(), 'shorts-outbox-'));
   const file = join(directory, 'key'); await writeFile(file, 'a'.repeat(64));
-  Object.assign(process.env, { SHORTS_STREAM_INTERNAL_URL: 'http://127.0.0.1:3337', SHORTS_STREAM_KEY_FILE: file });
+  Object.assign(process.env, { SHORTS_SERVICE_URL: 'http://127.0.0.1:3337', SHORTS_SERVICE_SECRET: fixtureValue(file) });
   const db = new DatabaseSync(join(directory, 'outbox.sqlite'));
   const fixture = require('./testing/hls-v3.json');
   const short = { ...structuredClone(fixture.descriptor), publication: 'published', moderation: 'approved', safety: { status: 'no_flags' } };
@@ -62,7 +64,7 @@ test('HLS outbox survives failed dispatch and service restart, deduplicates publ
   assert.equal(calls[0].url, 'http://127.0.0.1:3337/internal/videos/protocol-fixture/prepare');
   assert.equal(calls[0].init.body, undefined);
   assert.equal(calls[0].init.redirect, 'error');
-  assert.equal(calls[0].init.headers.Authorization, `Bearer ${'a'.repeat(64)}`);
+  serviceAuth.outgoing(calls[0].url, calls[0].init);
   const denied = start();
   db.exec('UPDATE shorts_stream_outbox SET ready=0, next_at=0');
   short.moderation = 'rejected';
@@ -76,7 +78,7 @@ test('original HLS outbox settles only after a bounded, source-matched durable a
   const fixture = require('./testing/hls-v3.json');
   const directory = await mkdtemp(join(tmpdir(), 'shorts-ack-')), key = join(directory, 'key');
   await writeFile(key, 'a'.repeat(64));
-  Object.assign(process.env, { SHORTS_STREAM_INTERNAL_URL: 'http://127.0.0.1:3337', SHORTS_STREAM_KEY_FILE: key });
+  Object.assign(process.env, { SHORTS_SERVICE_URL: 'http://127.0.0.1:3337', SHORTS_SERVICE_SECRET: fixtureValue(key) });
   const db = new DatabaseSync(join(directory, 'outbox.sqlite'));
   const short = { ...structuredClone(fixture.descriptor), publication: 'published', moderation: 'approved', safety: { status: 'no_flags' } };
   const records = { chain: { release: { network: short.network, contract: short.contract }, state: { contract: short.contract } }, find: async () => short };
@@ -106,7 +108,7 @@ test('prepared verification requires a new receipt for the exact source and file
   const record = { ...descriptor, creator: 'fixture' };
   const prepared = validateSourcePackage(descriptor, sample.package);
   const env = { ...process.env }, originalFetch = global.fetch;
-  const dir = await mkdtemp(join(tmpdir(), 'shorts-readback-')), keyFile = join(dir, 'key');
+  const dir = await mkdtemp(join(tmpdir(), 'shorts-readback-')), keyJson = join(dir, 'key');
   t.after(async () => { process.env = env; global.fetch = originalFetch; await rm(dir, { recursive: true, force: true }); });
   delete process.env.SHORTS_STREAM_VERIFY_HLS;
   const local = new ShortsMediaService();
@@ -117,17 +119,17 @@ test('prepared verification requires a new receipt for the exact source and file
   assert.equal(localReads, prepared.files.length);
 
   const key = '1a'.repeat(32);
-  await writeFile(keyFile, key, { mode: 0o600 });
+  await writeFile(keyJson, key, { mode: 0o600 });
   Object.assign(process.env, { NODE_ENV: 'test', SHORTS_STREAM_VERIFY_HLS: 'true',
-    SHORTS_STREAM_INTERNAL_URL: 'http://127.0.0.1:3337', SHORTS_STREAM_KEY_FILE: keyFile });
+    SHORTS_SERVICE_URL: 'http://127.0.0.1:3337', SHORTS_SERVICE_SECRET: fixtureValue(keyJson) });
   let alter = x => x, checks = [], transport = 0;
   global.fetch = async (url, init) => {
     assert.equal(url, 'http://127.0.0.1:3337/internal/videos/' + descriptor.id + '/verify-prepared');
     assert.equal(init.redirect, 'error');
-    assert.equal(init.headers.Authorization, 'Bearer ' + key);
+    serviceAuth.outgoing(url, init);
     const q = JSON.parse(init.body);
     assert.equal(q.source, sample.sourceKey); assert.equal(q.generation, descriptor.derivatives.generation.job);
-    const proof = createHmac('sha256', Buffer.from(key, 'hex'))
+    const proof = createHmac('sha256', Buffer.from(serviceAuth.proof('stream'), 'hex'))
       .update(JSON.stringify(['shorts-hls-readback-v1', q.challenge, q.source, prepared])).digest('hex');
     transport++;
     return Response.json(alter({ version: 1, challenge: q.challenge, source: q.source, cid: q.cid, proof }));
@@ -141,7 +143,7 @@ test('prepared verification requires a new receipt for the exact source and file
   assert.deepEqual(checks, [prepared.cid, descriptor.cid, descriptor.derivatives.assetsCid, prepared.cid]);
   for (const mutation of [() => previous, x => ({ ...x, source: '0'.repeat(64) }),
     x => ({ ...x, cid: descriptor.cid }), x => ({ ...x, proof: '0'.repeat(64) }),
-    x => ({ ...x, proof: createHmac('sha256', Buffer.from(key, 'hex'))
+    x => ({ ...x, proof: createHmac('sha256', Buffer.from(serviceAuth.proof('stream'), 'hex'))
       .update(JSON.stringify(['shorts-hls-readback-v1', x.challenge, x.source, { ...prepared, files: prepared.files.slice(1) }]))
       .digest('hex') })]) {
     alter = mutation; checks = [];

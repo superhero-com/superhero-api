@@ -136,11 +136,13 @@ test('shared uploads: atomic admission, immutable parts, frozen input and job ac
     const { Test } = require('@nestjs/testing');
     const { Global, Module } = require('@nestjs/common');
     const { ShortsSharedUploadsModule } = require('./shorts-shared-uploads.module');
-    const { SHORTS_PRIVATE_OBJECT_CONFIG } = require('./shorts-private-objects.service');
     class DatabaseModule {}
     Global()(DatabaseModule); Module({ providers: [{ provide: DataSource, useValue: first }], exports: [DataSource] })(DatabaseModule);
+    const { ShortsServiceTransport, SHORTS_SERVICE_TRANSPORT } = require('./shorts-service-transport');
     const module = await Test.createTestingModule({ imports: [DatabaseModule, ShortsSharedUploadsModule] })
-      .overrideProvider(SHORTS_PRIVATE_OBJECT_CONFIG).useValue(config).compile();
+      .overrideProvider(ShortsPrivateObjectsService).useValue(objectsA)
+      .overrideProvider(ShortsServiceTransport).useValue({})
+      .overrideProvider(SHORTS_SERVICE_TRANSPORT).useValue({}).compile();
     t.after(() => module.close());
     await module.init();
     const sourceA = module.get(ShortsSourceService), sourceB = new ShortsSourceService(b, objectsB, metadataB);

@@ -27,7 +27,7 @@ distributed ingress and capacity validation remain incomplete.
    publisher needs no access to any other application table. See
    [the database boundary](PUBLISHER-AUTHORITY.md) for required grants and checks.
 2. Use the publishing policy bundled for `AE_NETWORK_ID`, or override
-   `SHORTS_PUBLISHING_POLICY_FILE` with reviewed custom limits. The API, setup
+   `SHORTS_PUBLISHING_POLICY_JSON` with reviewed custom limits. The API, setup
    command and publisher must select the **same policy**. Amounts are integer
    aettos (1 AE = 10^18 aettos); the bundled defaults and
    [publisher-policy.example.json](publisher-policy.example.json) permit
@@ -40,8 +40,8 @@ distributed ingress and capacity validation remain incomplete.
 3. With the migration login, run the setup command once using an explicit env file.
    It needs `ENABLE_SHORTS=true`, `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`,
    `DB_*`, plus `SHORTS_PUBLISHER_API_ROLE` and `SHORTS_PUBLISHER_DB_ROLE`.
-   Public release, artifact and policy file overrides are optional. Do **not** provide
-   `SHORTS_OPERATOR_KEY_FILE` to setup. The command initializes immutable bindings
+   Public release, artifact and policy JSON overrides are optional. Do **not** provide
+   `SHORTS_OPERATOR_KEY_JSON` to setup. The command initializes immutable bindings
    and enrolls the pre-created logins; it does not create passwords or transfer AE.
    Apply `1791763222001-ShortsUploadAdmission` first. Setup grants the API read access
    to the shared [retained upload budget](UPLOAD-BUDGET.md). Set both
@@ -55,13 +55,14 @@ distributed ingress and capacity validation remain incomplete.
    node --env-file=/secure/publisher-setup.env dist/shorts/publisher-setup-main
    ```
 
-4. On the hosted API, remove `SHORTS_OPERATOR_KEY_FILE` and its key mount. Select
+4. On the hosted API, omit `SHORTS_OPERATOR_KEY_JSON`. Select
    the same network and public configuration as setup, and use the enrolled API
    database login. Excessive grants or a mismatched policy
    stop startup. No runtime service should use the migration-owner login.
 5. Copy [publisher.env.example](publisher.env.example) into a private deployment
    environment. Use the separate publisher database login. Its operator key JSON
-   (`{"secretKey":"..."}`) must belong to the process UID and be mode 0600 or 0400.
+   (`{"secretKey":"..."}`) is the value of `SHORTS_OPERATOR_KEY_JSON`, injected
+   only into the isolated publisher container at runtime.
    The operator must be dedicated to this publisher: do not send unrelated wallet
    transactions from that account. Never share its key with media or API services.
 
@@ -120,7 +121,7 @@ publication journal rows or backup generations to relieve pressure automatically
   adding replicas or shortening polling cannot remove that limit.
 - Pause through the protected account policy using the administrative process.
   Runtime logins cannot modify policy or enrollment. Policy changes require a
-  coordinated update of the mounted file and protected database binding.
+  coordinated update of the runtime policy JSON and protected database binding.
 - Back up the journal with its deployment bindings and role enrollment. Restore and
   reconcile before restarting signing; restoring an older database without checking
   chain nonce/history can lose evidence of already submitted transactions.

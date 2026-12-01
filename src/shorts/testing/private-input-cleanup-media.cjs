@@ -1,3 +1,4 @@
+const serviceAuth = require('./service-auth.cjs'); serviceAuth.install();
 const schemaMigrations = require('./schema-migrations.cjs');
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
@@ -161,13 +162,12 @@ exports.exercise = async f => {
     };
     const verifierDb = await principal(true), operatorDb = await principal(false);
     process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED = 'true';
-    process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE = join(dir, 'cleanup-token');
-    await writeFile(process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE, randomBytes(32).toString('hex'), { mode: 0o600 });
+    process.env.SHORTS_SERVICE_SECRET = randomBytes(32).toString('hex');
     verifier = new Verifier(shorts, media, selections, new Journal(verifierDb));
     class ControlModule {}
-    Module({ controllers: [Controller], providers: [Guard, { provide: Verifier, useValue: verifier }] })(ControlModule);
-    control = await NestFactory.create(ControlModule, { logger: false, abortOnError: false }); control.setGlobalPrefix('api'); await control.listen(0, '127.0.0.1');
-    process.env.SHORTS_STORAGE_CONTROL_URL = await control.getUrl();
+    Module({ controllers: [Controller], providers: [serviceAuth.provider(), Guard, { provide: Verifier, useValue: verifier }] })(ControlModule);
+    control = await NestFactory.create(ControlModule, { logger: false, abortOnError: false, rawBody: true }); control.setGlobalPrefix('api'); await control.listen(0, '127.0.0.1');
+    process.env.SUPERHERO_API_URL = await control.getUrl();
     // The verifier and operator normally start in separate processes. The
     // operator uses its own restricted login and only the operator flag.
     delete process.env.SHORTS_PRIVATE_INPUT_RETIREMENT_ENABLED;

@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const {
   ShortsDeliveryPackages,
   ShortsMetadata,
@@ -53,8 +54,8 @@ test('read-only Redis HLS inventory checkpoints metadata and preserves shared/he
   const credentials=join(dir,'redis-password'),manifest=join(dir,'deployment.json');
   await writeFile(credentials,password,{mode:0o600});await writeFile(manifest,JSON.stringify(releaseFixture({...scope,sourceHash}).release));
   const readUrl=new URL(redisUrl);readUrl.username=user;
-  const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_FILE:manifest,
-    SHORTS_HLS_REDIS_URL:readUrl.href,SHORTS_HLS_REDIS_PASSWORD_FILE:credentials,SHORTS_HLS_NAMESPACE:namespace,SHORTS_HLS_ALLOW_LOOPBACK:'1',
+  const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_JSON:fixtureValue(manifest),
+    SHORTS_HLS_REDIS_URL:readUrl.href,SHORTS_HLS_REDIS_PASSWORD:fixtureValue(credentials),SHORTS_HLS_NAMESPACE:namespace,SHORTS_HLS_ALLOW_LOOPBACK:'1',
     SHORTS_DB_CONCURRENCY:'1',DB_HOST:pg.hostname,DB_PORT:pg.port,DB_DATABASE:pg.pathname.slice(1),DB_USER:role,DB_PASSWORD:dbPassword,PGOPTIONS:`-c search_path=${schema}`};
   const config=await hlsInventoryConfig(env),key=k=>`${namespace}:prepared:${k}`;
   const reader=()=>{const r=new ShortsHlsIndexReaderService(config);readers.push(r);return r;};
@@ -162,8 +163,8 @@ test('read-only Redis HLS inventory checkpoints metadata and preserves shared/he
     finally{clearTimeout(timer);await control.ping();}
   });
   await t.test('compiled Nest CLI resumes with scoped credentials and rejects unsupported environments',async()=>{
-    for(const change of [{AE_NETWORK_ID:'ae_mainnet'},{ENABLE_SHORTS:'false'},{NODE_ENV:'production'},{SHORTS_OPERATOR_KEY_FILE:'/secret'},
-      {SHORTS_PRIVATE_S3_CREDENTIALS_FILE:'/secret'},{SHORTS_HLS_REDIS_URL:redisUrl.href},{SHORTS_HLS_NAMESPACE:'bad:*'}])await assert.rejects(hlsInventoryConfig({...env,...change}));
+    for(const change of [{AE_NETWORK_ID:'ae_mainnet'},{ENABLE_SHORTS:'false'},{NODE_ENV:'production'},{SHORTS_OPERATOR_KEY_JSON:fixtureValue('/secret')},
+      {SHORTS_PRIVATE_S3_CREDENTIALS_JSON:fixtureValue('/secret')},{SHORTS_HLS_REDIS_URL:redisUrl.href},{SHORTS_HLS_NAMESPACE:'bad:*'}])await assert.rejects(hlsInventoryConfig({...env,...change}));
     const path=join(dir,'request.json');const cli=async(action,input)=>{await writeFile(path,JSON.stringify(input));const r=await promisify(execFile)(process.execPath,['dist/shorts/hls-inventory-main.js',action,path],{env,timeout:15000});assert.equal(r.stderr,'');return JSON.parse(r.stdout);};
     const id=randomUUID();assert.equal((await cli('start',{id})).roots,'0');assert.equal((await cli('scan',{id,pages:1})).roots,'25');
     let result;do{result=await cli('scan',{id});}while(!result.indexTraversalComplete);

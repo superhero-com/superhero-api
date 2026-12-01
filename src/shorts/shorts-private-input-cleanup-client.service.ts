@@ -1,14 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { serviceHeaders } from './shorts-service-protocol';
 import { discardShortsResponse, readShortsJson } from './shorts-upstream';
 import { privateCleanupVerifications } from './shorts-private-cleanup-batch';
 
 /** Metadata-only verifier client. No IPFS, streaming or publication credentials. */
 @Injectable()
 export class ShortsPrivateInputCleanupClientService {
-  private readonly endpoint = process.env.SHORTS_STORAGE_CONTROL_URL;
-  private readonly keyFile = process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE;
+  private readonly endpoint = process.env.SUPERHERO_API_URL;
+  private readonly keyValue = process.env.SHORTS_SERVICE_SECRET;
   constructor() {
     if (this.endpoint) {
       const url = new URL(this.endpoint);
@@ -24,11 +23,11 @@ export class ShortsPrivateInputCleanupClientService {
             ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
             process.env.NODE_ENV !== 'production'
           )) ||
-        !this.keyFile ||
-        !isAbsolute(this.keyFile)
+        !this.keyValue ||
+        !/^[a-f0-9]{64}$/.test(this.keyValue)
       )
         throw new Error(
-          'Storage control requires an HTTPS origin and absolute credential path',
+          'Storage control requires an HTTPS origin and 256-bit hex credential value',
         );
     }
   }
@@ -42,11 +41,6 @@ export class ShortsPrivateInputCleanupClientService {
       throw new Error('Private cleanup verifier is not configured');
     const signal = AbortSignal.any([parent, AbortSignal.timeout(300000)]);
     signal.throwIfAborted();
-    const key = (
-      await readFile(this.keyFile!, { encoding: 'utf8', signal })
-    ).trim();
-    if (!/^[a-f0-9]{64}$/.test(key))
-      throw new Error('Invalid storage control credential');
     const response = await fetch(
       new URL(
         `/api/shorts/internal/private-input-cleanup/${path}`,
@@ -57,7 +51,12 @@ export class ShortsPrivateInputCleanupClientService {
         redirect: 'error',
         signal,
         headers: {
-          Authorization: `Bearer ${key}`,
+          ...serviceHeaders(
+            'api',
+            'POST',
+            `/api/shorts/internal/private-input-cleanup/${path}`,
+            JSON.stringify(body),
+          ),
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),

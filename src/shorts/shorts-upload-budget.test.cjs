@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const {
   ShortsMetadata,
   ShortsUploads,
@@ -242,9 +243,9 @@ test('shared retained upload budgets survive competing requests, recovery, histo
     const env = { NODE_ENV: 'test', DOTENV_CONFIG_PATH: '/dev/null', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1',
       DB_TYPE: 'postgres', DB_HOST: url.hostname, DB_PORT: url.port, DB_USER: decodeURIComponent(url.username), DB_PASSWORD: decodeURIComponent(url.password),
       DB_DATABASE: url.pathname.slice(1), DB_SYNC: 'false', DB_POOL_MAX: '2', DB_POOL_MIN: '1', PGOPTIONS: `-c search_path=${schema}`,
-      SHORTS_DEPLOYMENT_FILE: manifest, SHORTS_PUBLISHING_POLICY_FILE: policyFile, SHORTS_PUBLISHER_API_ROLE: api, SHORTS_PUBLISHER_DB_ROLE: signer };
+      SHORTS_DEPLOYMENT_JSON: fixtureValue(manifest), SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(policyFile), SHORTS_PUBLISHER_API_ROLE: api, SHORTS_PUBLISHER_DB_ROLE: signer };
     async function run(limits = {}) {
-      await writeFile(envFile, Object.entries({ ...env, ...limits }).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join('\n'), { mode: 0o600 });
+      await writeFile(envFile, Object.entries({ ...env, ...limits }).map(([key, value]) => `${key}=${value}`).join('\n'), { mode: 0o600 });
       return promisify(execFile)(process.execPath, [`--env-file=${envFile}`, 'dist/shorts/publisher-setup-main.js'],
         { cwd: process.cwd(), env: { PATH: process.env.PATH }, timeout: 20000 });
     }

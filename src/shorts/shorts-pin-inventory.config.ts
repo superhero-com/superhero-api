@@ -1,7 +1,5 @@
+import { shortsSecretValue } from './shorts-environment';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
 import { retentionConfig, RetentionConfig } from './shorts-retention.config';
 
 export const SHORTS_PIN_INVENTORY_CONFIG = Symbol(
@@ -37,23 +35,11 @@ export async function pinInventoryConfig(
     throw new Error(
       'Pin inventory requires private HTTPS and an explicit node identity',
     );
-  const path = env.SHORTS_PIN_TOKEN_FILE;
-  if (!path || !isAbsolute(path))
-    throw new Error('Use an absolute inventory token file');
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let token: string;
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.mode & 0o077 || stat.size > 128)
-      throw new Error('Use an owner-only inventory token file');
-    const data = Buffer.alloc(129),
-      { bytesRead } = await file.read(data, 0, data.length, 0);
-    token = data.subarray(0, bytesRead).toString('utf8').trim();
-    if (bytesRead > 128 || !/^[a-f0-9]{64}$/.test(token))
-      throw new Error('Invalid inventory token');
-  } finally {
-    await file.close();
-  }
+  const token = shortsSecretValue(
+    env.SHORTS_PIN_TOKEN,
+    'SHORTS_PIN_TOKEN',
+    true,
+  );
   return {
     ...deployment,
     api: api.href,

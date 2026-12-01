@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -115,27 +117,27 @@ test('delegated pin receipts bind every request and only verified definite refus
   const { ShortsMediaTransferClientService } = require('./shorts-media-transfer-client.service');
   const { pinTransferProof } = require('./shorts-transfer-protocol');
   const { originalRecord } = require('./testing/original-record.cjs');
-  const local = await mkdtemp(join(tmpdir(),'shorts-pin-client-')), keyFile = join(local,'key');
+  const local = await mkdtemp(join(tmpdir(),'shorts-pin-client-')), keyJson = join(local,'key');
   const env={...process.env}, oldFetch=global.fetch, key='ac'.repeat(32);
   t.after(async()=>{process.env=env;global.fetch=oldFetch;await rm(local,{recursive:true,force:true});});
-  delete process.env.SHORTS_MEDIA_TRANSFER_URL;
+  delete process.env.SHORTS_SERVICE_URL;
   assert.equal(new ShortsMediaTransferClientService().enabled,false);
-  Object.assign(process.env,{NODE_ENV:'test',SHORTS_MEDIA_TRANSFER_URL:'http://127.0.0.1:8899',SHORTS_MEDIA_TRANSFER_KEY_FILE:keyFile});
-  await writeFile(keyFile,key,{mode:0o600}); const service=new ShortsMediaTransferClientService();
+  Object.assign(process.env,{NODE_ENV:'test',SHORTS_SERVICE_URL:'http://127.0.0.1:8899',SHORTS_SERVICE_SECRET:fixtureValue(keyJson)});
+  process.env.SHORTS_SERVICE_SECRET=key; const service=new ShortsMediaTransferClientService();
   const short=originalRecord(),scope={network:'ae_uat',contract:'ct_fixture'},sourceHash='a'.repeat(64);
   const grant={mode:'expiring',operation:randomUUID(),epoch:'c'.repeat(64),peerId:'Qm'+'a'.repeat(44),expires:Date.now()+30000};
   short.creator='ak_creator';short.privateMedia={version:1,fence:short.derivatives.generation.fence,source:{bytes:short.bytes,sha256:short.original.sha256,
     processingProfile:short.derivatives.profile,objectKey:'manifest-key',manifest:{key:'manifest-key'},details:{private:'unused'}},files:{}};
   let response, rejected=0, last, lastRequest;
   global.fetch=async (url,init)=>{
-    assert.equal(url,'http://127.0.0.1:8899/internal/media/pin'); assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer '+key);
+    assert.equal(url,'http://127.0.0.1:8899/internal/media/pin'); assert.equal(init.redirect,'error');serviceAuth.outgoing(url, init);
     const req=JSON.parse(init.body);assert.equal(req.sourceHash,sourceHash);assert.equal(req.descriptor.network,scope.network);
     assert.equal(req.descriptor.derivatives.generation.job,short.id);
     assert.equal(init.body.includes('unused'),false);lastRequest=req;
     return response(init.body);
   };
   const transfer=g=>service.transfer(scope,sourceHash,short,'original',g,new AbortController().signal,()=>{rejected++;});
-  const sign=(raw,receipt)=>({version:1,cid:short.cid,receipt,proof:pinTransferProof(key,raw,short.cid,receipt)});
+  const sign=(raw,receipt)=>({version:1,cid:short.cid,receipt,proof:pinTransferProof(serviceAuth.proof('transfer'),raw,short.cid,receipt)});
   const receipt={version:1,cid:short.cid,status:'pinned',epoch:grant.epoch,operation:grant.operation,expires:grant.expires};
   response=raw=>Response.json(last=sign(raw,receipt));
   assert.deepEqual(await transfer(grant),receipt);assert.ok(lastRequest.staging.manifest);assert.equal(rejected,0);

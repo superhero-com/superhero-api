@@ -1,18 +1,25 @@
 import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import {
+  assertNoLegacyShortsConfiguration,
+  shortsJsonValue,
+} from './shorts-environment';
 
 const overrides = {
-  deployment: 'SHORTS_DEPLOYMENT_FILE',
-  artifact: 'SHORTS_CONTRACT_ARTIFACT',
-  publishingPolicy: 'SHORTS_PUBLISHING_POLICY_FILE',
+  deployment: 'SHORTS_DEPLOYMENT_JSON',
+  artifact: 'SHORTS_CONTRACT_ARTIFACT_JSON',
+  publishingPolicy: 'SHORTS_PUBLISHING_POLICY_JSON',
 } as const;
 
-/** Public configuration ships with the API; explicit files remain supported. */
-export function shortsPublicConfigFile(
+/** Public releases ship in the image; overrides are JSON values, never paths. */
+export async function shortsPublicConfig(
   kind: keyof typeof overrides,
   env: NodeJS.ProcessEnv = process.env,
-): string {
+): Promise<any> {
+  assertNoLegacyShortsConfiguration(env);
   const override = env[overrides[kind]];
-  if (override) return override;
+  if (override !== undefined)
+    return shortsJsonValue(override, overrides[kind], 1048576);
   const network =
     env.AE_NETWORK_ID === 'ae_mainnet'
       ? 'mainnet'
@@ -23,12 +30,18 @@ export function shortsPublicConfigFile(
     throw new Error(
       'Set AE_NETWORK_ID=ae_mainnet or ae_uat to select bundled Shorts configuration',
     );
-  if (kind === 'artifact')
-    return join(__dirname, 'releases', 'artifacts', 'Shorts.json');
-  return join(
-    __dirname,
-    'releases',
-    network,
-    kind === 'deployment' ? 'release.json' : 'publishing-policy.json',
+  const path =
+    kind === 'artifact'
+      ? join(__dirname, 'releases', 'artifacts', 'Shorts.json')
+      : join(
+          __dirname,
+          'releases',
+          network,
+          kind === 'deployment' ? 'release.json' : 'publishing-policy.json',
+        );
+  return shortsJsonValue(
+    await readFile(path, 'utf8'),
+    `Bundled Shorts ${kind}`,
+    1048576,
   );
 }

@@ -1,3 +1,4 @@
+import { serviceHeaders } from './shorts-service-protocol';
 import {
   shortsStorageScope,
   shortsStorageSourceHash,
@@ -223,7 +224,7 @@ export class ShortsStreamingService
       );
     };
     signal.throwIfAborted();
-    const key = await shortsStreamKey(this.connection!.keyFile, signal);
+    await shortsStreamKey(this.connection!.key, signal);
     const source = await eligible();
     if (this.stopped || !source) return null;
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
@@ -231,7 +232,11 @@ export class ShortsStreamingService
       `${this.connection!.origin}/internal/videos/${encodeURIComponent(id)}/prepare`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${key}` },
+        headers: serviceHeaders(
+          'media',
+          'POST',
+          `/internal/videos/${encodeURIComponent(id)}/prepare`,
+        ),
         redirect: 'error',
         signal: requestSignal,
       },
@@ -307,12 +312,16 @@ export class ShortsStreamingService
       ...(parent ? [parent] : []),
     ]);
     signal.throwIfAborted();
-    const key = await shortsStreamKey(this.connection!.keyFile, signal);
+    await shortsStreamKey(this.connection!.key, signal);
     const response = await fetch(
       `${this.connection!.origin}/internal/videos/${encodeURIComponent(descriptor.id)}/generations/${encodeURIComponent(job)}/prepare`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${key}` },
+        headers: serviceHeaders(
+          'media',
+          'POST',
+          `/internal/videos/${encodeURIComponent(descriptor.id)}/generations/${encodeURIComponent(job)}/prepare`,
+        ),
         redirect: 'error',
         signal,
       },

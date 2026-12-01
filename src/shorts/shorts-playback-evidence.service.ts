@@ -1,3 +1,4 @@
+import { serviceProofKey } from './shorts-service-protocol';
 import { shortsStorageScope } from './shorts-runtime-scope';
 import {
   BadRequestException,
@@ -7,7 +8,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { shortsSecretValue } from './shorts-environment';
 import { PlaybackEvent } from './shorts-analytics.service';
 import { ShortsChainService } from './shorts-chain.service';
 import {
@@ -24,9 +25,11 @@ export class ShortsPlaybackEvidenceService implements OnModuleInit {
   constructor(private readonly chain: ShortsChainService) {}
 
   async onModuleInit() {
-    const file = process.env.SHORTS_STREAM_KEY_FILE;
-    if (!file) return;
-    const key = (await readFile(file, 'utf8')).trim();
+    const value = process.env.SHORTS_SERVICE_URL
+      ? serviceProofKey('stream')
+      : process.env.SHORTS_STREAM_KEY;
+    if (!value) return;
+    const key = shortsSecretValue(value, 'SHORTS_STREAM_KEY', true);
     if (!/^[a-f0-9]{64}$/.test(key))
       throw new Error('Invalid playback evidence credential');
     this.key = Buffer.from(key, 'hex');
@@ -59,14 +62,21 @@ export class ShortsPlaybackEvidenceService implements OnModuleInit {
       new UnauthorizedException('Invalid playback evidence');
     if (typeof event.proof !== 'string' || event.proof.length > 2048)
       throw invalid();
-    const match = /^m([12])\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(
-      event.proof,
-    );
+    const match =
+      /^m([12])\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43}(?:,[A-Za-z0-9_-]{43}){0,7})$/.exec(
+        event.proof,
+      );
     if (!match) throw invalid();
     const signature = createHmac('sha256', this.key)
       .update(`shorts-measurement:v${match[1]}\0${match[2]}`)
       .digest();
-    if (!timingSafeEqual(signature, Buffer.from(match[3], 'base64url')))
+    if (
+      !match[3]
+        .split(',')
+        .some((mac) =>
+          timingSafeEqual(signature, Buffer.from(mac, 'base64url')),
+        )
+    )
       throw invalid();
     let value: any;
     try {

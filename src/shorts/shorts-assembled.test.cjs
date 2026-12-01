@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { directUploadPart } = require('./testing/direct-upload.cjs');
 const { freeReleaseFixture } = require('./shorts-release.fixture.cjs');
 require('reflect-metadata');
@@ -84,7 +85,8 @@ test('complete hosted module shares upload, media and publication controls acros
   owner = await new DataSource({ type: 'postgres', url: endpoints.PG_URL.href, schema, entities: [Tx], synchronize: true, extra: { options: `-c search_path=${schema}`, max: 4 } }).initialize();
   // Actual Tx entity plus minimal external sync tables; no remote MDW or chain finality.
   await owner.query(`CREATE TABLE sync_state(id text PRIMARY KEY,tip_height integer,updated_at timestamptz);
-    CREATE TABLE plugin_failed_transaction(plugin_name text,tx_hash text); CREATE TABLE key_blocks(height integer PRIMARY KEY, hash text NOT NULL);`);
+    CREATE TABLE plugin_failed_transaction(plugin_name text,tx_hash text); CREATE TABLE key_blocks(height integer PRIMARY KEY, hash text NOT NULL);
+    CREATE TABLE tips(type varchar,receiver_address varchar);`);
   const migrations = (await readdir(join(__dirname, '../migrations'))).filter(name => /^\d+-Shorts.*\.ts$/.test(name)).sort();
   await owner.transaction(async db => {
     for (const file of migrations) { const Migration = Object.values(require('../migrations/' + file))[0]; await new Migration().up(db.queryRunner); }
@@ -104,7 +106,7 @@ test('complete hosted module shares upload, media and publication controls acros
     'shorts_measurement_viewers','shorts_measurement_plays','shorts_measurement_totals','shorts_stream_jobs','shorts_lifecycle_jobs'];
   const tables = new Set((await owner.query(`SELECT tablename FROM pg_tables WHERE schemaname=$1`, [schema])).map(row => row.tablename));
   for (const table of tables) {
-    if (/^shorts_(publishing|publication|publisher|like_sponsor|worker_principals|retention|storage|hls|pin|multipart|upload_reservations)/.test(table)) continue;
+    if (/^shorts_(publishing|publication|publisher|like_sponsor|worker_(principals|operations)|retention|storage|hls|pin|multipart|upload_reservations)/.test(table)) continue;
     for (const role of [apiRole, operationsRole].filter(Boolean))
       await owner.query(`GRANT SELECT${writeTables.includes(table) ? ',INSERT,UPDATE,DELETE' : ''} ON ${table} TO ${role.role}`);
   }
@@ -140,6 +142,13 @@ test('complete hosted module shares upload, media and publication controls acros
   });
   scanner.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
   scanner.listen(0, '127.0.0.1'); await once(scanner, 'listening');
+  async function availablePort() {
+    const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
+    const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve)); return port;
+  }
+  const transferPort = await availablePort(), apiPort = await availablePort();
+  const serviceAuthority = { SHORTS_SERVICE_ENVIRONMENT: 'assembled-' + randomUUID(), SHORTS_SERVICE_SECRET: randomBytes(32).toString('hex') };
+  const mediaRedis = new URL(endpoints.REDIS_URL); mediaRedis.pathname = '/1';
   let streamPort, webPort;
   if (process.env.SHORTS_TEST_STREAMING_REPO) {
     const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
@@ -150,26 +159,42 @@ test('complete hosted module shares upload, media and publication controls acros
     const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
     webPort = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
   }
+  const mediaOrigin = await require('./testing/unified-media-origin.cjs').unifiedMediaOrigin(t, {
+    storage: endpoints.S3_ENDPOINT.origin, moderation: `http://127.0.0.1:${scanner.address().port}`,
+    transfer: `http://127.0.0.1:${transferPort}`,
+    streaming: streamPort ? `http://127.0.0.1:${streamPort}` : undefined,
+  });
   const env = { ...process.env, DOTENV_CONFIG_PATH: '/dev/null' };
   for (const key of Object.keys(env)) if (/^(SHORTS_|AWS_|REDIS_)/.test(key)) delete env[key];
   Object.assign(env, { ...(social?.env || {}), NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1',
-    SHORTS_TEST_COMPILED: compiled ? '1' : '0',
+    SHORTS_TEST_COMPILED: compiled ? '1' : '0', SHORTS_TEST_FIXTURE_DIR: dir,
+    SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
     SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0', SHORTS_WEB_ORIGIN: `http://127.0.0.1:${webPort || 5180}`,
-    SHORTS_PRIVATE_S3_ENDPOINT: endpoints.S3_ENDPOINT.origin, SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: endpoints.S3_ENDPOINT.origin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
-    SHORTS_PRIVATE_S3_CREDENTIALS_FILE: join(dir, 's3.json'), SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE: join(dir, 'keys.json'),
-    SHORTS_DEPLOYMENT_FILE: join(dir, 'deployment.json'), SHORTS_PUBLISHING_POLICY_FILE: join(dir, 'policy.json'),
-    SHORTS_RATE_KEY_FILE: join(dir, 'rate.key'), SHORTS_SHARED_CONCURRENT_MEDIA: '1', SHORTS_TEST_SCHEMA: schema,
+    SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
+    ...serviceAuthority, SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: new URL(worker.url).username, password: new URL(worker.url).password }),
+    SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(join(dir, 'policy.json')),
+    SHORTS_RATE_KEY: fixtureValue(join(dir, 'rate.key')), SHORTS_SHARED_CONCURRENT_MEDIA: '1', SHORTS_TEST_SCHEMA: schema,
     SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: process.env.SHORTS_TEST_SCRATCH_MAX_USED_PERCENT || '85',
-    SHORTS_IPFS_API: endpoints.KUBO_API.href, SHORTS_MODERATION_URL: `http://127.0.0.1:${scanner.address().port}`, SHORTS_MODERATION_TOKEN_FILE: join(dir, 'scanner.key'),
-    ...(streamPort ? { SHORTS_STREAM_INTERNAL_URL: `http://127.0.0.1:${streamPort}`, SHORTS_STREAM_KEY_FILE: join(dir, 'stream.key') } : {}),
+    SHORTS_IPFS_API: endpoints.KUBO_API.href, SHORTS_MODERATION_TOKEN: fixtureValue(join(dir, 'scanner.key')),
     REDIS_HOST: endpoints.REDIS_URL.hostname, REDIS_PORT: endpoints.REDIS_URL.port, TRUST_PROXY: 'false',
   });
-  const sponsorEnv = { SHORTS_LIKE_SPONSOR_ENABLED: 'true', SHORTS_CONTRACT_ARTIFACT: join(dir, 'artifact.json'),
-    SHORTS_LIKE_SPONSOR_DATABASE_URL: sponsor.apiUrl, SHORTS_LIKE_SPONSOR_POLICY_FILE: join(dir, 'sponsor.json') };
+  const sponsorEnv = { SHORTS_LIKE_SPONSOR_ENABLED: 'true', SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
+    SHORTS_LIKE_SPONSOR_DATABASE_URL: sponsor.apiUrl, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) };
+  const mediaEnv = { ...env, SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}`,
+    SHORTS_TEST_INGEST_ROOT: process.env.SHORTS_TEST_INGEST_ROOT,
+    SHORTS_LOCAL_REDIS_URL: mediaRedis.href, SHORTS_PRIVATE_S3_ENDPOINT: endpoints.S3_ENDPOINT.origin,
+    SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: mediaOrigin,
+    SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue(join(dir, 's3.json')),
+    SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue(join(dir, 'keys.json')),
+    SHORTS_MODERATION_URL: `http://127.0.0.1:${scanner.address().port}` };
+  for (const key of Object.keys(mediaEnv))
+    if (/^(DB_|REDIS_)/.test(key) || ['DATABASE_URL','SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON',
+      'SHORTS_LIKE_SPONSOR_DATABASE_URL','SHORTS_SERVICE_URL','SHORTS_RATE_KEY'].includes(key)) delete mediaEnv[key];
   function child(file, extra, inherit = true) {
     const worker = file === 'media-worker.cjs';
+    const externalMedia = worker || file === 'media-transfer.cjs';
     const entry = worker ? require('./testing/standalone-ingest.cjs').workerFixture() : join(__dirname, 'testing', file);
-    const process = fork(entry, [], { env: { ...(inherit ? env : {}), ...(file === 'hosted-runtime.cjs' ? sponsorEnv : {}), ...extra }, execArgv: worker || compiled ? [] : ['-r','ts-node/register','-r','tsconfig-paths/register'], stdio: ['ignore','pipe','pipe','ipc'] });
+    const process = fork(entry, [], { env: { ...(inherit ? env : {}), ...(file === 'hosted-runtime.cjs' ? sponsorEnv : {}), ...extra }, execArgv: externalMedia || compiled ? [] : ['-r','ts-node/register','-r','tsconfig-paths/register'], stdio: ['ignore','pipe','pipe','ipc'] });
     children.push(process); const messages = []; let output = '';
     process.on('message', value => {
       messages.push(value);
@@ -178,12 +203,14 @@ test('complete hosted module shares upload, media and publication controls acros
     return { process, messages, async wait(type, id) { return until(() => {
       const found = messages.find(m => m.type === type && (!id || m.id === id)); if (found) {
         assert.equal(found.error, undefined);
-        if (['ready', 'started'].includes(type)) assert.equal(found.runtime?.mode, worker || compiled ? 'compiled' : 'typescript');
+        if (['ready', 'started'].includes(type)) assert.equal(found.runtime?.mode, externalMedia || compiled ? 'compiled' : 'typescript');
         return found;
       }
       if (process.exitCode !== null || process.signalCode !== null) throw new Error(`Fixture child exited: ${output}`); return false;
     }); }, async command(action, parameters = {}) { const id = randomUUID(); process.send({ ...parameters, action, id }); return this.wait('command', id); } };
   }
+  const transfer = child('media-transfer.cjs', { ...mediaEnv, SHORTS_MEDIA_TRANSFER_PORT: String(transferPort) }, false);
+  await transfer.wait('started');
   await t.test('hosted startup works with a one-operation SQL budget and still rejects missing readiness', async () => {
     const single = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url, SHORTS_DB_CONCURRENCY: '1' });
     await single.wait('ready'); single.process.send({ action: 'stop' }); await single.wait('stopped');
@@ -197,7 +224,7 @@ test('complete hosted module shares upload, media and publication controls acros
     await new schemaMigrations.ShortsMediaAdmission().up(owner);
   });
   const a = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url }); a.base = (await a.wait('ready')).base;
-  const b = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url }); b.base = (await b.wait('ready')).base;
+  const b = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url, SHORTS_TEST_API_PORT: String(apiPort) }); b.base = (await b.wait('ready')).base;
   async function request(api, path, body, token, timeout = 10000) {
     const response = await fetch(api.base + '/shorts' + path, { method: body === undefined ? 'GET' : 'POST', signal: AbortSignal.timeout(timeout),
       headers: { ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -236,9 +263,8 @@ test('complete hosted module shares upload, media and publication controls acros
   for (let offset=0, part=0; offset<video.length; offset+=1048576, part++)
     assert.equal((await directUploadPart(request, b, id, part, video.subarray(offset,offset+1048576), creatorToken)).status, 201);
   assert.equal((await request(a, `/uploads/${id}/finish`, {}, creatorToken)).status, 202);
-  const workerEnv = { ...env, SHORTS_TEST_PG_URL: worker.url, SHORTS_TEST_UPLOAD_ID: id, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' };
-  delete workerEnv.SHORTS_IPFS_API; delete workerEnv.SHORTS_PUBLISHING_POLICY_FILE;
-  delete workerEnv.SHORTS_STREAM_INTERNAL_URL; delete workerEnv.SHORTS_STREAM_KEY_FILE;
+  const workerEnv = { ...mediaEnv, SHORTS_TEST_UPLOAD_ID: id, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' };
+  delete workerEnv.SHORTS_IPFS_API; delete workerEnv.SHORTS_PUBLISHING_POLICY_JSON;
   // Child helper uses real FFmpeg/S3 and production worker wiring; safety there is an owned-fixture result.
   const w = child('media-worker.cjs', workerEnv, false); await w.wait('started');
   await until(async () => (await meta.getJob(scope, creator.address, id)).status === 'ready');
@@ -315,6 +341,7 @@ test('complete hosted module shares upload, media and publication controls acros
         next.process.kill('SIGTERM'); await once(next.process, 'exit');
       } };
     },
+    serviceAuthority, mediaRedisUrl: mediaRedis.href,
     mdwUrl: `http://127.0.0.1:${scanner.address().port}`, endpoints, streamPort, webPort });
   t.diagnostic(JSON.stringify({ fixtureRuntimes }));
 });

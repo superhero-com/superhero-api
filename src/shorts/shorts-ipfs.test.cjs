@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { originalRecord } = require('./testing/original-record.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,7 +12,7 @@ const { createServer } = require('node:http');
 const { once } = require('node:events');
 
 function environment(t, values = {}) {
-  const keys = ['SHORTS_IPFS_API', 'SHORTS_IPFS_TOKEN_FILE', 'SHORTS_IPFS_APIS', 'SHORTS_IPFS_CREDENTIALS_FILE', 'NODE_ENV'];
+  const keys = ['SHORTS_IPFS_API', 'SHORTS_IPFS_TOKEN', 'SHORTS_IPFS_APIS', 'SHORTS_IPFS_CREDENTIALS_FILE', 'NODE_ENV'];
   const saved = keys.map(key => process.env[key]);
   t.after(() => keys.forEach((key, i) => {
     if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i];
@@ -24,7 +25,7 @@ test('adaptive media reads verify bytes, fail on corruption and reload rotated k
   const dir = await mkdtemp(join(tmpdir(), 'shorts-ipfs-auth-'));
   t.after(() => rm(dir, { recursive: true }));
   const tokenFile = join(dir, 'token');
-  environment(t, { SHORTS_IPFS_API: 'https://ipfs.example.com/api/v0', SHORTS_IPFS_TOKEN_FILE: tokenFile });
+  environment(t, { SHORTS_IPFS_API: 'https://ipfs.example.com/api/v0', SHORTS_IPFS_TOKEN: fixtureValue(tokenFile) });
   const short = originalRecord(), bytes = Buffer.from('verified preview');
   Object.assign(short.files.find(file => file.name === 'video.mp4'), { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
   const media = new ShortsMediaService({});
@@ -35,9 +36,9 @@ test('adaptive media reads verify bytes, fail on corruption and reload rotated k
     assert.equal(new URL(url).searchParams.get('arg'), short.derivatives.assetsCid + '/video.mp4');
     return new Response(body);
   });
-  await writeFile(tokenFile, token);
+  process.env.SHORTS_IPFS_TOKEN = token;
   assert.deepEqual(await media.retrieve(short, 'video.mp4'), bytes);
-  token = 'b'.repeat(64); await writeFile(tokenFile, token);
+  token = 'b'.repeat(64); process.env.SHORTS_IPFS_TOKEN = token;
   body = Buffer.from('corrupt');
   await assert.rejects(media.retrieve(short, 'video.mp4'), /integrity/);
 });
@@ -86,8 +87,8 @@ test('unsafe endpoints, missing keys and old multi-node config fail before netwo
     await assert.rejects(new ShortsMediaService({}).onModuleInit(), /Replace SHORTS_IPFS_APIS/);
     delete process.env[key];
   }
-  process.env.SHORTS_IPFS_TOKEN_FILE = 'relative-token';
-  await assert.rejects(new ShortsMediaService({}).pins(), /absolute path/);
+  process.env.SHORTS_IPFS_TOKEN = fixtureValue('relative-token');
+  await assert.rejects(new ShortsMediaService({}).pins(), /SHORTS_IPFS_TOKEN/);
   assert.equal(requests, 0);
 });
 
@@ -95,17 +96,17 @@ test('malformed, missing and rejected keys never fall back to anonymous access',
   const dir = await mkdtemp(join(tmpdir(), 'shorts-ipfs-key-'));
   t.after(() => rm(dir, { recursive: true }));
   const tokenFile = join(dir, 'token');
-  environment(t, { SHORTS_IPFS_API: 'https://ipfs.example.com/api/v0', SHORTS_IPFS_TOKEN_FILE: tokenFile });
+  environment(t, { SHORTS_IPFS_API: 'https://ipfs.example.com/api/v0', SHORTS_IPFS_TOKEN: fixtureValue(tokenFile) });
   const media = new ShortsMediaService({});
   const request = t.mock.method(globalThis, 'fetch', async (_, options) => {
     assert.ok(options.headers.get('authorization'));
     return new Response('denied', { status: 403 });
   });
-  await assert.rejects(media.pins(), /ENOENT/);
-  await writeFile(tokenFile, 'invalid', { mode: 0o600 });
-  await assert.rejects(media.pins(), /Invalid IPFS service token/);
+  await assert.rejects(media.pins(), /SHORTS_IPFS_TOKEN/);
+  process.env.SHORTS_IPFS_TOKEN = 'invalid';
+  await assert.rejects(media.pins(), /SHORTS_IPFS_TOKEN/);
   assert.equal(request.mock.callCount(), 0);
-  await writeFile(tokenFile, 'a'.repeat(64));
+  process.env.SHORTS_IPFS_TOKEN = 'a'.repeat(64);
   await assert.rejects(media.pins(), /inspect IPFS pins/);
   assert.equal(request.mock.callCount(), 1);
 });

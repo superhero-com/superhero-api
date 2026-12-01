@@ -16,6 +16,7 @@ export interface ProfileMediaConfig {
   publicUrl: string;
   ipfs: string;
   ipfsTokenFile: string;
+  ipfsToken?: string;
   providerKeyFile: string;
   maxStoredBytes: number;
   scope: string;
@@ -66,11 +67,13 @@ export function profileMediaConfig(): ProfileMediaConfig {
       'Profile media requires an explicit network and AddressLink contract',
     );
   const providerKeyFile = process.env.PROFILE_MEDIA_PROVIDER_KEY_FILE || '';
-  const ipfsTokenFile =
-    process.env.PROFILE_MEDIA_IPFS_TOKEN_FILE ||
-    process.env.SHORTS_IPFS_TOKEN_FILE ||
-    '';
-  if (![providerKeyFile, ipfsTokenFile].every(isAbsolute))
+  const ipfsTokenFile = process.env.PROFILE_MEDIA_IPFS_TOKEN_FILE || '';
+  const ipfsToken = ipfsTokenFile ? undefined : process.env.SHORTS_IPFS_TOKEN;
+  if (
+    !isAbsolute(providerKeyFile) ||
+    (!ipfsToken && !isAbsolute(ipfsTokenFile)) ||
+    (ipfsToken && !/^[a-f0-9]{64}$/.test(ipfsToken))
+  )
     throw new Error(
       'Profile media requires absolute backend credential file paths',
     );
@@ -103,6 +106,7 @@ export function profileMediaConfig(): ProfileMediaConfig {
       '/api/v0',
     ),
     ipfsTokenFile,
+    ipfsToken,
     providerKeyFile,
     scope: `${network}:${contract}`,
   };

@@ -43,7 +43,7 @@ limited to enabled testnet deployments.
    schema; it is not a per-creator or per-deployment SQL boundary.
 4. Copy `storage-inventory.env.example` to a private, owner-only environment file.
    Set `DB_USER`/`DB_PASSWORD` to the new login and
-   `SHORTS_PRIVATE_S3_CREDENTIALS_FILE` to its separate credential JSON. Keep the
+   `SHORTS_PRIVATE_S3_CREDENTIALS_JSON` to its separate credential JSON. Keep the
    upload storage's manifest, endpoint, region, bucket, prefix and addressing mode.
    No encryption, signing, IPFS or other media-service keys are needed. Start from
    a clean environment; the process ignores the API `.env`. Use private encrypted

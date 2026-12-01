@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { privateOriginalRecord } = require('./testing/original-record.cjs');
 const {
   ShortsDeliveryPackages,
@@ -35,17 +37,17 @@ test('retention configuration accepts only explicit testnet metadata without ser
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'deployment.json');
   await writeFile(path, JSON.stringify(releaseFixture({ ...scope, sourceHash }).release));
-  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_DEPLOYMENT_FILE: path };
+  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_DEPLOYMENT_JSON: fixtureValue(path) };
   assert.deepEqual(await retentionConfig(env), config);
   for (const change of [
     { ENABLE_SHORTS: 'false' }, { AE_NETWORK_ID: 'ae_mainnet' },
     { SHORTS_PRIVATE_S3_PREFIX: '../escape' }, { SHORTS_PRIVATE_S3_PREFIX: 'UpperCase' },
-    { SHORTS_DEPLOYMENT_FILE: 'relative.json' }, { SHORTS_OPERATOR_KEY_FILE: '/key' },
-    { SHORTS_PRIVATE_S3_CREDENTIALS_FILE: '/key' }, { AWS_ACCESS_KEY_ID: 'ambient' },
-    { SHORTS_MODERATION_TOKEN_FILE: '/key' }, { SHORTS_IPFS_TOKEN_FILE: '/key' },
-    { SHORTS_STREAM_KEY_FILE: '/key' }, { SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE: '/key' },
+    { SHORTS_DEPLOYMENT_JSON: fixtureValue('relative.json') }, { SHORTS_OPERATOR_KEY_JSON: fixtureValue('/key') },
+    { SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue('/key') }, { AWS_ACCESS_KEY_ID: 'ambient' },
+    { SHORTS_MODERATION_TOKEN: fixtureValue('/key') }, { SHORTS_IPFS_TOKEN: fixtureValue('/key') },
+    { SHORTS_SERVICE_SECRET: fixtureValue('/key') }, { SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue('/key') },
   ]) await assert.rejects(retentionConfig({ ...env, ...change }));
-  await writeFile(path, JSON.stringify({ ...scope, network: 'ae_mainnet', sourceHash }));
+  env.SHORTS_DEPLOYMENT_JSON = JSON.stringify({ ...scope, network: 'ae_mainnet', sourceHash });
   await assert.rejects(retentionConfig(env));
 });
 
@@ -283,7 +285,7 @@ test('restricted retention inventory and hold history survive concurrent operati
     const manifestPath = join(dir,'deployment.json'), requestPath = join(dir,'request.json');
     await writeFile(manifestPath,JSON.stringify(releaseFixture({...scope,sourceHash}).release));
     const env = { PATH:process.env.PATH, NODE_ENV:'production', ENABLE_SHORTS:'true', AE_NETWORK_ID:'ae_uat',
-      SHORTS_DEPLOYMENT_FILE:manifestPath, SHORTS_DB_CONCURRENCY:'1', DB_HOST:url.hostname,DB_PORT:url.port,
+      SHORTS_DEPLOYMENT_JSON:fixtureValue(manifestPath), SHORTS_DB_CONCURRENCY:'1', DB_HOST:url.hostname,DB_PORT:url.port,
       DB_DATABASE:url.pathname.slice(1), DB_USER:first.role,DB_PASSWORD:first.password, PGOPTIONS:`-c search_path=${schema}` };
     const run = async (action, request, changes = {}) => {
       await writeFile(requestPath,JSON.stringify(request));

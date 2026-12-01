@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { originalRecord } = require('./testing/original-record.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -242,8 +243,8 @@ test('oversized or interrupted moderation and topic responses retain fail-closed
     'SHORTS_DEMO_AUTO_APPROVE',
     'SHORTS_TESTNET_MVP',
     'NODE_ENV',
-    'SHORTS_MODERATION_URL',
-    'SHORTS_MODERATION_TOKEN_FILE',
+    'SHORTS_SERVICE_URL',
+    'SHORTS_MODERATION_TOKEN',
     'SHORTS_JEV_ENABLED',
     'SHORTS_JEV_MODEL',
     'TYPESAFE_API_KEY',
@@ -258,12 +259,8 @@ test('oversized or interrupted moderation and topic responses retain fail-closed
     });
     await rm(dir, { recursive: true });
   });
-  process.env.SHORTS_MODERATION_TOKEN_FILE = join(dir, 'token');
-  await writeFile(
-    process.env.SHORTS_MODERATION_TOKEN_FILE,
-    'test-token'.repeat(8),
-    { mode: 0o600 },
-  );
+  process.env.SHORTS_MODERATION_TOKEN = fixtureValue(join(dir, 'token'));
+  process.env.SHORTS_MODERATION_TOKEN = 'test-token'.repeat(8);
   process.env.SHORTS_JEV_ENABLED = '1';
   process.env.SHORTS_JEV_MODEL = 'jev-1.13.0';
   process.env.TYPESAFE_API_KEY = 'owned-test-only';

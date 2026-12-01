@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const {
   ShortsUploads,
   ShortsUploadBudget,
@@ -96,16 +97,16 @@ test('isolated publisher runtime preserves transactions and gates publication', 
   await t.test('Nest setup enrolls distinct pre-created roles idempotently without re-enabling a disabled principal', async () => {
     const { mkdtemp, writeFile, rm } = require('node:fs/promises'); const { join } = require('node:path'); const { tmpdir } = require('node:os');
     const f = await fixture(), dir = await mkdtemp(join(tmpdir(), 'publisher-setup-'));
-    const env = { AE_NETWORK_ID: 'ae_uat', ENABLE_SHORTS: 'true', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_FILE: join(dir, 'deployment.json'), SHORTS_PUBLISHING_POLICY_FILE: join(dir, 'policy.json'), SHORTS_PUBLISHER_API_ROLE: f.api.role, SHORTS_PUBLISHER_DB_ROLE: f.signer.role };
+    const env = { AE_NETWORK_ID: 'ae_uat', ENABLE_SHORTS: 'true', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(join(dir, 'policy.json')), SHORTS_PUBLISHER_API_ROLE: f.api.role, SHORTS_PUBLISHER_DB_ROLE: f.signer.role };
     try {
-      await writeFile(env.SHORTS_DEPLOYMENT_FILE, JSON.stringify(releaseFixture({ ...f.deployment.scope, sourceHash, operator: f.account.address }).release));
-      await writeFile(env.SHORTS_PUBLISHING_POLICY_FILE, JSON.stringify(policy));
+      env.SHORTS_DEPLOYMENT_JSON = JSON.stringify(releaseFixture({ ...f.deployment.scope, sourceHash, operator: f.account.address }).release);
+      env.SHORTS_PUBLISHING_POLICY_JSON = JSON.stringify(policy);
       await owner.query('DELETE FROM shorts_publisher_principals WHERE role_name=ANY($1)', [[f.api.role, f.signer.role]]);
       const setup = new ShortsPublisherSetupService(owner, meta, journal); await setup.setup(env); await setup.setup(env);
       await f.api.repo.verify(f.deployment, 'api'); await f.signer.repo.verify(f.deployment, 'publisher');
       await owner.query('UPDATE shorts_publisher_principals SET enabled=false WHERE role_name=$1', [f.api.role]);
       await assert.rejects(setup.setup(env), /disabled/); await assert.rejects(f.api.repo.verify(f.deployment, 'api'), { status: 403 });
-      await assert.rejects(setup.setup({ ...env, SHORTS_OPERATOR_KEY_FILE: '/not-read' }), /without a signing key/);
+      await assert.rejects(setup.setup({ ...env, SHORTS_OPERATOR_KEY_JSON: fixtureValue('/not-read') }), /without a signing key/);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
   await t.test('persist precedes submission and an ambiguous response only retries identical bytes', async () => {
@@ -399,27 +400,25 @@ test('publisher node transport rejects redirects, oversized bodies, timeouts and
   await assert.rejects(client.sendRequest({ ...request('/v3/admin'), method: 'POST' }), /authority/);
 });
 
-test('publisher configuration rejects shared secrets, wrong deployments and insecure key files', async t => {
+test('publisher configuration rejects shared secrets, wrong deployments and invalid key JSON', async t => {
   const { mkdtemp, writeFile, chmod, symlink, rm } = require('node:fs/promises'); const { tmpdir } = require('node:os'); const { join } = require('node:path');
   const dir = await mkdtemp(join(tmpdir(), 'shorts-publisher-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const account = AccountMemory.generate();
   const { artifact, release: manifest } = releaseFixture({ operator: account.address });
   const limits = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
-  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_FILE: join(dir, 'deployment.json'), SHORTS_CONTRACT_ARTIFACT: join(dir, 'artifact.json'), SHORTS_PUBLISHING_POLICY_FILE: join(dir, 'policy.json'), SHORTS_OPERATOR_KEY_FILE: join(dir, 'key.json') };
-  for (const [path, data] of [[env.SHORTS_DEPLOYMENT_FILE, manifest], [env.SHORTS_CONTRACT_ARTIFACT, artifact], [env.SHORTS_PUBLISHING_POLICY_FILE, limits], [env.SHORTS_OPERATOR_KEY_FILE, { secretKey: account.secretKey }]]) await writeFile(path, JSON.stringify(data), { mode: 0o600 });
+  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_JSON: JSON.stringify(manifest), SHORTS_CONTRACT_ARTIFACT_JSON: JSON.stringify(artifact), SHORTS_PUBLISHING_POLICY_JSON: JSON.stringify(limits), SHORTS_OPERATOR_KEY_JSON: JSON.stringify({ secretKey: account.secretKey }) };
   assert.equal((await shortsPublisherConfig(env)).operator, account.address);
-  for (const patch of [{ SHORTS_S3_SECRET_KEY_FILE: '/other-key' }, { SHORTS_IPFS_TOKEN_FILE: '/pin-key' }, { AE_NETWORK_ID: 'ae_mainnet' }, { SHORTS_PUBLISHER_NODE_URL: 'http://remote.invalid' }, { SHORTS_DEMO_AUTO_APPROVE: '1' }]) await assert.rejects(shortsPublisherConfig({ ...env, ...patch }));
-  await chmod(env.SHORTS_OPERATOR_KEY_FILE, 0o644); await assert.rejects(publisherJson(env.SHORTS_OPERATOR_KEY_FILE, true), /permissions/);
-  await chmod(env.SHORTS_OPERATOR_KEY_FILE, 0o600); await symlink(env.SHORTS_OPERATOR_KEY_FILE, join(dir, 'symlink.json')); await assert.rejects(publisherJson(join(dir, 'symlink.json'), true));
+  for (const patch of [{ SHORTS_S3_SECRET_KEY_FILE: '/other-key' }, { SHORTS_IPFS_TOKEN: fixtureValue('/pin-key') }, { AE_NETWORK_ID: 'ae_mainnet' }, { SHORTS_PUBLISHER_NODE_URL: 'http://remote.invalid' }, { SHORTS_DEMO_AUTO_APPROVE: '1' }]) await assert.rejects(shortsPublisherConfig({ ...env, ...patch }));
+  for (const value of ['/run/secrets/key.json', '{bad', '[]', 'a'.repeat(16385)]) await assert.rejects(shortsPublisherConfig({...env, SHORTS_OPERATOR_KEY_JSON:value}), /JSON/);
 });
 
 
 test('hosted chain refuses a signing key and direct write before accessing key material or the network', async () => {
   const saved = { ...process.env };
   try {
-    Object.assign(process.env, { ENABLE_SHORTS: 'true', SHORTS_TESTNET_MVP: '1', AE_NETWORK_ID: 'ae_uat', NODE_ENV: 'test', SHORTS_OPERATOR_KEY_FILE: '/must-not-be-read' });
+    Object.assign(process.env, { ENABLE_SHORTS: 'true', SHORTS_TESTNET_MVP: '1', AE_NETWORK_ID: 'ae_uat', NODE_ENV: 'test', SHORTS_OPERATOR_KEY_JSON: fixtureValue('/must-not-be-read') });
     const chain = new ShortsChainService(undefined, undefined, { shared: true });
-    await assert.rejects(chain.onModuleInit(), /only in the isolated publisher/);
+    await assert.rejects(chain.onModuleInit(), /only to the isolated publisher/);
     await assert.rejects(chain.write('publish', []), /cannot sign/);
   } finally { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); }
 });
@@ -459,8 +458,8 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { server.closeAllConnections(); server.close(); await rm(dir, { recursive: true, force: true }); });
-  const keyFile = join(dir, 'operator.json'); await writeFile(keyFile, JSON.stringify({ secretKey: account.secretKey }), { mode: 0o600 });
-  const config = { scope: { network: 'ae_uat', contract }, operator: account.address, keyFile, nodeUrl: `http://127.0.0.1:${server.address().port}`,
+  const keyJson = join(dir, 'operator.json'); await writeFile(keyJson, JSON.stringify({ secretKey: account.secretKey }), { mode: 0o600 });
+  const config = { scope: { network: 'ae_uat', contract }, operator: account.address, keyJson: fixtureValue(keyJson), nodeUrl: `http://127.0.0.1:${server.address().port}`,
     artifact: { aci, bytecodeHash: createHash('sha256').update(bytecode).digest('hex') }, policy: { maxTransactionCost: '2000000000000000', maxTtlBlocks: 20, confirmations: 3 } };
   config.release = releaseFixture({ contract, operator: account.address, treasury: account.address, node: config.nodeUrl }, { aci, bytecode, bytecodeHash: digest(bytecode) }).release;
   const service = new ShortsPublisherNodeService(config); await service.onModuleInit();
@@ -469,8 +468,8 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
   const deploymentPath = join(dir, 'release.json'), artifactPath = join(dir, 'artifact.json');
   const artifact = { ...config.artifact, compiler: config.release.compiler, sourceHash: config.release.sourceHash, bytecode };
   await writeFile(deploymentPath, JSON.stringify(config.release)); await writeFile(artifactPath, JSON.stringify(artifact));
-  Object.assign(process.env, { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', NODE_ENV: 'test', SHORTS_DEPLOYMENT_FILE: deploymentPath, SHORTS_CONTRACT_ARTIFACT: artifactPath });
-  delete process.env.SHORTS_OPERATOR_KEY_FILE;
+  Object.assign(process.env, { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', NODE_ENV: 'test', SHORTS_DEPLOYMENT_JSON: fixtureValue(deploymentPath), SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(artifactPath) });
+  delete process.env.SHORTS_OPERATOR_KEY_JSON;
   const createChain = () => new ShortsChainService({ save() { assert.fail('Hosted startup cannot save local state'); } }, {}, { shared: true });
   const chain = createChain(); await chain.onModuleInit(); assert.deepEqual(chain.release, config.release);
   assert.equal(chain.state.contract, contract); assert.equal(chain.operator.address, account.address);
@@ -483,7 +482,7 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
     else if (mismatch === 'configuration') observedConfig = [{ ...policy, max_video_bytes: 0n }, 0n];
     else status[mismatch] = true;
     await assert.rejects(service.prepare(intent), /network|bytecode|limits|active/);
-    await assert.rejects(createChain().onModuleInit(), /testnet|bytecode|limits|active/);
+    await assert.rejects(createChain().onModuleInit(), /network|bytecode|limits|active/);
     assert.equal(signatures, 0); assert.equal(submitted.length, 0);
     observedNetwork = 'ae_uat'; observedCode = bytecode; observedConfig = [policy, 0n];
     if (Object.hasOwn(status, mismatch)) status[mismatch] = false;

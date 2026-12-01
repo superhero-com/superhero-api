@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -130,7 +131,7 @@ test('durable rejected status proves no outer submission; signed jobs always obt
 });
 test('default-disabled sponsorship has no database/key requirement, and HTTP admission is explicit', async () => {
   assert.deepEqual(await likeSponsorConfig(false, {}), { enabled: false });
-  await assert.rejects(likeSponsorConfig(false, { SHORTS_LIKE_SPONSOR_KEY_FILE: '/any/key' }), /isolated signer/);
+  await assert.rejects(likeSponsorConfig(false, { SHORTS_LIKE_SPONSOR_KEY_JSON: fixtureValue('/any/key') }), /isolated signer/);
   await assert.rejects(likeSponsorConfig(true, {}), /disabled/);
   assert.equal(SHORTS_HTTP_POLICY.sponsorLike.private, true);
   assert.equal(SHORTS_HTTP_POLICY.sponsorLike.signedLike, true);

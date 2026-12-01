@@ -1,19 +1,15 @@
 import { Module } from '@nestjs/common';
-import {
-  privateObjectConfig,
-  SHORTS_PRIVATE_OBJECT_CONFIG,
-  ShortsPrivateObjectsService,
-} from './shorts-private-objects.service';
+import { ShortsPrivateObjectsService } from './shorts-private-objects.service';
+import { ShortsRemoteObjectsService } from './shorts-remote-objects.service';
+import { ShortsServiceModule } from './shorts-service.module';
 
-// Opt-in worker/API storage dependency. No chain signer, IPFS publishing key or
-// local SQLite store is imported here. Configuration never creates a bucket.
 @Module({
+  imports: [ShortsServiceModule],
   providers: [
     {
-      provide: SHORTS_PRIVATE_OBJECT_CONFIG,
-      useFactory: () => privateObjectConfig(),
+      provide: ShortsPrivateObjectsService,
+      useClass: ShortsRemoteObjectsService,
     },
-    ShortsPrivateObjectsService,
   ],
   exports: [ShortsPrivateObjectsService],
 })

@@ -1,11 +1,11 @@
+import { serviceHeaders, serviceProofKey } from './shorts-service-protocol';
 import type { PrivateObjectRef } from './shorts-private-objects.service';
 import { validateVisualEvidence, VisualSafety } from './shorts-safety.service';
 import { SHORTS_UPLOAD_PART_BYTES } from './shorts-upload-policy';
 import type { DeliveryStagingClaim } from './shorts-delivery-staging.service';
 import { Injectable } from '@nestjs/common';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { shortsSecretValue, shortsServiceOrigin } from './shorts-environment';
 import { ShortRecord } from './shorts.types';
 import { ShortsScope } from './shorts-metadata.service';
 import { derivedFiles } from './shorts-original-content';
@@ -36,12 +36,13 @@ function pinReference(ref: PrivateObjectRef | undefined) {
 @Injectable()
 export class ShortsMediaTransferClientService {
   private readonly origin?: string;
-  private readonly keyFile?: string;
+  private readonly key?: string;
   readonly previewEnabled: boolean;
   readonly rescanEnabled: boolean;
   readonly restagingEnabled: boolean;
   constructor() {
-    const endpoint = process.env.SHORTS_MEDIA_TRANSFER_URL;
+    const origin = shortsServiceOrigin();
+    const endpoint = origin;
     const enabled = (name: string) => {
       const flag = process.env[name] ?? 'false';
       if (!['true', 'false'].includes(flag) || (flag === 'true' && !endpoint))
@@ -70,13 +71,13 @@ export class ShortsMediaTransferClientService {
           process.env.NODE_ENV !== 'production'
         ))
     )
-      throw new Error(
-        'SHORTS_MEDIA_TRANSFER_URL requires a private HTTPS origin',
-      );
+      throw new Error('SHORTS_SERVICE_URL requires a private HTTPS origin');
     this.origin = url.origin;
-    this.keyFile = process.env.SHORTS_MEDIA_TRANSFER_KEY_FILE;
-    if (!this.keyFile || !isAbsolute(this.keyFile))
-      throw new Error('Media transfer requires an absolute credential path');
+    this.key = serviceProofKey('transfer');
+    if (!/^[a-f0-9]{64}$/.test(this.key || ''))
+      throw new Error(
+        'SHORTS_MEDIA_TRANSFER_KEY must contain a 256-bit hex key',
+      );
   }
   get enabled() {
     return this.origin !== undefined;
@@ -403,11 +404,10 @@ export class ShortsMediaTransferClientService {
     expires: number,
     signal: AbortSignal,
   ) {
-    if (!this.origin || !this.keyFile || !/^[a-f0-9]{64}$/.test(sourceHash))
+    if (!this.origin || !this.key || !/^[a-f0-9]{64}$/.test(sourceHash))
       throw new Error('Media transfer deployment unavailable');
-    const key = (
-      await readFile(this.keyFile, { encoding: 'utf8', signal })
-    ).trim();
+    signal.throwIfAborted();
+    const key = shortsSecretValue(this.key, 'SHORTS_MEDIA_TRANSFER_KEY', true);
     if (!/^[a-f0-9]{64}$/.test(key))
       throw new Error('Invalid media transfer credential');
     if (expires <= Date.now())
@@ -431,7 +431,12 @@ export class ShortsMediaTransferClientService {
       signal: active,
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + key,
+        ...serviceHeaders(
+          'media',
+          'POST',
+          '/internal/media/' + operation,
+          request,
+        ),
       },
       body: request,
     }).catch(() => {

@@ -301,7 +301,7 @@ test('HTTP storage capacity waits survive database claims and defer publication 
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const keys = ['SHORTS_IPFS_API', 'SHORTS_IPFS_TOKEN_FILE', 'SHORTS_IPFS_APIS', 'SHORTS_IPFS_CREDENTIALS_FILE'];
+  const keys = ['SHORTS_IPFS_API', 'SHORTS_IPFS_TOKEN', 'SHORTS_IPFS_APIS', 'SHORTS_IPFS_CREDENTIALS_FILE'];
   const saved = keys.map(key => process.env[key]);
   keys.forEach(key => { delete process.env[key]; });
   process.env.SHORTS_IPFS_API = `http://127.0.0.1:${server.address().port}/api/v0`;

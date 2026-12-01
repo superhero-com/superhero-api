@@ -40,6 +40,7 @@ import { ShortsPlaybackEvidenceService } from './shorts-playback-evidence.servic
 import { ShortsMeasurementMonitorService } from './shorts-measurement-monitor.service';
 import { ShortsCommentsService } from './shorts-comments.service';
 import { ShortsLikeSponsorshipService } from './shorts-like-sponsorship.service';
+import { ShortsTipsService } from './shorts-tips.service';
 
 const DIRECT_UPLOAD_REQUIRED =
   'Upload video directly to storage using a signed upload permission. Refresh Studio to continue.';
@@ -62,6 +63,7 @@ export class ShortsController {
     @Optional() private readonly comments?: ShortsCommentsService,
     @Optional()
     private readonly likeSponsorships?: ShortsLikeSponsorshipService,
+    @Optional() private readonly tips?: ShortsTipsService,
   ) {}
   private get uploads() {
     if (!this.hostedUploads)
@@ -69,6 +71,17 @@ export class ShortsController {
         'Adaptive uploads require the hosted media worker',
       );
     return this.hostedUploads;
+  }
+  @Get(':id/tips')
+  @Header('Cache-Control', 'no-store')
+  async tipSummary(
+    @Param('id') id: string,
+    @Query('pending') pending?: string,
+  ) {
+    if (!this.tips)
+      throw new ServiceUnavailableException('Tip indexing is unavailable');
+    const short = await this.shorts.ensurePlayable(id);
+    return this.tips.summary(id, short.creator, pending);
   }
   @Post('like-sponsorships')
   @Header('Cache-Control', 'no-store')
@@ -93,8 +106,8 @@ export class ShortsController {
   }
   @Get('config')
   @Header('Cache-Control', 'no-store')
-  config() {
-    return this.shorts.config();
+  async config() {
+    return { ...(await this.shorts.config()), tipping: !!this.tips };
   }
   @Get('comments/authors/:address')
   @Header('Cache-Control', 'no-store')

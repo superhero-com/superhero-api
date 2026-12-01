@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -661,8 +662,8 @@ test(
       'NODE_ENV',
       'SHORTS_DEMO_AUTO_APPROVE',
       'SHORTS_TESTNET_MVP',
-      'SHORTS_MODERATION_URL',
-      'SHORTS_MODERATION_TOKEN_FILE',
+      'SHORTS_SERVICE_URL',
+      'SHORTS_MODERATION_TOKEN',
       'SHORTS_JEV_ENABLED',
       'SHORTS_JEV_MODEL',
       'TYPESAFE_API_KEY',
@@ -685,13 +686,9 @@ test(
       res.writeHead(200);
       res.write('{');
     });
-    process.env.SHORTS_MODERATION_URL = origin;
-    process.env.SHORTS_MODERATION_TOKEN_FILE = join(dir, 'token');
-    await writeFile(
-      process.env.SHORTS_MODERATION_TOKEN_FILE,
-      'owned-test-token'.repeat(4),
-      { mode: 0o600 },
-    );
+    process.env.SHORTS_SERVICE_URL = origin;
+    process.env.SHORTS_MODERATION_TOKEN = fixtureValue(join(dir, 'token'));
+    process.env.SHORTS_MODERATION_TOKEN = 'owned-test-token'.repeat(4);
     process.env.SHORTS_JEV_ENABLED = '1';
     process.env.SHORTS_JEV_MODEL = 'jev-1.13.0';
     process.env.TYPESAFE_API_KEY = 'owned-test-fixture';

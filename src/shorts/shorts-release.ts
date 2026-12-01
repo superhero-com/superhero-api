@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
-import { shortsPublicConfigFile } from './shorts-public-config';
+import { shortsPublicConfig } from './shorts-public-config';
 import {
   ShortsContractPolicy,
   shortsContractPolicy,
@@ -158,13 +158,17 @@ export function assertSupportedShortsRelease(
   env = process.env,
 ) {
   if (
-    release.network !== 'ae_uat' ||
+    !['ae_uat', 'ae_mainnet'].includes(release.network) ||
     (env.AE_NETWORK_ID && env.AE_NETWORK_ID !== release.network)
   )
     throw new Error('Shorts release network is not supported by this runtime');
   // Keep this loader free of application config imports, which load ambient .env
   // files. The dedicated publisher must use only its explicit environment.
-  if (release.middleware !== 'https://testnet.aeternity.io/mdw')
+  const middleware =
+    release.network === 'ae_mainnet'
+      ? 'https://mainnet.aeternity.io/mdw'
+      : 'https://testnet.aeternity.io/mdw';
+  if (release.middleware !== middleware)
     throw new Error('Shorts release middleware does not match the indexer');
 }
 
@@ -173,7 +177,7 @@ export async function loadShortsRelease(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ShortsRelease> {
   const release = shortsRelease(
-    await shortsConfigJson(shortsPublicConfigFile('deployment', env)),
+    await shortsPublicConfig('deployment', env),
     env.NODE_ENV !== 'production',
   );
   assertSupportedShortsRelease(release, env);
@@ -184,10 +188,7 @@ export async function loadShortsArtifact(
   release: ShortsArtifactIdentity,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ShortsArtifact> {
-  return shortsArtifact(
-    await shortsConfigJson(shortsPublicConfigFile('artifact', env)),
-    release,
-  );
+  return shortsArtifact(await shortsPublicConfig('artifact', env), release);
 }
 
 export function shortsArtifact(

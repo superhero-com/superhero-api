@@ -34,6 +34,28 @@ function sourceFixture(f) {
   return { descriptor, key, sign };
 }
 
+test('a shared media receipt authenticates only an enrolled API signature and keeps all scope checks', async t => {
+  const f = fixture(t), proof = f.sign(), [version, payload, signature] = proof.split('.');
+  const unrelated = createHmac('sha256', randomBytes(32)).update(`shorts-measurement:v1\0${payload}`).digest('base64url');
+  assert.doesNotThrow(() => f.verifier.validate(f.short, { ...f.event, proof: `${version}.${payload}.${unrelated},${signature}` }));
+  for (const signatures of [unrelated, Array(9).fill(signature).join(','), signature + ',', 'bad,' + signature])
+    assert.throws(() => f.verifier.validate(f.short, { ...f.event, proof: `${version}.${payload}.${signatures}` }), { status: 401 });
+  const otherNetwork = f.sign({ network: 'ae_mainnet' });
+  assert.throws(() => f.verifier.validate(f.short, { ...f.event, proof: otherNetwork + ',' + unrelated }), { status: 401 });
+});
+
+test('hosted playback verification derives its key from the shared service secret', async t => {
+  const saved = { ...process.env }; t.after(() => { process.env = saved; });
+  Object.assign(process.env, { SHORTS_SERVICE_URL: 'https://media.example.org', SHORTS_SERVICE_ENVIRONMENT: 'mainnet-development', SHORTS_SERVICE_SECRET: 'c'.repeat(64) });
+  delete process.env.SHORTS_STREAM_KEY;
+  const f = fixture(t);
+  await f.verifier.onModuleInit();
+  const key = Buffer.from(require('./shorts-service-protocol').serviceProofKey('stream'), 'hex');
+  const proof = playbackProof(key, f.short, f.event.session, f.contract);
+  assert.doesNotThrow(() => f.verifier.validate(f.short, { ...f.event, proof }));
+  assert.throws(() => f.verifier.validate(f.short, { ...f.event, proof: f.sign() }), { status: 401 });
+});
+
 test('shared streaming m2 compatibility vector validates against its authorized delivery while preserving the published CID', async () => {
   const vector=require('./testing/measurement-v2.json'), descriptor=require('./testing/hls-v3.json').descriptor;
   const verifier=new ShortsPlaybackEvidenceService({ release:{ network:descriptor.network,contract:descriptor.contract },state:{ contract:descriptor.contract } });

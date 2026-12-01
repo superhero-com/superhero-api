@@ -1,3 +1,4 @@
+import { serviceKeys } from './shorts-service-protocol';
 import {
   Body,
   CanActivate,
@@ -10,8 +11,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { isAbsolute } from 'node:path';
-import { authenticateStorageControl } from './shorts-storage-control.controller';
+import { ShortsServiceTransport } from './shorts-service-transport';
 import { ShortsPrivateInputCleanupVerifierService } from './shorts-private-input-cleanup-verifier.service';
 import { privateCleanupVerifications } from './shorts-private-cleanup-batch';
 
@@ -19,16 +19,13 @@ import { privateCleanupVerifications } from './shorts-private-cleanup-batch';
 export class ShortsPrivateInputCleanupControlGuard implements CanActivate {
   private readonly enabled =
     process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED === 'true';
-  private readonly keyFile = process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE;
-  constructor() {
-    if (this.enabled && (!this.keyFile || !isAbsolute(this.keyFile)))
-      throw new Error(
-        'Private input cleanup requires an absolute SHORTS_STORAGE_CONTROL_TOKEN_FILE',
-      );
+  constructor(private readonly transport: ShortsServiceTransport) {
+    if (this.enabled) serviceKeys();
   }
   async canActivate(context: ExecutionContext) {
     if (!this.enabled) throw new NotFoundException();
-    return authenticateStorageControl(context, this.keyFile!);
+    await this.transport.authenticate(context.switchToHttp().getRequest());
+    return true;
   }
 }
 

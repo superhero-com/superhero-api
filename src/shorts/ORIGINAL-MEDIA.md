@@ -169,8 +169,8 @@ from the instance that verified it. The gateway strips Studio credentials from
 the internal fetch. Direct API access and the default-off deployment keep
 the local preview implementation.
 
-To delegate rescans, configure `SHORTS_MEDIA_TRANSFER_URL` and
-`SHORTS_MEDIA_TRANSFER_KEY_FILE`, enable scanner access on the transfer service,
+To delegate rescans, configure `SHORTS_SERVICE_URL` and
+`SHORTS_MEDIA_TRANSFER_KEY`, enable scanner access on the transfer service,
 then set `SHORTS_MEDIA_TRANSFER_RESCAN=true` on the hosted API. The API checks
 the signed response against the request, original, and current scan generation.
 It validates the frame coverage and safety decision before updating the review
@@ -545,7 +545,7 @@ The hosted API exposes the service-authenticated endpoint
 `POST /shorts/internal/private-input-cleanup/:operation/verify` with the sole JSON
 field `verificationId` (a fresh UUID). It defaults off through
 `SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED=false`. Enabling it requires an absolute
-`SHORTS_STORAGE_CONTROL_TOKEN_FILE`; authentication rejects browser Origin headers
+`SHORTS_STORAGE_CONTROL_TOKEN`; authentication rejects browser Origin headers
 and reads the credential on each request so rotation takes effect immediately.
 Its enablement is independent of `SHORTS_IPFS_EXPIRING_WRITES` and does not enable
 the pin-control routes.
@@ -562,7 +562,7 @@ retrying its ID.
 
 Cleanup control uses a separate SQL login from the publication-bound API login.
 When private retirement, barriers or the HTTP verifier is enabled, mount
-`SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE` as an absolute, private, process-owned
+`SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON` as an absolute, private, process-owned
 JSON file containing only `username` and a 64-character lowercase hexadecimal
 `password`. The username must differ from the primary API login. The dedicated
 pool reuses the configured primary PostgreSQL endpoint, with one connection,
@@ -610,7 +610,7 @@ isolated deployment, private storage and encryption configuration as storage
 reconciliation; IPFS, streaming, moderation, signing and ambient AWS credentials
 remain forbidden. `SHORTS_STORAGE_CONTROL_URL` is the hosted API HTTPS origin
 (HTTP is allowed only on loopback outside production), and
-`SHORTS_STORAGE_CONTROL_TOKEN_FILE` mounts the verifier credential. The client
+`SHORTS_STORAGE_CONTROL_TOKEN` mounts the verifier credential. The client
 includes the `/api` prefix, rejects redirects, bounds individual responses to 4 KiB
 and batch responses to 64 KiB, and reads
 the token for each request. Do not pass a URL containing `/api` or credentials.
@@ -797,7 +797,7 @@ an exact matching pin receipt before recording success and never retries through
 legacy `add` after an ambiguous response. Hash-only CID calculation is unchanged.
 Only `true` and `false` are accepted; this mode requires shared metadata.
 
-Enabled indexed APIs also require an absolute `SHORTS_STORAGE_CONTROL_TOKEN_FILE`
+Enabled indexed APIs also require an absolute `SHORTS_STORAGE_CONTROL_TOKEN`
 containing a separate 64-character hex worker-to-API key. The service-only
 `POST /shorts/internal/storage/:id/pins`, `/pins/bind` and `/pins/finish` endpoints require this
 Bearer credential, refuse browser-origin requests and reload the mounted key for

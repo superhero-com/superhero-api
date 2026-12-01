@@ -8,7 +8,7 @@ import {
 import { DataSource, EntityManager } from 'typeorm';
 import { IsolationLevel } from 'typeorm/driver/types/IsolationLevel';
 import { ShortsDatabaseService } from './shorts-database.service';
-import { shortsConfigJson } from './shorts-release';
+import { shortsJsonValue } from './shorts-environment';
 
 interface CleanupCredentials {
   username: string;
@@ -27,16 +27,22 @@ export async function shortsCleanupCredentials(
   if (flags.some((name) => !['true', 'false'].includes(env[name] ?? 'false')))
     throw new Error('Invalid cleanup control flag');
   const enabled = flags.some((name) => env[name] === 'true');
-  const file = env.SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE;
-  if (!enabled && !file) return;
+  const credentialJson = env.SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON;
+  if (!enabled && !credentialJson) return;
   if (
     !enabled ||
-    !file ||
+    !credentialJson ||
     env.SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED === 'true'
   )
-    throw new Error('Cleanup control requires a separate credential file');
+    throw new Error(
+      'Cleanup control requires a separate credential JSON value',
+    );
   try {
-    const value = await shortsConfigJson(file, true);
+    const value = shortsJsonValue(
+      credentialJson,
+      'SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON',
+      4096,
+    );
     if (
       !value ||
       typeof value !== 'object' ||

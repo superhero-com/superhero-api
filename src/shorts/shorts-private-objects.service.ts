@@ -1,3 +1,4 @@
+import { shortsJsonValue, shortsServiceOrigin } from './shorts-environment';
 import { SHORTS_MAX_SOURCE_PARTS } from './shorts-upload-policy';
 import {
   BadRequestException,
@@ -79,36 +80,11 @@ export interface PrivateObjectConfig extends PrivateBucketConfig {
   uploadEndpoint?: string;
 }
 
-async function secretJson(path: string) {
-  if (!path || !isAbsolute(path))
-    throw new Error('Private storage requires absolute secret-file paths');
-  const file = await open(path, 'r');
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > 16384 || (stat.mode & 0o077) !== 0)
-      throw new Error(
-        'Private storage secrets must be owner-only regular files, at most 16 KiB',
-      );
-    const buffer = Buffer.alloc(16385);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > 16384)
-      throw new Error('Private storage secret file is too large');
-    try {
-      return JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
-    } catch {
-      // JSON parser messages can include pieces of a malformed secret.
-      throw new Error('Invalid private storage secret JSON');
-    }
-  } finally {
-    await file.close();
-  }
-}
-
 /** Explicit credentials only: never fall through to a machine's ambient AWS role. */
 export async function privateBucketConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<PrivateBucketConfig> {
-  const endpoint = new URL(env.SHORTS_PRIVATE_S3_ENDPOINT || '');
+  const endpoint = new URL(shortsServiceOrigin(env) || '');
   const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(
     endpoint.hostname,
   );
@@ -143,7 +119,10 @@ export async function privateBucketConfig(
     throw new Error(
       'Invalid private S3 region, bucket, prefix or path-style setting',
     );
-  const credentials = await secretJson(env.SHORTS_PRIVATE_S3_CREDENTIALS_FILE);
+  const credentials = shortsJsonValue(
+    env.SHORTS_PRIVATE_S3_CREDENTIALS_JSON,
+    'SHORTS_PRIVATE_S3_CREDENTIALS_JSON',
+  );
   if (
     !credentials ||
     typeof credentials.accessKeyId !== 'string' ||
@@ -153,7 +132,7 @@ export async function privateBucketConfig(
     (credentials.sessionToken !== undefined &&
       typeof credentials.sessionToken !== 'string')
   )
-    throw new Error('Invalid private S3 credential file');
+    throw new Error('Invalid private S3 credentials');
   return {
     endpoint: endpoint.origin,
     region,
@@ -175,8 +154,8 @@ export async function privateObjectConfig(
 ): Promise<PrivateObjectConfig> {
   const bucket = await privateBucketConfig(env);
   let uploadEndpoint: string | undefined;
-  if (env.SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT) {
-    const url = new URL(env.SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT);
+  if (shortsServiceOrigin(env)) {
+    const url = new URL(shortsServiceOrigin(env));
     if (
       url.username ||
       url.password ||
@@ -194,7 +173,10 @@ export async function privateObjectConfig(
       throw new Error('Direct uploads require a public HTTPS storage origin');
     uploadEndpoint = url.origin;
   }
-  const ring = await secretJson(env.SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE);
+  const ring = shortsJsonValue(
+    env.SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON,
+    'SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON',
+  );
   if (
     !ring ||
     typeof ring.activeKeyId !== 'string' ||

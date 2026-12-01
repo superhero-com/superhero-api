@@ -4,17 +4,17 @@ The current schema-2 contract accepts only nonpayable `like(id, expected_config_
 
 ## Configuration and isolated processes
 
-Sponsorship defaults to disabled. It requires the reviewed zero-fee deployment manifest and matching artifact, a wallet that supports inner-transaction signing, and a separately funded basic fee-payer account. The signed Like authenticates the caller for that exact action; no Studio session is required. The API and signer must use identical public release and policy files. Keep their database credentials distinct.
+Sponsorship defaults to disabled. It requires the reviewed zero-fee deployment manifest and matching artifact, a wallet that supports inner-transaction signing, and a separately funded basic fee-payer account. The signed Like authenticates the caller for that exact action; no Studio session is required. The API and signer must use identical public release and policy values. Keep their database credentials distinct.
 
 Both processes require:
 
 - `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`; both demo authentication/approval flags disabled.
-- `SHORTS_DEPLOYMENT_FILE` and `SHORTS_CONTRACT_ARTIFACT` bound to the new deployment and compiled artifact.
-- `SHORTS_LIKE_SPONSOR_POLICY_FILE`: absolute regular JSON file as below.
+- `SHORTS_DEPLOYMENT_JSON` and `SHORTS_CONTRACT_ARTIFACT_JSON` bound to the new deployment and compiled artifact.
+- `SHORTS_LIKE_SPONSOR_POLICY_JSON`: inline JSON object as below.
 - `SHORTS_LIKE_SPONSOR_DATABASE_URL`: a dedicated restricted queue login. The API uses an enrolled `api` login; the signer uses an independently enrolled `signer` login.
 - `SHORTS_LIKE_SPONSOR_ENABLED=true` permits new admission/signing only after database enrollment and unpausing.
 
-Only the signer receives `SHORTS_LIKE_SPONSOR_KEY_FILE`: an absolute, owner-only regular JSON file containing its `secretKey`. Never mount this key in the HTTP API, web image or publisher. The signer refuses publisher and private-media credentials. Run the built isolated Nest module with `npm run start:shorts:like-sponsor`; it loads no HTTP server or media services. Supply its environment explicitly; it does not load a shared `.env` file.
+Only the signer receives `SHORTS_LIKE_SPONSOR_KEY_JSON`: a runtime JSON value containing its `secretKey`. Never provide this key in the HTTP API, web image or publisher. The signer refuses publisher and private-media credentials. Run the built isolated Nest module with `npm run start:shorts:like-sponsor`; it loads no HTTP server or media services. Supply its environment explicitly; it does not load a shared `.env` file.
 
 Example policy (amounts are integer decimal strings in aetto):
 

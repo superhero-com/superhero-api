@@ -11,7 +11,7 @@ import {
 } from './profile-media.controller';
 
 @Module({
-  imports: [ProfileMediaCoreModule],
+  imports: [ProfileMediaCoreModule.forApi()],
   providers: [
     ProfileMediaChain,
     ProfileMediaService,

@@ -1,3 +1,4 @@
+import { shortsSecretValue } from './shorts-environment';
 import type { ShortsScope } from './shorts-metadata.service';
 import { pinPackageCid } from './shorts-transfer-protocol';
 import {
@@ -18,8 +19,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { readFile, rm, open, mkdtemp } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { rm, open, mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
 import { openAsBlob } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ShortsMediaFile, verifiedMediaBytes } from './shorts-media-file';
@@ -194,7 +195,7 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
       process.env.SHORTS_IPFS_CREDENTIALS_FILE !== undefined
     )
       throw new Error(
-        'Replace SHORTS_IPFS_APIS and SHORTS_IPFS_CREDENTIALS_FILE with SHORTS_IPFS_API and SHORTS_IPFS_TOKEN_FILE',
+        'Replace SHORTS_IPFS_APIS and SHORTS_IPFS_CREDENTIALS_FILE with SHORTS_IPFS_API and SHORTS_IPFS_TOKEN',
       );
     const url = new URL(this.api);
     const local = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
@@ -215,19 +216,14 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
       throw new Error(
         'IPFS requires an explicit HTTPS RPC endpoint (HTTP is local development only)',
       );
-    const tokenFile = process.env.SHORTS_IPFS_TOKEN_FILE;
+    const tokenValue = process.env.SHORTS_IPFS_TOKEN;
     const headers = new Headers();
-    if (!tokenFile) {
+    if (!tokenValue) {
       if (!local || process.env.NODE_ENV === 'production')
         throw new Error('IPFS credentials are required for remote storage');
       return headers;
     }
-    if (!isAbsolute(tokenFile))
-      throw new Error('IPFS token file must use an absolute path');
-    // Read the server-only key per request so rotation needs no API restart.
-    const token = (await readFile(tokenFile, 'utf8')).trim();
-    if (!/^[0-9a-f]{64}$/.test(token))
-      throw new Error('Invalid IPFS service token');
+    const token = shortsSecretValue(tokenValue, 'SHORTS_IPFS_TOKEN', true);
     headers.set('Authorization', `Bearer ${token}`);
     return headers;
   }

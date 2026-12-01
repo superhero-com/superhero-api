@@ -18,7 +18,7 @@ test('published testnet Short matches its contract record and plays through adap
   const id = process.env.SHORTS_TEST_VIDEO_ID;
   assert.match(id || '', /^[a-zA-Z0-9-]{1,80}$/, 'Choose an existing published testnet Short');
   const api = serviceUrl(process.env.SHORTS_TEST_API_URL || 'http://127.0.0.1:3334/api/shorts');
-  const edge = serviceUrl(process.env.SHORTS_STREAM_URL || 'http://127.0.0.1:3335');
+  const edge = serviceUrl(process.env.SHORTS_SERVICE_URL || 'http://127.0.0.1:3335');
   const catalog = async path => {
     const response = await http(api.href.replace(/\/$/, '') + path);
     assert.equal(response.status, 200, 'Public catalog request failed');

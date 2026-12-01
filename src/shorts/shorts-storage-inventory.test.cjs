@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { ShortsMetadata, ShortsStorageInventory } = require('./testing/schema-migrations.cjs');
 const { releaseFixture } = require('./shorts-release.fixture.cjs');
 require('reflect-metadata');
@@ -176,13 +177,13 @@ test('durable inventory checkpoints, restricted roles and actual versioned S3 li
   await t.test('compiled Nest inventory runs with explicit storage credentials and no encryption/signing keys',async()=>{
     const manifest=join(dir,'deployment.json'),credentials=join(dir,'credentials.json'),request=join(dir,'request.json');
     await writeFile(manifest,JSON.stringify(releaseFixture({...scope,sourceHash}).release));await writeFile(credentials,JSON.stringify(c.storage.credentials),{mode:0o600});
-    const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_FILE:manifest,
+    const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_JSON:fixtureValue(manifest),
       SHORTS_DB_CONCURRENCY:'1',DB_HOST:url.hostname,DB_PORT:url.port,DB_DATABASE:url.pathname.slice(1),DB_USER:role,DB_PASSWORD:password,PGOPTIONS:`-c search_path=${schema}`,
-      SHORTS_PRIVATE_S3_ENDPOINT:endpoint.origin,SHORTS_PRIVATE_S3_REGION:c.storage.region,SHORTS_PRIVATE_S3_BUCKET:c.storage.bucket,
-      SHORTS_PRIVATE_S3_PREFIX:c.prefix,SHORTS_PRIVATE_S3_CREDENTIALS_FILE:credentials,SHORTS_PRIVATE_S3_ALLOW_LOOPBACK:'1'};
+      SHORTS_SERVICE_URL:endpoint.origin,SHORTS_PRIVATE_S3_REGION:c.storage.region,SHORTS_PRIVATE_S3_BUCKET:c.storage.bucket,
+      SHORTS_PRIVATE_S3_PREFIX:c.prefix,SHORTS_PRIVATE_S3_CREDENTIALS_JSON:fixtureValue(credentials),SHORTS_PRIVATE_S3_ALLOW_LOOPBACK:'1'};
     assert.equal((await storageInventoryConfig(env)).storageId,c.storageId);
-    await assert.rejects(storageInventoryConfig({...env,SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE:'/unneeded'}));
-    await assert.rejects(storageInventoryConfig({...env,SHORTS_OPERATOR_KEY_FILE:'/unneeded'}));
+    await assert.rejects(storageInventoryConfig({...env,SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON:fixtureValue('/unneeded')}));
+    await assert.rejects(storageInventoryConfig({...env,SHORTS_OPERATOR_KEY_JSON:fixtureValue('/unneeded')}));
     await assert.rejects(storageInventoryConfig({...env,AWS_ACCESS_KEY_ID:'ambient'}));
     const run=async(action,input)=>{await writeFile(request,JSON.stringify(input));const r=await promisify(execFile)(process.execPath,['dist/shorts/storage-inventory-main.js',action,request],{env,timeout:15000});assert.equal(r.stderr,'');return JSON.parse(r.stdout);};
     const id=randomUUID();assert.equal((await run('start',{id})).pages,'0');assert.equal((await run('scan',{id,pages:1})).pages,'1');

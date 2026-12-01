@@ -23,7 +23,7 @@ function clean(t) {
     'SHORTS_IPFS_API',
     'SHORTS_IPFS_APIS',
     'SHORTS_IPFS_CREDENTIALS_FILE',
-    'SHORTS_IPFS_TOKEN_FILE',
+    'SHORTS_IPFS_TOKEN',
     'NODE_ENV',
   ];
   const saved = keys.map((key) => process.env[key]);

@@ -7,6 +7,7 @@ import { BasePlugin } from '../base-plugin';
 import { PluginFilter } from '../plugin.interface';
 import { SocialTippingPluginSyncService } from './social-tipping-plugin-sync.service';
 import { decode } from '@aeternity/aepp-sdk';
+import { parseShortTip } from '@/tipping/utils/short-tip.util';
 
 @Injectable()
 export class SocialTippingPlugin extends BasePlugin {
@@ -41,6 +42,8 @@ export class SocialTippingPlugin extends BasePlugin {
           // Try to decode payload and check for tip prefixes
           try {
             const payloadData = decode(tx.raw.payload).toString();
+            if (parseShortTip(payloadData))
+              return process.env.ENABLE_SHORTS === 'true';
             const supportedPayloads = ['TIP_PROFILE', 'TIP_POST'];
             return supportedPayloads.some((payload) =>
               payloadData.startsWith(payload),

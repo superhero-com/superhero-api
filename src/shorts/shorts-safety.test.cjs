@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
@@ -9,10 +11,10 @@ const { ShortsService } = require('./shorts.service');
 
 test('visual scan validates the actual source and fails closed on outage or inconsistent scores', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'shorts-visual-'));
-  const saved = process.env.SHORTS_MODERATION_TOKEN_FILE;
-  t.after(async () => { await rm(dir, { recursive: true }); if (saved) process.env.SHORTS_MODERATION_TOKEN_FILE = saved; else delete process.env.SHORTS_MODERATION_TOKEN_FILE; });
-  process.env.SHORTS_MODERATION_TOKEN_FILE = join(dir, 'token');
-  await writeFile(process.env.SHORTS_MODERATION_TOKEN_FILE, 'local-test-token'.repeat(4), { mode: 0o600 });
+  const saved = process.env.SHORTS_MODERATION_TOKEN;
+  t.after(async () => { await rm(dir, { recursive: true }); if (saved) process.env.SHORTS_MODERATION_TOKEN = fixtureValue(saved); else delete process.env.SHORTS_MODERATION_TOKEN; });
+  process.env.SHORTS_MODERATION_TOKEN = fixtureValue(join(dir, 'token'));
+  process.env.SHORTS_MODERATION_TOKEN = 'local-test-token'.repeat(4);
   const bytes = Buffer.from('owned test bytes');
   const labels = [{ topic: 'Art', score: 0.9 }];
   const receipt = { duration: 2, reason: 'No sampled flags', sampling: '2 fps', labels, models: { safety: { repository: 'Falconsai/nsfw_image_detection', revision: 'a'.repeat(40) }, topics: { repository: 'openai/clip-vit-base-patch32', revision: 'b'.repeat(40) } }, sourceSha256: createHash('sha256').update(bytes).digest('hex'), evidenceHash: 'a'.repeat(64), policy: 'visual-review-v1', status: 'no_flags', frameCount: 4, maxNsfwScore: 0.01, humanReviewRequired: true, frames: [0, .5, 1, 1.5].map(at => ({ at, nsfwScore: 0.01, sha256: 'c'.repeat(64), labels })) };
@@ -143,13 +145,13 @@ test('creator upload and rescan responses omit operator-only inspection evidence
 });
 
 test('demo inspection bypass requires explicit local testnet opt-in and makes no scanner calls', async t => {
-  const keys = ['SHORTS_DEMO_AUTO_APPROVE', 'SHORTS_TESTNET_MVP', 'NODE_ENV', 'SHORTS_MODERATION_URL', 'SHORTS_MODERATION_TOKEN_FILE'];
+  const keys = ['SHORTS_DEMO_AUTO_APPROVE', 'SHORTS_TESTNET_MVP', 'NODE_ENV', 'SHORTS_SERVICE_URL', 'SHORTS_MODERATION_TOKEN'];
   const saved = keys.map(key => process.env[key]);
   t.after(() => keys.forEach((key, i) => {
     if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i];
   }));
-  process.env.SHORTS_MODERATION_URL = 'https://moderation.example.com';
-  process.env.SHORTS_MODERATION_TOKEN_FILE = '/run/secrets/moderation';
+  process.env.SHORTS_SERVICE_URL = 'https://moderation.example.com';
+  process.env.SHORTS_MODERATION_TOKEN = fixtureValue('/run/secrets/moderation');
   for (const [demo, local, environment, enabled] of [
     [undefined, '1', 'development', false],
     ['0', '1', 'development', false],
@@ -256,12 +258,12 @@ test('scanner admission distinguishes busy from unhealthy and cancels with its c
 test('queued scans retry only transport or temporary service failures; invalid evidence stays private', async t => {
   const { ShortsModerationUnavailableError } = require('./shorts-safety.service');
   const dir = await mkdtemp(join(tmpdir(), 'shorts-retry-'));
-  const saved = process.env.SHORTS_MODERATION_TOKEN_FILE;
-  process.env.SHORTS_MODERATION_TOKEN_FILE = join(dir, 'token');
-  await writeFile(process.env.SHORTS_MODERATION_TOKEN_FILE, 'owned-local-token'.repeat(3), { mode: 0o600 });
+  const saved = process.env.SHORTS_MODERATION_TOKEN;
+  process.env.SHORTS_MODERATION_TOKEN = fixtureValue(join(dir, 'token'));
+  process.env.SHORTS_MODERATION_TOKEN = 'owned-local-token'.repeat(3);
   const safety = new ShortsSafetyService();
   t.after(async () => { safety.onModuleDestroy(); await rm(dir, { recursive: true });
-    if (saved === undefined) delete process.env.SHORTS_MODERATION_TOKEN_FILE; else process.env.SHORTS_MODERATION_TOKEN_FILE = saved; });
+    if (saved === undefined) delete process.env.SHORTS_MODERATION_TOKEN; else process.env.SHORTS_MODERATION_TOKEN = fixtureValue(saved); });
   const bytes = Buffer.from('owned');
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
   for (const status of [408, 429, 500, 502, 503, 504]) {
@@ -284,19 +286,19 @@ test('queued scans retry only transport or temporary service failures; invalid e
   }
   const parent = new AbortController(); parent.abort();
   assert.equal((await safety.scan(bytes, parent.signal, true)).status, 'error', 'cancelled lease is not refunded as capacity');
-  await rm(process.env.SHORTS_MODERATION_TOKEN_FILE);
+  process.env.SHORTS_MODERATION_TOKEN = '/not-a-token';
   assert.equal((await safety.scan(bytes, undefined, true)).status, 'error', 'missing credential requires operator repair');
 });
 
 test('inspection response deadline returns queued backpressure without approving incomplete bytes', async t => {
   const { ShortsModerationUnavailableError } = require('./shorts-safety.service');
   const dir = await mkdtemp(join(tmpdir(), 'shorts-scan-deadline-'));
-  const saved = process.env.SHORTS_MODERATION_TOKEN_FILE;
-  process.env.SHORTS_MODERATION_TOKEN_FILE = join(dir, 'token');
-  await writeFile(process.env.SHORTS_MODERATION_TOKEN_FILE, 'owned-local-token'.repeat(3), { mode: 0o600 });
+  const saved = process.env.SHORTS_MODERATION_TOKEN;
+  process.env.SHORTS_MODERATION_TOKEN = fixtureValue(join(dir, 'token'));
+  process.env.SHORTS_MODERATION_TOKEN = 'owned-local-token'.repeat(3);
   const safety = new ShortsSafetyService();
   t.after(async () => { safety.onModuleDestroy(); await rm(dir, { recursive: true });
-    if (saved === undefined) delete process.env.SHORTS_MODERATION_TOKEN_FILE; else process.env.SHORTS_MODERATION_TOKEN_FILE = saved; });
+    if (saved === undefined) delete process.env.SHORTS_MODERATION_TOKEN; else process.env.SHORTS_MODERATION_TOKEN = fixtureValue(saved); });
   const deadline = new AbortController(); let cancel = false;
   t.mock.method(AbortSignal, 'timeout', ms => { assert.equal(ms, 150000); return deadline.signal; });
   t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
@@ -318,14 +320,14 @@ test('remote rescans reject replayed decisions, modified evidence and a changed 
     global.fetch = nativeFetch;
     await rm(dir, { recursive: true, force: true });
   });
-  delete process.env.SHORTS_MEDIA_TRANSFER_URL;
+  delete process.env.SHORTS_SERVICE_URL;
   delete process.env.SHORTS_MEDIA_TRANSFER_RESCAN;
   assert.equal(new ShortsMediaTransferClientService().rescanEnabled, false);
   process.env.SHORTS_MEDIA_TRANSFER_RESCAN = 'true';
   assert.throws(() => new ShortsMediaTransferClientService(), /transfer origin/);
-  const key = 'ab'.repeat(32), keyFile = join(dir, 'key');
-  await writeFile(keyFile, key, { mode: 0o600 });
-  Object.assign(process.env, { NODE_ENV: 'test', SHORTS_MEDIA_TRANSFER_URL: 'http://127.0.0.1:3336', SHORTS_MEDIA_TRANSFER_KEY_FILE: keyFile });
+  const key = 'ab'.repeat(32), keyJson = join(dir, 'key');
+  await writeFile(keyJson, key, { mode: 0o600 });
+  Object.assign(process.env, { NODE_ENV: 'test', SHORTS_SERVICE_URL: 'http://127.0.0.1:3336', SHORTS_SERVICE_SECRET: fixtureValue(keyJson) });
   const scope = { network: 'ae_uat', contract: 'ct_fixture' }, sourceHash = 'a'.repeat(64);
   const short = originalRecord(), sourceSha256 = short.original.sha256;
   const labels = [{ topic: 'Nature', score: 0.8 }];
@@ -337,11 +339,11 @@ test('remote rescans reject replayed decisions, modified evidence and a changed 
   let reply, message;
   global.fetch = async (url, args) => {
     assert.equal(url, 'http://127.0.0.1:3336/internal/media/inspect');
-    assert.equal(args.headers.Authorization, 'Bearer ' + key);
+    serviceAuth.outgoing(url, args);
     message = JSON.parse(args.body);
     return reply(args.body);
   };
-  const signed = (raw, ev) => ({ version: 1, evidence: ev, proof: inspectionProof(key, raw, ev) });
+  const signed = (raw, ev) => ({ version: 1, evidence: ev, proof: inspectionProof(serviceAuth.proof('transfer'), raw, ev) });
   const inspect = () => client.inspect(scope, sourceHash, short, 'pinned', signal);
   let old;
   reply = raw => Response.json(old = signed(raw, evidence));
@@ -388,11 +390,11 @@ test('the production API obtains scanner readiness through the transfer service 
   const saved = { ...process.env }, previousFetch = global.fetch;
   const directory = await mkdtemp(join(tmpdir(), 'shorts-ready-'));
   t.after(async () => { process.env = saved; global.fetch = previousFetch; await rm(directory, {recursive:true, force:true}); });
-  delete process.env.SHORTS_MODERATION_TOKEN_FILE;
-  delete process.env.SHORTS_MODERATION_URL;
-  const keyFile = join(directory, 'key');
-  await writeFile(keyFile, 'a'.repeat(64), {mode:0o600});
-  Object.assign(process.env, {NODE_ENV:'production',SHORTS_MEDIA_TRANSFER_URL:'https://transfer.example',SHORTS_MEDIA_TRANSFER_KEY_FILE:keyFile,SHORTS_MEDIA_TRANSFER_RESCAN:'true'});
+  delete process.env.SHORTS_MODERATION_TOKEN;
+  delete process.env.SHORTS_SERVICE_URL;
+  const keyJson = join(directory, 'key');
+  await writeFile(keyJson, 'a'.repeat(64), {mode:0o600});
+  Object.assign(process.env, {NODE_ENV:'production',SHORTS_SERVICE_URL:'https://transfer.example',SHORTS_SERVICE_SECRET:fixtureValue(keyJson),SHORTS_MEDIA_TRANSFER_RESCAN:'true'});
   const client = new ShortsMediaTransferClientService();
   const scope = { network: 'ae_uat', contract: 'ct_fixture' }, sourceHash = 'b'.repeat(64);
   const scanner = provider.useFactory(client);
@@ -409,6 +411,6 @@ test('the production API obtains scanner readiness through the transfer service 
   global.fetch = async () => { throw new TypeError('fixture offline'); };
   assert.equal(await media.moderationHealth(),false);
   process.env.SHORTS_MEDIA_TRANSFER_RESCAN='false';
-  assert.throws(()=>provider.useFactory(new ShortsMediaTransferClientService()), /Moderation requires HTTPS|moderation service credential/);
+  assert.throws(()=>provider.useFactory(new ShortsMediaTransferClientService()), /Moderation requires HTTPS|SHORTS_MODERATION_TOKEN/);
   await media.onModuleDestroy();
 });

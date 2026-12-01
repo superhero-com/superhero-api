@@ -1,11 +1,11 @@
+import { serviceHeaders, serviceProofKey } from './shorts-service-protocol';
 import {
   Inject,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { shortsSecretValue, shortsServiceOrigin } from './shorts-environment';
 import { ShortsScope } from './shorts-metadata.service';
 import {
   PRIVATE_OBJECT_OVERHEAD,
@@ -25,15 +25,21 @@ import {
 @Injectable()
 export class ShortsVersionReadbackService {
   private readonly origin?: string;
-  private readonly keyFile?: string;
+  private readonly key?: string;
   constructor(
     @Inject(SHORTS_STORAGE_RECONCILIATION_CONFIG)
     private readonly deployment: StorageReconciliationConfig,
     private readonly objects: ShortsPrivateObjectsService,
   ) {
-    const endpoint = process.env.SHORTS_VERSION_READBACK_URL;
-    this.keyFile = process.env.SHORTS_VERSION_READBACK_KEY_FILE;
-    if (!endpoint && !this.keyFile) return;
+    // Standalone storage maintenance uses its explicit local read credentials.
+    // An HTTP identity (even partially configured) requires remote verification.
+    const endpoint =
+      process.env.SHORTS_SERVICE_SECRET ||
+      process.env.SHORTS_SERVICE_ENVIRONMENT
+        ? shortsServiceOrigin()
+        : undefined;
+    this.key = endpoint ? serviceProofKey('versions') : undefined;
+    if (!this.key) return;
     if (!endpoint) throw new Error('Missing private version readback endpoint');
     const url = new URL(endpoint);
     const local =
@@ -46,7 +52,7 @@ export class ShortsVersionReadbackService {
       url.hash ||
       url.pathname !== '/' ||
       (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
-      !isAbsolute(this.keyFile || '')
+      !/^[a-f0-9]{64}$/.test(this.key || '')
     )
       throw new Error(
         'Invalid private version readback endpoint or credential',
@@ -103,9 +109,12 @@ export class ShortsVersionReadbackService {
       AbortSignal.timeout(120000),
       ...(parent ? [parent] : []),
     ]);
-    const key = (
-      await readFile(this.keyFile, { encoding: 'utf8', signal })
-    ).trim();
+    signal.throwIfAborted();
+    const key = shortsSecretValue(
+      this.key,
+      'SHORTS_VERSION_READBACK_KEY',
+      true,
+    );
     if (!/^[a-f0-9]{64}$/.test(key))
       throw new Error('Invalid private version readback credential');
     const request = JSON.stringify({
@@ -131,7 +140,12 @@ export class ShortsVersionReadbackService {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: 'Bearer ' + key,
+            ...serviceHeaders(
+              'media',
+              'POST',
+              '/internal/media/verify-versions',
+              request,
+            ),
           },
           redirect: 'error',
           signal,

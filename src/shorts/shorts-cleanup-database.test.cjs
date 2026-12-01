@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,7 +13,7 @@ const { ShortsPrivateReferenceBarriersService } = require('./shorts-private-refe
 const { ShortsPrivateInputCleanupJournalService } = require('./shorts-private-input-cleanup-journal.service');
 
 const flags = ['SHORTS_PRIVATE_INPUT_RETIREMENT_ENABLED','SHORTS_PRIVATE_INPUT_BARRIERS_ENABLED',
-  'SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED','SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED','SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE'];
+  'SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED','SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED','SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON'];
 const proof = {direct:true,restricted:true,no_ddl:true,no_publication:true,no_destructive:true,no_source_writes:true,scoped_helpers:true};
 function environment(t, values = {}) {
   const old = Object.fromEntries(flags.map(k => [k, process.env[k]]));
@@ -41,22 +42,22 @@ test('disabled cleanup and isolated deletion contexts retain the existing databa
 });
 
 test('enabled control requires a distinct private credential and cannot share deletion authority', async t=>{
-  const path=await credential(t), env={SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:path};
+  const path=await credential(t), env={SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON:fixtureValue(path)};
   assert.equal((await shortsCleanupCredentials('publication_api',env)).username,'cleanup_control');
   await assert.rejects(shortsCleanupCredentials('cleanup_control',env),/unavailable/);
   await assert.rejects(shortsCleanupCredentials('publication_api',{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true'}),/separate/);
   await assert.rejects(shortsCleanupCredentials('publication_api',{...env,SHORTS_PRIVATE_INPUT_CLEANUP_OPERATOR_ENABLED:'true'}),/separate/);
-  await assert.rejects(shortsCleanupCredentials('publication_api',{SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:path}),/separate/);
+  await assert.rejects(shortsCleanupCredentials('publication_api',{SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON:fixtureValue(path)}),/separate/);
   await assert.rejects(shortsCleanupCredentials('publication_api',{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'yes'}),/flag/);
 });
 
-test('credential loading rejects broad permissions, symlinks and malformed secret data without exposing contents', async t=>{
-  const path=await credential(t), env={SHORTS_PRIVATE_INPUT_RETIREMENT_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:path};
-  await chmod(path,0o644);await assert.rejects(shortsCleanupCredentials('publication_api',env),/unavailable/);
-  await chmod(path,0o600);const alias=path+'.link';await symlink(path,alias);
-  await assert.rejects(shortsCleanupCredentials('publication_api',{...env,SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:alias}),/unavailable/);
-  await writeFile(path,'{"password":"private-sentinel", malformed');
-  await assert.rejects(shortsCleanupCredentials('publication_api',env),e=>e.message==='Cleanup control credentials are unavailable'&&!String(e).includes('private-sentinel'));
+test('credential values reject paths, malformed and oversized JSON without exposing contents', async t=>{
+  const path=await credential(t);
+  for (const value of [path, '{"password":"private-sentinel", malformed', JSON.stringify({password:'x'.repeat(4097)})]) {
+    await assert.rejects(shortsCleanupCredentials('publication_api', {
+      SHORTS_PRIVATE_INPUT_RETIREMENT_ENABLED:'true', SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON:value,
+    }), e=>e.message==='Cleanup control credentials are unavailable'&&!String(e).includes('private-sentinel'));
+  }
 });
 
 test('cleanup pool inherits the endpoint, overrides only login and uses fixed one-connection bounds', async t=>{
@@ -71,7 +72,7 @@ test('cleanup pool inherits the endpoint, overrides only login and uses fixed on
 });
 
 test('control SQL goes only to its verified pool while publication remains on the baseline token', async t=>{
-  const path=await credential(t);environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:path});
+  const path=await credential(t);environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON:fixtureValue(path)});
   const source=primary(),db=new ShortsCleanupDatabaseService(source);let closed=0,queries=0;
   db.createPool=()=>({onModuleInit:async()=>{},onModuleDestroy:async()=>{closed++;},
     query:async()=>++queries===1?[proof]:'control',transaction:async()=> 'control-transaction'});
@@ -84,7 +85,7 @@ test('control SQL goes only to its verified pool while publication remains on th
 });
 
 test('publication authority, source writes and deletion-journal authority fail control startup and close only that pool', async t=>{
-  const path=await credential(t);environment(t,{SHORTS_PRIVATE_INPUT_BARRIERS_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:path});
+  const path=await credential(t);environment(t,{SHORTS_PRIVATE_INPUT_BARRIERS_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON:fixtureValue(path)});
   for(const rejected of Object.keys(proof)) {
     const source=primary(), db=new ShortsCleanupDatabaseService(source);let closed=0;
     db.createPool=()=>({onModuleInit:async()=>{},onModuleDestroy:async()=>{closed++;},query:async()=>[{...proof,[rejected]:false}]});
@@ -94,7 +95,7 @@ test('publication authority, source writes and deletion-journal authority fail c
 });
 
 test('shutdown during credential loading cannot create a late database pool', async t=>{
-  const path=await credential(t);environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_FILE:path});
+  const path=await credential(t);environment(t,{SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED:'true',SHORTS_CLEANUP_CONTROL_DB_CREDENTIALS_JSON:fixtureValue(path)});
   const db=new ShortsCleanupDatabaseService(primary());db.createPool=()=>assert.fail('shutdown must fence late initialization');
   const starting=db.onModuleInit();await db.onModuleDestroy();await assert.rejects(starting,{status:503});
 });

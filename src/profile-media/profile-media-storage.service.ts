@@ -27,7 +27,9 @@ export class ProfileMediaStorage {
     @Inject(PROFILE_MEDIA_CONFIG) private readonly config: ProfileMediaConfig,
   ) {}
   private async request(path: string, body?: FormData, allowError = false) {
-    const token = await profileMediaSecret(this.config.ipfsTokenFile);
+    const token =
+      this.config.ipfsToken ||
+      (await profileMediaSecret(this.config.ipfsTokenFile));
     if (!/^[a-f0-9]{64}$/.test(token))
       throw new ServiceUnavailableException('Image storage is unavailable');
     try {

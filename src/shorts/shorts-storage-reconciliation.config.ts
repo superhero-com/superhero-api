@@ -18,7 +18,7 @@ export async function storageReconciliationConfig(
 ): Promise<StorageReconciliationConfig> {
   const inventory = await storageInventoryConfig({
     ...env,
-    SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE: undefined,
+    SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: undefined,
   });
   const objects = await privateObjectConfig(env);
   return { ...inventory, objects };

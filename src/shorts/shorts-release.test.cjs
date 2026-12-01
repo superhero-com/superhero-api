@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,7 +10,7 @@ const { shortsRelease, shortsArtifact, assertSupportedShortsRelease, assertShort
 const { shortsPublisherConfig } = require('./shorts-publisher.config');
 const { ShortsChainService } = require('./shorts-chain.service');
 
-test('versioned manifests bind every release field without enabling mainnet or changed economics', () => {
+test('versioned manifests bind every release field without accepting mismatched networks or changed economics', () => {
   const { release } = releaseFixture();
   assert.deepEqual(shortsRelease(release), release);
   assert.ok(Object.isFrozen(shortsRelease(release)));
@@ -86,18 +87,19 @@ test('API and publisher fail on release or artifact mismatch before node access 
   t.after(async () => { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); await rm(dir, { recursive: true, force: true }); });
   const { release, artifact } = releaseFixture();
   const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', NODE_ENV: 'test',
-    SHORTS_DEPLOYMENT_FILE: join(dir, 'deployment.json'), SHORTS_CONTRACT_ARTIFACT: join(dir, 'artifact.json'),
-    SHORTS_PUBLISHING_POLICY_FILE: join(dir, 'policy.json'), SHORTS_OPERATOR_KEY_FILE: join(dir, 'absent-key.json') };
+    SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
+    SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(join(dir, 'policy.json')), SHORTS_OPERATOR_KEY_JSON: JSON.stringify({secretKey:'not-loaded-until-signing'}) };
   const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
-  await writeFile(env.SHORTS_PUBLISHING_POLICY_FILE, JSON.stringify(policy));
-  Object.assign(process.env, env); delete process.env.SHORTS_OPERATOR_KEY_FILE;
+  env.SHORTS_PUBLISHING_POLICY_JSON = JSON.stringify(policy);
+  Object.assign(process.env, env); delete process.env.SHORTS_OPERATOR_KEY_JSON;
   for (const [r, a] of [[{ ...release, network: 'ae_mainnet' }, artifact], [{ ...release, treasury: 'not-an-address' }, artifact], [release, { ...artifact, aci: [{ changed: true }] }], [release, { ...artifact, sourceHash: 'd'.repeat(64) }]]) {
-    await writeFile(env.SHORTS_DEPLOYMENT_FILE, JSON.stringify(r)); await writeFile(env.SHORTS_CONTRACT_ARTIFACT, JSON.stringify(a));
+    env.SHORTS_DEPLOYMENT_JSON = JSON.stringify(r); env.SHORTS_CONTRACT_ARTIFACT_JSON = JSON.stringify(a);
+    Object.assign(process.env, env); delete process.env.SHORTS_OPERATOR_KEY_JSON;
     const chain = new ShortsChainService({}, {}, { shared: true }, { createNode() { assert.fail('No node request before validation'); } });
     await assert.rejects(chain.onModuleInit(), /release|artifact/i);
     await assert.rejects(shortsPublisherConfig(env), /release|artifact/i);
   }
-  await writeFile(env.SHORTS_DEPLOYMENT_FILE, JSON.stringify(release)); await writeFile(env.SHORTS_CONTRACT_ARTIFACT, JSON.stringify(artifact));
+  env.SHORTS_DEPLOYMENT_JSON = JSON.stringify(release); env.SHORTS_CONTRACT_ARTIFACT_JSON = JSON.stringify(artifact);
   const config = await shortsPublisherConfig(env);
   assert.deepEqual(config.release, release); assert.equal(config.nodeUrl, release.node);
   await assert.rejects(shortsPublisherConfig({ ...env, SHORTS_PUBLISHER_NODE_URL: 'https://other.invalid' }), /override/);

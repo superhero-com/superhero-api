@@ -1,3 +1,4 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
 const { ShortsCoverage, ShortsChainIndex } = require('./testing/schema-migrations.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -261,6 +262,9 @@ test('hosted Shorts index: real PostgreSQL replay, rollback, accounting, backfil
     try {
       module = await Test.createTestingModule({ imports: [TestDatabaseModule, await ShortsTestnetModule.register(true), ShortsPluginModule] })
         .overrideModule(AeModule).useModule(TestAeModule)
+        .overrideProvider(require('./shorts-service-transport').SHORTS_SERVICE_TRANSPORT).useValue({ keys: require('./shorts-service-protocol').serviceKeys(), audience: 'api', origin: 'http://127.0.0.1', redis: {host:'127.0.0.1',port:1} })
+        .overrideProvider(require('./shorts-service-transport').ShortsServiceTransport).useValue({})
+        .overrideProvider(require('./shorts-private-objects.service').ShortsPrivateObjectsService).useValue({})
         .overrideProvider(require('./shorts-private-objects.service').SHORTS_PRIVATE_OBJECT_CONFIG).useValue({ endpoint: 'http://127.0.0.1:1', region: 'us-east-1', bucket: 'test-only', prefix: 'test', forcePathStyle: true, credentials: { accessKeyId: 'test', secretAccessKey: 'test' }, activeKeyId: 'test', keys: { test: Buffer.alloc(32) } })
         .overrideProvider(require('./shorts-rate.config').SHORTS_RATE_CONFIG).useValue({ key: Buffer.alloc(32), client: () => 'test', redis: {host:'127.0.0.1',port:1} })
         .overrideProvider(ShortsChainService).useValue(chain)

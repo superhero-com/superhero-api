@@ -1,9 +1,8 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { shortsSecretValue, shortsServiceOrigin } from './shorts-environment';
 import { openAsBlob } from 'node:fs';
 import { ShortsMediaFile, hashMediaFile } from './shorts-media-file';
-import { isAbsolute } from 'node:path';
 import { discardShortsResponse, readShortsJson } from './shorts-upstream';
 
 export interface VisualSafety {
@@ -128,8 +127,7 @@ export class ShortsSafetyService implements OnModuleDestroy {
     process.env.SHORTS_DEMO_AUTO_APPROVE === '1' &&
     process.env.SHORTS_TESTNET_MVP === '1' &&
     process.env.NODE_ENV !== 'production';
-  private readonly endpoint =
-    process.env.SHORTS_MODERATION_URL || 'http://127.0.0.1:3340';
+  private readonly endpoint = shortsServiceOrigin() || 'http://127.0.0.1:3340';
   constructor() {
     const url = new URL(this.endpoint);
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
@@ -149,9 +147,9 @@ export class ShortsSafetyService implements OnModuleDestroy {
     }
     if (
       process.env.NODE_ENV === 'production' &&
-      !isAbsolute(process.env.SHORTS_MODERATION_TOKEN_FILE || '')
+      !process.env.SHORTS_MODERATION_TOKEN
     ) {
-      throw new Error('Mount the moderation service credential');
+      throw new Error('Set SHORTS_MODERATION_TOKEN for the moderation service');
     }
   }
   private async readiness(parent?: AbortSignal) {
@@ -203,9 +201,10 @@ export class ShortsSafetyService implements OnModuleDestroy {
       humanReviewRequired: true as const,
     };
     try {
-      const token = (
-        await readFile(process.env.SHORTS_MODERATION_TOKEN_FILE || '', 'utf8')
-      ).trim();
+      const token = shortsSecretValue(
+        process.env.SHORTS_MODERATION_TOKEN,
+        'SHORTS_MODERATION_TOKEN',
+      );
       if (token.length < 32) throw new Error('Missing service credential');
       const deadline = AbortSignal.any([
         this.shutdown.signal,

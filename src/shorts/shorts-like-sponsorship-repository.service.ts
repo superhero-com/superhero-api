@@ -43,7 +43,7 @@ export class ShortsLikeSponsorshipRepository
     });
     await this.db.initialize();
     const binding = await this.call('verify');
-    if (binding.kind !== (this.config.keyFile ? 'signer' : 'api'))
+    if (binding.kind !== (this.config.keyJson ? 'signer' : 'api'))
       throw new Error('Wrong Like sponsorship queue role');
   }
   async onModuleDestroy() {

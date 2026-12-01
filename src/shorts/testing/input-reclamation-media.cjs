@@ -65,7 +65,7 @@ exports.exercise = async f => {
     db = new DataSource({ ...owner.options, url: url.href }); await db.initialize();
     await assert.rejects(db.query('DELETE FROM shorts_content'), /permission denied/);
     await assert.rejects(db.query('ALTER TABLE shorts_input_reclamation_permits DISABLE TRIGGER ALL'), /owner/);
-    Object.assign(process.env, { SHORTS_IPFS_API: `http://127.0.0.1:${proxy.address().port}/api/v0`, SHORTS_IPFS_TOKEN_FILE: tokenFile,
+    Object.assign(process.env, { SHORTS_IPFS_API: `http://127.0.0.1:${proxy.address().port}/api/v0`, SHORTS_IPFS_TOKEN: await readFile(tokenFile, 'utf8'),
       SHORTS_IPFS_EXPIRING_WRITES: 'true', SHORTS_DELIVERY_INPUT_RECLAMATION_ENABLED: 'true', SHORTS_STORAGE_RECOVERY_ENABLED: 'true' });
     media = new ShortsMediaService({});
     const selections = new ShortsDeliverySelectionService(db), reservations = new ShortsInputReclamationReservationsService(db);

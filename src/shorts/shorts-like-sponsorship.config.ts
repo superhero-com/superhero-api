@@ -1,11 +1,13 @@
-import { isAbsolute } from 'node:path';
+import {
+  assertNoLegacyShortsConfiguration,
+  shortsJsonValue,
+} from './shorts-environment';
 import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
 import {
   loadShortsRelease,
   ShortsRelease,
   loadShortsArtifact,
   ShortsArtifact,
-  shortsConfigJson,
 } from './shorts-release';
 import {
   LikeSponsorshipPolicy,
@@ -21,7 +23,7 @@ export interface LikeSponsorConfig {
   payer?: string;
   policy?: LikeSponsorshipPolicy;
   databaseUrl?: string;
-  keyFile?: string;
+  keyJson?: string;
 }
 
 /** A separate least-privilege queue login; never add signing keys to the HTTP API. */
@@ -30,7 +32,8 @@ export async function likeSponsorConfig(
   env: NodeJS.ProcessEnv = process.env,
   administrative = false,
 ): Promise<LikeSponsorConfig> {
-  if (!worker && env.SHORTS_LIKE_SPONSOR_KEY_FILE)
+  assertNoLegacyShortsConfiguration(env);
+  if (!worker && env.SHORTS_LIKE_SPONSOR_KEY_JSON)
     throw new Error('Like sponsor key belongs only in the isolated signer');
   const enabled = env.SHORTS_LIKE_SPONSOR_ENABLED === 'true';
   const recovery = env.SHORTS_LIKE_SPONSOR_RECOVERY === '1';
@@ -38,7 +41,7 @@ export async function likeSponsorConfig(
     throw new Error('Administrative sponsorship requires disabled admission');
   if (recovery && (!worker || enabled))
     throw new Error('Explicit signer recovery requires admission disabled');
-  if (!enabled && !env.SHORTS_LIKE_SPONSOR_POLICY_FILE) {
+  if (!enabled && !env.SHORTS_LIKE_SPONSOR_POLICY_JSON) {
     if (worker) throw new Error('Like sponsorship is disabled');
     return { enabled: false };
   }
@@ -52,7 +55,10 @@ export async function likeSponsorConfig(
   }
   const release = await loadShortsRelease(env);
   const artifact = await loadShortsArtifact(release, env);
-  const config = await shortsConfigJson(env.SHORTS_LIKE_SPONSOR_POLICY_FILE);
+  const config = shortsJsonValue(
+    env.SHORTS_LIKE_SPONSOR_POLICY_JSON,
+    'SHORTS_LIKE_SPONSOR_POLICY_JSON',
+  );
   const policy = likeSponsorshipPolicy(config);
   if (
     release.network !== 'ae_uat' ||
@@ -78,8 +84,8 @@ export async function likeSponsorConfig(
   }
   if (
     worker &&
-    (!isAbsolute(env.SHORTS_LIKE_SPONSOR_KEY_FILE || '') ||
-      env.SHORTS_OPERATOR_KEY_FILE ||
+    (!env.SHORTS_LIKE_SPONSOR_KEY_JSON ||
+      env.SHORTS_OPERATOR_KEY_JSON ||
       Object.keys(env).some(
         (key) =>
           env[key] &&
@@ -99,6 +105,6 @@ export async function likeSponsorConfig(
     payer: config.payer,
     policy,
     databaseUrl,
-    keyFile: worker ? env.SHORTS_LIKE_SPONSOR_KEY_FILE : undefined,
+    keyJson: worker ? env.SHORTS_LIKE_SPONSOR_KEY_JSON : undefined,
   };
 }

@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,21 +25,21 @@ const scope = { network: fixture.descriptor.network, contract: fixture.descripto
 const binding = { operationId: randomUUID(), sourceKey: sourceKey(fixture.descriptor), cid: fixture.package.cid };
 const chain = () => ({ release: { ...scope }, state: { contract: scope.contract } });
 
-test('storage control is unavailable by default and cannot start enabled without a mounted credential', async t => {
-  environment(t, { SHORTS_IPFS_EXPIRING_WRITES: undefined, SHORTS_STORAGE_CONTROL_TOKEN_FILE: undefined });
+test('storage control is unavailable by default and cannot start enabled without a runtime credential', async t => {
+  environment(t, { SHORTS_IPFS_EXPIRING_WRITES: undefined, SHORTS_SERVICE_SECRET: fixtureValue(undefined) });
   await assert.rejects(new Guard().canActivate({}), { status: 404 });
   process.env.SHORTS_IPFS_EXPIRING_WRITES = 'true';
-  assert.throws(() => new Guard(), /absolute SHORTS_STORAGE/);
-  process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE = 'relative';
-  assert.throws(() => new Guard(), /absolute SHORTS_STORAGE/);
+  assert.throws(() => new Guard(), /SHORTS_SERVICE_SECRET/);
+  process.env.SHORTS_SERVICE_SECRET = fixtureValue('relative');
+  assert.throws(() => new Guard(), /SHORTS_SERVICE_SECRET/);
 });
 
-test('HTTP storage control authenticates, rotates credentials and binds outcomes to the authorized source', async t => {
+test('HTTP storage control authenticates, reloads rotated runtime credentials and binds outcomes to the authorized source', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'shorts-storage-control-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'key'), key = randomBytes(32).toString('hex');
   await writeFile(file, key, { mode: 0o600 });
-  environment(t, { SHORTS_IPFS_EXPIRING_WRITES: 'true', SHORTS_STORAGE_CONTROL_TOKEN_FILE: file });
+  environment(t, { SHORTS_IPFS_EXPIRING_WRITES: 'true', SHORTS_SERVICE_SECRET: fixtureValue(file) });
   const pins = new Map(), events = []; let visible = true;
   const shorts = { chain: chain(), playbackDescriptor: async id => {
     if (!visible || id !== fixture.descriptor.id) throw new (require('@nestjs/common').NotFoundException)();
@@ -48,13 +50,13 @@ test('HTTP storage control authenticates, rotates credentials and binds outcomes
     pins.set(operationId, row); return row;
   }, bind:async(id,storage)=>{events.push('bind');const row=pins.get(id);row.storage=storage;return row;}, get: async id => pins.get(id), finish: async (id,state) => { events.push(state); const row = pins.get(id); row.state=state; return row; } };
   class FixtureModule {}
-  Module({ controllers: [Controller], providers: [Guard, { provide: ShortsService, useValue: shorts },
+  Module({ controllers: [Controller], providers: [serviceAuth.provider(), Guard, { provide: ShortsService, useValue: shorts },
     { provide: ShortsPinTransfersService, useValue: ledger }] })(FixtureModule);
-  const app = await NestFactory.create(FixtureModule, { logger: false });
+  const app = await NestFactory.create(FixtureModule, { logger: false, rawBody: true });
   await app.listen(0, '127.0.0.1'); t.after(() => app.close());
   const root = await app.getUrl(), path = `/shorts/internal/storage/${fixture.descriptor.id}/pins`;
-  const request = async (body=binding, headers={ Authorization: `Bearer ${key}` }, suffix='') => {
-    const response = await fetch(root+path+suffix, { method:'POST', headers:{ 'Content-Type':'application/json', ...headers }, body:JSON.stringify(body) });
+  const request = async (body=binding, headers={ key }, suffix='') => {
+    const response = await fetch(root+path+suffix, { method:'POST', headers:{ 'Content-Type':'application/json', ...(headers.key ? serviceAuth.headers(path+suffix, body, headers.key) : headers) }, body:JSON.stringify(body) });
     const value = await response.json(); return { status:response.status, value };
   };
   for (const headers of [{}, { Authorization:'Bearer invalid' }, { Authorization:`Bearer ${'0'.repeat(64)}` },
@@ -79,9 +81,9 @@ test('HTTP storage control authenticates, rotates credentials and binds outcomes
   assert.equal((await request({ ...body, sourceKey:'0'.repeat(64) }, undefined, '/finish')).status,404);
   assert.equal((await request({ ...body, receipt:{ ...body.receipt, epoch:'f'.repeat(64) } }, undefined, '/finish')).status,404);
   assert.equal((await request(body, undefined, '/finish')).status,200, 'outcome recording must remain possible after withdrawal');
-  const rotated=randomBytes(32).toString('hex'); await writeFile(file,rotated,{mode:0o600});
+  const rotated=randomBytes(32).toString('hex'); process.env.SHORTS_SERVICE_SECRET=rotated;
   assert.equal((await request(body,undefined,'/finish')).status,401);
-  assert.equal((await request(body,{Authorization:`Bearer ${rotated}`},'/finish')).status,200);
+  assert.equal((await request(body,{key:rotated},'/finish')).status,200);
   assert.deepEqual(events,['begin','bind','pinned','pinned']);
 });
 

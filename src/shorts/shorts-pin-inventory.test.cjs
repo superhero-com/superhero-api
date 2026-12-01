@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const {
   ShortsDeliveryPackages,
   ShortsMetadata,
@@ -71,16 +72,15 @@ test('pin reader rejects corrupt, oversized, redirected and interrupted metadata
   });
 });
 
-test('configuration requires isolated testnet, TLS, explicit node and owner-only non-symlink credentials',async t=>{
+test('configuration requires isolated testnet, TLS, explicit node and direct bounded credentials',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'pin-config-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const path=join(dir,'key'),manifest=join(dir,'manifest');await writeFile(path,'b'.repeat(64),{mode:0o600});await writeFile(manifest,JSON.stringify(releaseFixture({...scope,sourceHash}).release));
-  const env={ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_FILE:manifest,SHORTS_PIN_API:'https://ipfs.internal/api/v0',SHORTS_PIN_TOKEN_FILE:path,SHORTS_PIN_PEER_ID:peerId};
+  const env={ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_JSON:fixtureValue(manifest),SHORTS_PIN_API:'https://ipfs.internal/api/v0',SHORTS_PIN_TOKEN:fixtureValue(path),SHORTS_PIN_PEER_ID:peerId};
   const good=await pinInventoryConfig(env);assert.equal(good.token,'b'.repeat(64));
   for(const patch of [{ENABLE_SHORTS:'false'},{AE_NETWORK_ID:'ae_mainnet'},{SHORTS_PIN_API:'http://ipfs.internal/api/v0'},
     {SHORTS_PIN_API:'https://user:secret@ipfs.internal/api/v0'},{SHORTS_PIN_API:'https://ipfs.internal/api/v0?x=1'},{SHORTS_PIN_PEER_ID:''},
-    {SHORTS_IPFS_TOKEN_FILE:path},{SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE:path},{SHORTS_OPERATOR_KEY_FILE:path}])await assert.rejects(pinInventoryConfig({...env,...patch}));
-  await chmod(path,0o644);await assert.rejects(pinInventoryConfig(env));await chmod(path,0o600);
-  const link=join(dir,'link');await symlink(path,link);await assert.rejects(pinInventoryConfig({...env,SHORTS_PIN_TOKEN_FILE:link}));
+    {SHORTS_IPFS_TOKEN:fixtureValue(path)},{SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON:fixtureValue(path)},{SHORTS_OPERATOR_KEY_JSON:fixtureValue(path)}])await assert.rejects(pinInventoryConfig({...env,...patch}));
+  for (const token of [path, 'invalid', 'a'.repeat(4097)]) await assert.rejects(pinInventoryConfig({...env,SHORTS_PIN_TOKEN:token}));
   assert.equal((await pinInventoryConfig({...env,SHORTS_PIN_ALLOW_LOOPBACK:'1',SHORTS_PIN_API:'http://127.0.0.1:1/api/v0'})).api,'http://127.0.0.1:1/api/v0');
   await assert.rejects(pinInventoryConfig({...env,NODE_ENV:'production',SHORTS_PIN_ALLOW_LOOPBACK:'1',SHORTS_PIN_API:'http://127.0.0.1:1/api/v0'}));
 });
@@ -97,8 +97,8 @@ test('real Kubo and restricted PostgreSQL retain partial scans and reconcile ori
   for(let i=0;i<102;i++)await add();
   const schema='pins_'+randomUUID().replaceAll('-',''),role='pinrole_'+randomUUID().replaceAll('-',''),password=randomUUID(),hlsRun=randomUUID();
   const dir=await mkdtemp(join(tmpdir(),'pin-inventory-')),manifest=join(dir,'manifest'),key=join(dir,'key');await writeFile(manifest,JSON.stringify(releaseFixture({...scope,sourceHash}).release));await writeFile(key,'b'.repeat(64),{mode:0o600});
-  const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_FILE:manifest,
-    SHORTS_PIN_API:api.href,SHORTS_PIN_TOKEN_FILE:key,SHORTS_PIN_PEER_ID:peer,SHORTS_PIN_ALLOW_LOOPBACK:'1',SHORTS_DB_CONCURRENCY:'1',
+  const env={PATH:process.env.PATH,NODE_ENV:'test',ENABLE_SHORTS:'true',AE_NETWORK_ID:'ae_uat',SHORTS_DEPLOYMENT_JSON:fixtureValue(manifest),
+    SHORTS_PIN_API:api.href,SHORTS_PIN_TOKEN:fixtureValue(key),SHORTS_PIN_PEER_ID:peer,SHORTS_PIN_ALLOW_LOOPBACK:'1',SHORTS_DB_CONCURRENCY:'1',
     DB_HOST:pg.hostname,DB_PORT:pg.port,DB_DATABASE:pg.pathname.slice(1),DB_USER:role,DB_PASSWORD:password,PGOPTIONS:`-c search_path=${schema}`};
   const config=await pinInventoryConfig(env),admin=new DataSource({type:'postgres',url:pg.href});await admin.initialize();let owner,db,roleCreated=false;
   t.after(async()=>{if(db?.isInitialized)await db.onModuleDestroy();if(owner?.isInitialized)await owner.destroy();if(roleCreated)await admin.query(`DROP OWNED BY ${role};DROP ROLE ${role}`);await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.destroy();for(const pin of created)await rpc('pin/rm?arg='+pin);await rm(dir,{recursive:true,force:true});});

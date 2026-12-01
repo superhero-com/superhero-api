@@ -1,6 +1,6 @@
-import { isAbsolute } from 'node:path';
+import { shortsJsonValue } from './shorts-environment';
 import { publishingPolicy } from './shorts-publication-transaction';
-import { shortsPublicConfigFile } from './shorts-public-config';
+import { shortsPublicConfig } from './shorts-public-config';
 import type { PublishingDeployment } from './shorts-publication-boundary.service';
 import {
   ShortsRelease,
@@ -17,7 +17,7 @@ export interface ShortsPublisherConfig extends PublishingDeployment {
   artifact: ShortsArtifact;
   release: ShortsRelease;
   nodeUrl: string;
-  keyFile: string;
+  keyJson: string;
   pollMs: number;
 }
 
@@ -36,9 +36,7 @@ async function deploymentForRelease(
     scope: { network: release.network, contract: release.contract },
     sourceHash: release.sourceHash,
     operator: release.operator,
-    policy: publishingPolicy(
-      await publisherJson(shortsPublicConfigFile('publishingPolicy', env)),
-    ),
+    policy: publishingPolicy(await shortsPublicConfig('publishingPolicy', env)),
   };
 }
 
@@ -59,7 +57,7 @@ export async function shortsPublisherConfig(
         env[key] &&
         (/^SHORTS_(S3_|PRIVATE_|IPFS_|STREAM_)/.test(key) ||
           key === 'SHORTS_DATA_DIR' ||
-          key === 'SHORTS_MODERATION_TOKEN_FILE' ||
+          key === 'SHORTS_MODERATION_TOKEN' ||
           key.startsWith('AWS_')),
     )
   )
@@ -69,8 +67,11 @@ export async function shortsPublisherConfig(
   const release = await loadShortsRelease(env);
   const deployment = await deploymentForRelease(release, env);
   const artifact = await loadShortsArtifact(release, env);
-  if (!isAbsolute(env.SHORTS_OPERATOR_KEY_FILE || ''))
-    throw new Error('Mount the dedicated publisher key');
+  shortsJsonValue(
+    env.SHORTS_OPERATOR_KEY_JSON,
+    'SHORTS_OPERATOR_KEY_JSON',
+    4096,
+  );
   if (
     env.SHORTS_PUBLISHER_NODE_URL &&
     env.SHORTS_PUBLISHER_NODE_URL !== release.node
@@ -86,7 +87,7 @@ export async function shortsPublisherConfig(
     artifact,
     release,
     nodeUrl: release.node,
-    keyFile: env.SHORTS_OPERATOR_KEY_FILE,
+    keyJson: env.SHORTS_OPERATOR_KEY_JSON,
     pollMs,
   };
 }

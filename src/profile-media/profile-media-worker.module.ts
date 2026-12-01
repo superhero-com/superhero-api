@@ -1,3 +1,4 @@
+import { shortsConfigJson } from '../shorts/shorts-release';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -43,8 +44,12 @@ import {
         config.enabled
           ? privateBucketConfig({
               ...process.env,
-              SHORTS_PRIVATE_S3_CREDENTIALS_FILE:
-                process.env.PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_FILE,
+              SHORTS_PRIVATE_S3_CREDENTIALS_JSON: JSON.stringify(
+                await shortsConfigJson(
+                  process.env.PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_FILE,
+                  true,
+                ),
+              ),
             })
           : null,
     },

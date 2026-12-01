@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { Injectable, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AccountMemory } from '@aeternity/aepp-sdk';
-import { readFileSync } from 'node:fs';
+import { shortsJsonValue } from './shorts-environment';
 import { loadShortsRelease } from './shorts-release';
 
 /** Local operator console. Business rules remain in the running Shorts module. */
@@ -19,8 +19,10 @@ class ShortsOperatorClient {
       (command !== 'list' && !id)
     )
       throw new Error('Use list, approve <short-id>, or restrict <short-id>');
-    const key = JSON.parse(
-      readFileSync(process.env.SHORTS_OPERATOR_KEY_FILE, 'utf8'),
+    const key = shortsJsonValue(
+      process.env.SHORTS_OPERATOR_KEY_JSON,
+      'SHORTS_OPERATOR_KEY_JSON',
+      4096,
     );
     const account = new AccountMemory(key.secretKey);
     let token = '';

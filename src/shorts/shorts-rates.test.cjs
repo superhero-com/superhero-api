@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -59,17 +60,16 @@ test('IPv6 proxy CIDRs cannot turn untrusted IPv4 peers into trusted forwarding 
   assert.equal(client(request('::ffff:10.1.2.3', '203.0.113.99')), 'v4:203.0.113.99');
 });
 
-test('shared limiter secret is an owner-only regular file and proxy trust fails at startup', async t => {
-  const dir=await mkdtemp(join(tmpdir(),'shorts-rate-key-')); const saved={...process.env};
-  t.after(async()=>{process.env=saved;await rm(dir,{recursive:true,force:true});});
-  process.env.TRUST_PROXY='false'; process.env.SHORTS_RATE_KEY_FILE='relative'; await assert.rejects(shortsRateConfig());
-  const path=join(dir,'key');process.env.SHORTS_RATE_KEY_FILE=path;
-  await writeFile(path,randomBytes(32).toString('hex'),{mode:0o600});assert.equal((await shortsRateConfig()).key.length,32);
-  await chmod(path,0o644);await assert.rejects(shortsRateConfig(),/permissions/);await chmod(path,0o600);
-  await writeFile(path,'invalid-secret');await assert.rejects(shortsRateConfig(),/Invalid Shorts rate key/);
-  await writeFile(path,'a'.repeat(300));await assert.rejects(shortsRateConfig(),/size/);
-  const linked=join(dir,'link');await symlink(path,linked);process.env.SHORTS_RATE_KEY_FILE=linked;await assert.rejects(shortsRateConfig());
-  process.env.TRUST_PROXY='true';await assert.rejects(shortsRateConfig(),/TRUST_PROXY/);
+test('shared limiter requires a direct 256-bit key and explicit proxy trust', async t => {
+  const saved={...process.env}; t.after(()=>{process.env=saved;});
+  process.env.TRUST_PROXY='false';
+  for (const value of ['/run/secrets/key', 'relative', 'invalid-secret', 'a'.repeat(300), '']) {
+    process.env.SHORTS_RATE_KEY=value;
+    await assert.rejects(shortsRateConfig(), /SHORTS_RATE_KEY/);
+  }
+  process.env.SHORTS_RATE_KEY=randomBytes(32).toString('hex');
+  assert.equal((await shortsRateConfig()).key.length,32);
+  process.env.TRUST_PROXY='true'; await assert.rejects(shortsRateConfig(),/TRUST_PROXY/);
 });
 
 test('all Shorts HTTP actions have policies; hosted guards cannot omit their shared provider', async()=>{

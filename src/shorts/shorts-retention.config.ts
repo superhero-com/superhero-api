@@ -19,9 +19,11 @@ export async function retentionConfig(
         key !== 'SHORTS_PRIVATE_S3_PREFIX' &&
         (/^SHORTS_(PRIVATE_|S3_|IPFS_|STREAM_)/.test(key) ||
           key.startsWith('AWS_') ||
-          ['SHORTS_OPERATOR_KEY_FILE', 'SHORTS_MODERATION_TOKEN_FILE'].includes(
-            key,
-          )),
+          [
+            'SHORTS_OPERATOR_KEY_JSON',
+            'SHORTS_MODERATION_TOKEN',
+            'SHORTS_SERVICE_SECRET',
+          ].includes(key)),
     )
   )
     throw new Error(

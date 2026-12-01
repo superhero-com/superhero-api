@@ -1,3 +1,4 @@
+import { assertShortsNetwork } from './shorts-environment';
 import { ShortsDatabaseService } from './shorts-database.service';
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -16,14 +17,10 @@ export class ShortsPublisherSetupService {
   ) {}
   async setup(env: NodeJS.ProcessEnv = process.env) {
     const uploadBudget = shortsUploadBudgetConfig(env);
-    if (
-      env.AE_NETWORK_ID !== 'ae_uat' ||
-      env.ENABLE_SHORTS !== 'true' ||
-      env.SHORTS_TESTNET_MVP !== '1' ||
-      env.SHORTS_OPERATOR_KEY_FILE
-    )
+    assertShortsNetwork(env);
+    if (env.SHORTS_OPERATOR_KEY_JSON)
       throw new Error(
-        'Setup requires public testnet configuration, without a signing key',
+        'Setup requires public configuration, without a signing key',
       );
     const deployment = await publishingDeployment(env);
     const roles = [

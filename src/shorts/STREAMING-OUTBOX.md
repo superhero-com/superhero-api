@@ -25,12 +25,13 @@ content-import or repair identity needs the corresponding outbox permissions.
 The restricted media-worker login continues to use only its existing function;
 do not give it direct table grants.
 
-- `SHORTS_STREAM_INTERNAL_URL`: private streaming-service origin. HTTPS is
-  required outside loopback development; do not use the public edge/cache URL.
-- `SHORTS_STREAM_KEY_FILE`: absolute path to the server-only 64-character hex
-  bearer key shared with the preparation endpoint. Mount it as an owner-only file.
-- `SHORTS_STREAM_URL`: public playback URL used by lifecycle tests; it is not a
-  substitute for the private preparation origin.
+- `SHORTS_SERVICE_URL`: unified media-service origin. HTTPS is
+  required outside loopback development; the ingress routes authenticated internal
+  preparation requests separately from public playback.
+- `SHORTS_SERVICE_SECRET` and `SHORTS_SERVICE_ENVIRONMENT`: shared runtime service
+  authority. Requests bind method, target, body, environment, timestamp and nonce;
+  the streaming receiver rejects replayed or expired requests.
+
 
 Enable `SHORTS_STREAM_VERIFY_HLS=true` after deploying the streaming origin's
 prepared-file verification endpoint. The API authenticates a fresh readback

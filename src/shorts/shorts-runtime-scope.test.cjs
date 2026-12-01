@@ -1,3 +1,4 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
 const { originalRecord } = require('./testing/original-record.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
@@ -39,7 +40,7 @@ test('runtime identity is immutable for a process; distinct deployments get dist
 for (const network of ['ae_uat', 'ae_mainnet']) test(`data and job adapters carry their release scope (${network})`, async t => {
   // These adapters have controlled dependencies; actual runtime mainnet guards stay enabled.
   const saved = { ...process.env };
-  delete process.env.SHORTS_STREAM_INTERNAL_URL; delete process.env.SHORTS_STREAM_KEY_FILE;
+  delete process.env.SHORTS_SERVICE_URL; delete process.env.SHORTS_SERVICE_SECRET;
   t.after(() => { process.env = saved; });
   const chain = fixture(network), expected = { network, contract: chain.state.contract }, seen = [];
   const check = (label, scope) => { assert.deepEqual(scope, expected); seen.push(label); };

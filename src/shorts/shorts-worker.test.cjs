@@ -1,6 +1,12 @@
+if (process.env.SHORTS_TEST_REDIS_URL) {
+  const redis = new URL(process.env.SHORTS_TEST_REDIS_URL);
+  process.env.REDIS_HOST = redis.hostname; process.env.REDIS_PORT = redis.port;
+}
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const {
   ShortsDirectUploads,
   ShortsOriginalContent,
+  ShortsWorkerHttp,
   ShortsLifecycle,
   ShortsWorkerBackpressure,
   ShortsUploadBudget,
@@ -56,7 +62,7 @@ test('worker startup rejects wrong networks, bypasses and unnecessary credential
   const path = join(dir, 'deployment.json');
   const manifest = releaseFixture({ sourceHash: hash('contract') }).release;
   await writeFile(path, JSON.stringify(manifest));
-  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_FILE: path };
+  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_JSON: JSON.stringify(manifest) };
   assert.equal((await shortsWorkerConfig(env)).scope.contract, manifest.contract);
   for (const override of [{ AE_NETWORK_ID: 'ae_mainnet' }, { ENABLE_SHORTS: 'false' }, { SHORTS_DEMO_AUTO_APPROVE: '1' },
     { SHORTS_DEMO_CONNECTED_WALLET: '1' }, { SHORTS_OPERATOR_KEY_FILE: '/forbidden/signer' }, { SHORTS_IPFS_TOKEN_FILE: '/forbidden/ipfs' },
@@ -93,8 +99,9 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   const endpoint = new URL(process.env.SHORTS_TEST_S3_ENDPOINT); assert.equal(endpoint.hostname, '127.0.0.1');
   const schema = `shorts_worker_${randomUUID().replaceAll('-', '')}`;
   const admin = new DataSource({ type: 'postgres', url: url.href }); await admin.initialize(); await admin.query(`CREATE SCHEMA ${schema}`);
-  const options = { type: 'postgres', url: url.href, schema, extra: { options: `-c search_path=${schema}`, max: 8 }, synchronize: false,
-    migrations: [ShortsMetadata, ShortsLifecycle, ShortsUploads, ShortsWorkers, ShortsWorkerAuthority, ShortsStreamingOutbox, ShortsProcessingCapacity, ShortsWorkerBackpressure, ShortsUploadBudget, ShortsMediaAdmission, ShortsDirectUploads, ShortsOriginalContent] };
+  const options = { type: 'postgres', host: url.hostname, port: Number(url.port), username: decodeURIComponent(url.username),
+    password: decodeURIComponent(url.password), database: url.pathname.slice(1), schema, extra: { options: `-c search_path=${schema}`, max: 8 }, synchronize: false,
+    migrations: [ShortsMetadata, ShortsLifecycle, ShortsUploads, ShortsWorkers, ShortsWorkerAuthority, ShortsStreamingOutbox, ShortsProcessingCapacity, ShortsWorkerBackpressure, ShortsUploadBudget, ShortsMediaAdmission, ShortsDirectUploads, ShortsOriginalContent, ShortsWorkerHttp] };
   const a = new DataSource(options), b = new DataSource(options); await a.initialize(); await b.initialize(); await a.runMigrations({ transaction: 'all' });
   if (cleanupMedia) await require('./testing/private-input-cleanup-media.cjs').migrate(a);
   const scope = { network: 'ae_uat', contract: releaseFixture().release.contract }, sourceHash = hash('test-contract');
@@ -107,12 +114,26 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   await writeFile(join(dir, 's3.json'), JSON.stringify(credentials), { mode: 0o600 });
   await writeFile(join(dir, 'keys.json'), JSON.stringify({ activeKeyId: 'key1', keys: { key1: randomBytes(32).toString('hex') } }), { mode: 0o600 });
   await writeFile(join(dir, 'deployment.json'), JSON.stringify(releaseFixture({ ...scope, sourceHash }).release));
+  const net = require('node:net');
+  const reserve = async () => { const socket = net.createServer(); socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
+    const port = socket.address().port; await new Promise(resolve => socket.close(resolve)); return port; };
+  const transferPort = await reserve(), apiPort = await reserve();
+  const mediaOrigin = await require('./testing/unified-media-origin.cjs').unifiedMediaOrigin(t, {
+    storage: endpoint.origin, transfer: `http://127.0.0.1:${transferPort}` });
+  const serviceAuthority = { SHORTS_SERVICE_ENVIRONMENT: 'worker-' + randomUUID(), SHORTS_SERVICE_SECRET: randomBytes(32).toString('hex') };
   Object.assign(process.env, { NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0',
-    SHORTS_PRIVATE_S3_ENDPOINT: endpoint.origin, SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: endpoint.origin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
-    SHORTS_PRIVATE_S3_CREDENTIALS_FILE: join(dir, 's3.json'), SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE: join(dir, 'keys.json'),
-    SHORTS_DEPLOYMENT_FILE: join(dir, 'deployment.json'), SHORTS_WORKER_LEASE_MS: '1200', SHORTS_TEST_SCHEMA: schema, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' });
-  for (const key of ['SHORTS_OPERATOR_KEY_FILE', 'SHORTS_IPFS_TOKEN_FILE', 'SHORTS_STREAM_KEY_FILE', 'SHORTS_DATA_DIR']) delete process.env[key];
+    ...serviceAuthority,
+    SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerIdentity.role, password: new URL(workerIdentity.url).password }),
+    SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
+    SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_WORKER_LEASE_MS: '1200', SHORTS_TEST_SCHEMA: schema, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' });
+  for (const key of ['SHORTS_OPERATOR_KEY_JSON', 'SHORTS_IPFS_TOKEN', 'SHORTS_STREAM_KEY', 'SHORTS_DATA_DIR']) delete process.env[key];
   const apps = [], children = [], ownedPins = new Set();
+  const mediaEnv = { ...process.env, SHORTS_IPFS_API: process.env.SHORTS_TEST_KUBO_API, SHORTS_PRIVATE_S3_ENDPOINT: endpoint.origin, SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: mediaOrigin,
+    SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue(join(dir, 's3.json')), SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue(join(dir, 'keys.json')),
+    SHORTS_LOCAL_REDIS_URL: `redis://127.0.0.1:${process.env.SHORTS_TEST_SERVICE_REDIS_PORT || new URL(process.env.SHORTS_TEST_REDIS_URL).port}/1`,
+    SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}` };
+  for (const key of Object.keys(mediaEnv)) if (/^(DB_|REDIS_)/.test(key) ||
+    ['SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','DATABASE_URL','SHORTS_SERVICE_URL'].includes(key)) delete mediaEnv[key];
   t.after(async () => {
     const pinErrors = [];
     for (const child of children) if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }
@@ -140,22 +161,30 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     await raw.send(new DeleteBucketCommand({ Bucket: bucket })); raw.destroy(); process.env = saved; await rm(dir, { recursive: true, force: true });
     if (pinErrors.length) throw new AggregateError(pinErrors, 'Owned pin cleanup failed; SQL and private fixtures were removed');
   });
-  async function api(db) {
+  const transfer = fork(join(__dirname, 'testing/media-transfer.cjs'), [], { execArgv: [],
+    env: { ...mediaEnv, SHORTS_MEDIA_TRANSFER_PORT: String(transferPort) }, stdio: ['ignore','pipe','pipe','ipc'] });
+  children.push(transfer); let transferOutput = '';
+  for (const stream of [transfer.stdout, transfer.stderr]) stream.on('data', bytes => { transferOutput = (transferOutput + bytes).slice(-12000); });
+  await Promise.race([once(transfer, 'message'), once(transfer, 'exit').then(() => { throw new Error('Transfer failed: ' + transferOutput); })]);
+  async function api(db, port = 0) {
     const chain = { release: releaseFixture({ ...scope, sourceHash }).release, state: { ...scope, sourceHash, shorts: [] }, address: value => value,
       policy: async () => ({ maxVideoBytes: 100000000 }), serial: () => assert.fail('Hosted uploads cannot wait on chain mutations') };
     const records = new ShortsRecordsService(chain, new ShortsMetadataService(db));
     class DatabaseModule {} Global()(DatabaseModule); Module({ providers: [{ provide: DataSource, useValue: db }], exports: [DataSource] })(DatabaseModule);
-    const app = await NestFactory.create({ module: class ApiTestModule {}, imports: [DatabaseModule, ShortsSharedUploadsModule, ShortsMetadataModule], controllers: [ShortsController], providers: [
+    const app = await NestFactory.create({ module: class ApiTestModule {}, imports: [DatabaseModule, ShortsSharedUploadsModule, ShortsMetadataModule, require('./shorts-worker-api.module').ShortsWorkerApiModule], controllers: [ShortsController], providers: [
       ShortsAuthGuard, ShortsUploadInterceptor, { provide: ShortsRecordsService, useValue: records }, ShortsStoreService,
       { provide: ShortsUploadsService, useClass: ShortsHostedUploadsService },
       { provide: ShortsUploadPolicyService, useValue: new ShortsUploadPolicyService({ maxOriginalBytes: 100000000 }) },
       { provide: ShortsService, useValue: { chain } },
       { provide: ShortsAuthService, useValue: { authenticate: async auth => { if (!['Bearer creator', 'Bearer another'].includes(auth)) throw new UnauthorizedException(); return auth === 'Bearer creator' ? 'ak_creator' : 'ak_another'; } } },
-    ] }, { logger: false, abortOnError: false }); apps.push(app); await app.listen(0, '127.0.0.1');
+    ] }, { logger: false, abortOnError: false, rawBody: true, bodyParser: false });
+    app.use((req, res, next) => { if (req.url.startsWith('/api/shorts/internal/')) req.url = req.url.slice(4); next(); });
+    app.useBodyParser('json', { limit: '2mb', inflate: false });
+    apps.push(app); await app.listen(port, '127.0.0.1');
     assert.equal(app.get(ShortsStoreService).shared, true); assert.throws(() => app.get(ShortsStoreService).db, /unavailable in the hosted API/);
     return { app, base: await app.getUrl(), records };
   }
-  const apiA = await api(a), apiB = await api(b);
+  const apiA = await api(a, apiPort), apiB = await api(b);
   const path = join(dir, 'input.mp4'); execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', cleanupMedia ? 'testsrc2=s=1080x1920:r=60' : 'testsrc2=s=180x320:r=60',
     ...(cleanupMedia ? ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-c:a', 'aac', '-ac', '2'] : []),
     '-t', '2.2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path]);
@@ -174,8 +203,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   assert.equal((await finish.json()).status, 'queued');
   assert.equal((await fetch(apiB.base + `/shorts/uploads/${upload.id}`, { headers: { Authorization: 'Bearer another' } })).status, 404);
   function child(paused, jobId = upload.id) {
-    const workerEnv = { ...global.process.env, SHORTS_TEST_PG_URL: workerIdentity.url, SHORTS_TEST_UPLOAD_ID: jobId, SHORTS_TEST_PAUSE_ENCODING: paused ? '1' : '0' };
-    for (const key of ['SHORTS_OPERATOR_KEY_FILE', 'SHORTS_IPFS_TOKEN_FILE', 'SHORTS_STREAM_KEY_FILE']) delete workerEnv[key];
+    const workerEnv = { ...mediaEnv, SHORTS_TEST_UPLOAD_ID: jobId, SHORTS_TEST_PAUSE_ENCODING: paused ? '1' : '0' };
     const process = fork(workerFixture(), [], { execArgv: [],
       env: workerEnv, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     children.push(process); const messages = []; let errors = ''; process.on('message', message => messages.push(message)); process.stderr.on('data', data => { errors += data; }); process.stdout.resume();

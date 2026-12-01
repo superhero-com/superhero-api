@@ -6,7 +6,7 @@ const { join, isAbsolute } = require('node:path');
   const repo = process.env.SHORTS_TEST_STREAMING_REPO;
   assert.ok(isAbsolute(repo));
   assert.equal(JSON.parse(await readFile(join(repo, 'package.json'), 'utf8')).name, 'superhero-video-streaming');
-  for (const name of ['STREAM_CATALOG_URL', 'STREAM_IPFS_API', 'STREAM_REDIS_URL'])
+  for (const name of ['SUPERHERO_API_URL', 'STREAM_IPFS_API', 'SHORTS_LOCAL_REDIS_URL'])
     assert.equal(new URL(process.env[name]).hostname, '127.0.0.1');
   const { createApp } = require(join(repo, 'dist/app.js'));
   const app = await createApp(false);

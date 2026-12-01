@@ -14,7 +14,7 @@ source coordinator. It depends on the application's TypeORM connection and
 Apply normal API migrations before using it.
 
 Hosted `ShortsTestnetModule.register(true)` uses this module for new uploads and
-requires its S3 configuration. The loopback-only demo serves existing local state. New uploads require the hosted module.
+requires the media storage HTTP adapter (see [configuration](CONFIGURATION.md)). The loopback-only demo serves existing local state. New uploads require the hosted module.
 The hosted API accepts jobs. The standalone ingest service runs the separate Nest
 media worker. It has no HTTP listener, contract signer or IPFS write key.
 
@@ -27,9 +27,11 @@ flowchart LR
   API[Authenticated upload handler] --> Records[PostgreSQL upload records]
   API -->|Short-lived permission| Browser[Creator browser]
   Browser -->|Encrypted video chunks| Objects[Private MinIO / S3]
-  API -->|HEAD verification + small manifest| Objects
+  API -->|Signed HTTPS storage requests| Media[Media storage service]
+  Media -->|Verification + encrypted manifest| Objects
   Records --> Queue[PostgreSQL preparation jobs]
-  Queue --> Worker[Media worker]
+  Queue --> API
+  API <-->|Signed HTTPS claims and completion| Worker[Media worker]
   Objects --> Worker
   Worker --> Draft[Private prepared draft]
   Draft --> Decision[Content approval]
@@ -55,12 +57,14 @@ and derived encryption key, never a bucket credential or the encryption key ring
 
 ## Running the worker
 
-1. Apply API migrations and configure private S3 on the hosted API. Start the API
-   first so it initializes the verified network/contract namespace in PostgreSQL.
-2. Enroll the worker database login for the release as described below. Mount the same
-   public manifest, private bucket prefix and encryption key ring in the ingest service.
-3. Start the worker from the [standalone media deployment guide](https://github.com/superhero-com/superhero-shorts/blob/feat/modular-media/README.md#deploying-to-a-dedicated-media-server).
-   Give it dedicated storage, SQL and moderation credentials.
+1. Apply API migrations, including durable HTTP operation receipts, and configure
+   storage credentials and the encryption ring on the media host. Start its storage
+   endpoint, then the API with the same release and shared service secret.
+2. Keep the enrolled worker SQL login on the API server in
+   `SHORTS_WORKER_DB_CREDENTIALS_JSON`. Media workers use `SUPERHERO_API_URL` and
+   never receive database or API Redis credentials.
+3. Start the ingest service with scoped local storage and moderation credentials,
+   the shared service secret, and media-local Redis for its pending-operation journal.
 4. Check authenticated `/api/shorts/operator/ingestion`: it reports shared queue
    counts, oldest queued age and workers seen within 30 seconds. Test a real upload
    and readiness before routing staging traffic to the new release.
@@ -71,7 +75,7 @@ Extra workers remain idle until capacity is available; they do not increase this
 limit. A refused claim consumes no attempt and is retried on the normal poll.
 
 Workers renew their database lease and cancel IO/FFmpeg on shutdown, refusal or a
-conservative local lease deadline. The deadline starts before the database call,
+conservative local lease deadline. The deadline starts before the HTTP request,
 so a delayed response cannot extend work merely by arriving late. A stuck
 heartbeat does not suppress cancellation. A crash leaves the job recoverable by
 another worker after lease expiry. Lease uncertainty keeps accepted work pending
@@ -258,18 +262,18 @@ Keep connection/resource limits, egress restrictions and content approval separa
 
 | Variable | Value |
 |---|---|
-| `SHORTS_PRIVATE_S3_ENDPOINT` | HTTPS S3 origin, without a bucket, path or credentials |
+| `SHORTS_SERVICE_URL` | Unified HTTPS media origin, without a bucket, path or credentials |
 | `SHORTS_PRIVATE_S3_REGION` | Provider's signing region, such as `us-east-1` |
 | `SHORTS_PRIVATE_S3_BUCKET` | Existing private bucket |
 | `SHORTS_PRIVATE_S3_PREFIX` | Object prefix; default `shorts-private-v1` |
 | `SHORTS_PRIVATE_S3_PATH_STYLE` | `true` by default; use `false` if required by the provider |
-| `SHORTS_PRIVATE_S3_CREDENTIALS_FILE` | Absolute path to an owner-only JSON credential file |
-| `SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE` | Absolute path to an owner-only JSON encryption key ring |
+| `SHORTS_PRIVATE_S3_CREDENTIALS_JSON` | Inline JSON object with the role-specific S3 credentials |
+| `SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON` | Inline JSON object containing the encryption key ring |
 | `SHORTS_PRIVATE_S3_ALLOW_LOOPBACK` | `1` permits loopback HTTP for local tests only; rejected in production |
 
-Mount both secret files with mode `0600`, readable by the process user. Credential
+Inject both JSON values through the API container runtime environment. Credential
 JSON has `accessKeyId`, `secretAccessKey`, and optional `sessionToken`. No ambient
-AWS credential chain is used. The encryption file has `activeKeyId` and a `keys`
+AWS credential chain is used. The encryption JSON has `activeKeyId` and a `keys`
 object mapping key IDs to independently generated 64-character lowercase hex keys
 (32 random bytes each). Never put real secrets in an environment example or Git.
 Up to eight keys may be retained. Configuration is loaded when the module starts.
@@ -277,12 +281,12 @@ Up to eight keys may be retained. Configuration is loaded when the module starts
 AES-256-GCM authenticates each object and binds its key, key ID, length and hash.
 New writes use the active key; reads retain support for older keys. Back up keys
 separately from the bucket. Do not remove a key while any retained object uses it.
-Rotation requires mounting the new ring and restarting users of that ring; it does
+Rotation requires supplying the new ring and restarting users of that ring; it does
 not rewrite old objects. Credential rotation likewise requires a restart.
 
 ## Provider requirements
 
-DevOps supplies the endpoint, region, bucket, addressing mode and mounted credential
+DevOps supplies the endpoint, region, bucket, addressing mode and runtime credential
 paths. The bucket must deny anonymous access, disable public ACLs/policies, and
 use TLS. Allow each API/worker identity only the required prefix and object read /
 conditional-write operations (`s3:GetObject`, `s3:PutObject`). Do not grant bucket

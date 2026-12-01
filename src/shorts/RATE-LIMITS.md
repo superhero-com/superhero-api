@@ -14,9 +14,8 @@ traffic controls, not financial accounting or proof of production capacity.
    An unavailable or full Redis causes controlled 503 responses, never a local
    quota fallback. Restarting Redis or evicting its keys resets traffic budgets.
 2. Generate a dedicated 32-byte random key as 64 lowercase hexadecimal characters
-   in an owner-only file outside Git. Set `SHORTS_RATE_KEY_FILE` to its absolute
-   path. The API process UID must own and read it; symlinks and group/other access
-   are rejected. Mount the **same key** in every API instance. No media worker,
+   outside Git. Set `SHORTS_RATE_KEY` to the value itself through the container
+   runtime environment. Supply the **same key** in every API instance. No media worker,
    publisher, browser or mobile client needs it. Do not reuse a wallet, storage or
    encryption key. Coordinate rotations across instances: rotation resets
    per-client buckets, while deployment-wide budgets remain shared.
@@ -124,7 +123,7 @@ rejected. Apply TLS, connection/header deadlines, origin access restrictions and
 network connection limits at ingress as well.
 
 Admission runs before creating the connection and uses the same private Redis,
-`SHORTS_RATE_KEY_FILE` and explicit proxy policy as HTTP admission. Counts are
+`SHORTS_RATE_KEY` and explicit proxy policy as HTTP admission. Counts are
 scoped to network and contract across API instances. Defaults in
 `shorts-socket.service.ts` are:
 
@@ -169,7 +168,7 @@ upload and writing its private manifest. `SHORTS_CONCURRENT_UPLOADS` is the per-
 (default 2, maximum 8); `SHORTS_SHARED_CONCURRENT_UPLOADS` is the deployment-wide
 ceiling (default 4, maximum 64). Every authenticated wallet has one concurrent
 request across replicas. Reservations use deployment-scoped Redis keys; wallet
-identifiers are HMACed with `SHORTS_RATE_KEY_FILE`. Existing HTTP request/byte
+identifiers are HMACed with `SHORTS_RATE_KEY`. Existing HTTP request/byte
 budgets apply independently.
 
 A lease lasts 30 seconds and renews every 10 seconds, with a conservative local

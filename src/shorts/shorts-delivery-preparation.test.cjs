@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -169,17 +171,18 @@ test('generation HTTP client checks credentials, source binding, metadata bounds
   t.after(async () => { process.env = env; await rm(directory, { recursive: true, force: true }); });
   let status = 200, body = { status: 'ready', sourceKey: f.candidate.sourceKey, prepared: golden.package }, requests = 0, credential = 'e'.repeat(64);
   const base = await server(t, (req, res) => {
-    requests++; assert.equal(req.method, 'POST'); assert.equal(req.headers.authorization, `Bearer ${credential}`);
+    requests++; assert.equal(req.method, 'POST'); serviceAuth.outgoing('http://fixture' + req.url, {method: req.method, headers: req.headers});
     assert.equal(req.url, `/internal/videos/${f.original.id}/generations/${f.record.id}/prepare`);
     res.writeHead(status, status === 302 ? { Location: base + '/redirected' } : {});
     res.end(typeof body === 'string' ? body : JSON.stringify(body));
   });
-  Object.assign(process.env, { NODE_ENV: 'test', SHORTS_STREAM_INTERNAL_URL: base, SHORTS_STREAM_KEY_FILE: join(directory, 'key') });
-  await writeFile(process.env.SHORTS_STREAM_KEY_FILE, credential, { mode: 0o600 });
-  const streaming = new ShortsStreamingService({}, {}, undefined, {});
+  Object.assign(process.env, { NODE_ENV: 'test', SHORTS_SERVICE_URL: base, SHORTS_SERVICE_SECRET: fixtureValue(join(directory, 'key')) });
+  process.env.SHORTS_SERVICE_SECRET = credential;
+  let streaming = new ShortsStreamingService({}, {}, undefined, {});
   t.after(() => streaming.onModuleDestroy());
   assert.deepEqual(await streaming.prepareGeneration(f.candidate.descriptor), validateSourcePackage(f.candidate.descriptor, golden.package));
-  credential = 'f'.repeat(64); await writeFile(process.env.SHORTS_STREAM_KEY_FILE, credential);
+  credential = 'f'.repeat(64); process.env.SHORTS_SERVICE_SECRET = credential;
+  streaming.onModuleDestroy(); streaming = new ShortsStreamingService({}, {}, undefined, {});
   status = 202; assert.equal(await streaming.prepareGeneration(f.candidate.descriptor), undefined);
   status = 200; body = { status: 'ready', sourceKey: golden.sourceKey, prepared: golden.package };
   await assert.rejects(streaming.prepareGeneration(f.candidate.descriptor), /source changed/);
@@ -221,7 +224,7 @@ test('HLS verification streams every file, checks source identity and fails on c
     if ((name || 'original') === corrupt) bytes[0] ^= 1;
     res.write(bytes.subarray(0, 64)); res.end(bytes.subarray(64));
   });
-  Object.assign(process.env, { NODE_ENV: 'test', SHORTS_IPFS_API: base + '/api/v0' }); delete process.env.SHORTS_IPFS_TOKEN_FILE;
+  Object.assign(process.env, { NODE_ENV: 'test', SHORTS_IPFS_API: base + '/api/v0' }); delete process.env.SHORTS_IPFS_TOKEN;
   const media = new ShortsMediaService({}, undefined, { shared: true }, { acquire: async (_actor, signal) => {
     assert.ok(signal instanceof AbortSignal, 'delivery verification opts into cancellable capacity waiting');
     active++; return { signal: new AbortController().signal, release: async () => { active--; } };

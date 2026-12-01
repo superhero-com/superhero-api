@@ -1,3 +1,4 @@
+import { serviceKeys } from './shorts-service-protocol';
 import {
   Body,
   CanActivate,
@@ -11,56 +12,24 @@ import {
   Param,
   Post,
   ServiceUnavailableException,
-  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
-import { timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { ShortsServiceTransport } from './shorts-service-transport';
 import { ShortsService } from './shorts.service';
 import { ShortsPinTransfersService } from './shorts-pin-transfers.service';
 import { shortsStorageScope } from './shorts-runtime-scope';
 import { sourceKey } from './hls-protocol/hls-package';
 
-/** Shared service authentication; each controller keeps its own enablement gate. */
-export async function authenticateStorageControl(
-  context: ExecutionContext,
-  keyFile: string,
-) {
-  const request = context.switchToHttp().getRequest();
-  const authorization = request.headers.authorization;
-  if (
-    request.headers.origin ||
-    typeof authorization !== 'string' ||
-    !/^Bearer [a-f0-9]{64}$/.test(authorization)
-  )
-    throw new UnauthorizedException();
-  const key = (
-    await readFile(keyFile, {
-      encoding: 'utf8',
-      signal: AbortSignal.timeout(5000),
-    })
-  ).trim();
-  if (!/^[a-f0-9]{64}$/.test(key))
-    throw new ServiceUnavailableException('Storage control unavailable');
-  if (!timingSafeEqual(Buffer.from(authorization.slice(7)), Buffer.from(key)))
-    throw new UnauthorizedException();
-  return true;
-}
-
 @Injectable()
 export class ShortsStorageControlGuard implements CanActivate {
   private readonly enabled = process.env.SHORTS_IPFS_EXPIRING_WRITES === 'true';
-  private readonly keyFile = process.env.SHORTS_STORAGE_CONTROL_TOKEN_FILE;
-  constructor() {
-    if (this.enabled && (!this.keyFile || !isAbsolute(this.keyFile)))
-      throw new Error(
-        'Expiring storage requires an absolute SHORTS_STORAGE_CONTROL_TOKEN_FILE',
-      );
+  constructor(private readonly transport: ShortsServiceTransport) {
+    if (this.enabled) serviceKeys();
   }
   async canActivate(context: ExecutionContext) {
     if (!this.enabled) throw new NotFoundException();
-    return authenticateStorageControl(context, this.keyFile!);
+    await this.transport.authenticate(context.switchToHttp().getRequest());
+    return true;
   }
 }
 

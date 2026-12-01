@@ -70,7 +70,7 @@ exports.assembledRealModeration = async (t, f) => {
     }
     const rows = () => owner.query('SELECT id,status,attempts,fence FROM shorts_ingestion WHERE network=$1 AND contract=$2 AND id=ANY($3::text[]) ORDER BY id', [scope.network, scope.contract, jobs.map(job => job.id)]);
     const env = { SHORTS_TEST_REAL_MODERATION: '1', SHORTS_MODERATION_URL: `http://127.0.0.1:${proxy.address().port}`,
-      SHORTS_MODERATION_TOKEN_FILE: credential };
+      SHORTS_MODERATION_TOKEN: (await readFile(credential, 'utf8')).trim() };
     workers.push(createWorker(env)); await workers[0].wait('started');
     await until(() => requests['/inspect'] === 1, 15000);
     workers.push(createWorker(env)); await workers[1].wait('started');

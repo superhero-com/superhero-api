@@ -72,14 +72,14 @@ write switches. The deployed contract's policy remains authoritative.
 
 The API, setup command and publisher must use the same release and policy.
 Their public configuration requires no external mounts by default. Existing
-deployments with custom identities or spending limits can retain the optional
-`SHORTS_DEPLOYMENT_FILE`, `SHORTS_CONTRACT_ARTIFACT` and
-`SHORTS_PUBLISHING_POLICY_FILE` overrides. An invalid override fails instead of
+deployments with custom identities or spending limits can supply complete JSON values through the optional
+`SHORTS_DEPLOYMENT_JSON`, `SHORTS_CONTRACT_ARTIFACT_JSON` and
+`SHORTS_PUBLISHING_POLICY_JSON` overrides. An invalid override fails instead of
 falling back. Remove an override only after reconciling it with the bundled
 identity and enrolled database policy; existing bindings are not rewritten.
 Standalone media services retain their own deployment configuration.
 
-An external `SHORTS_DEPLOYMENT_FILE` must contain this versioned manifest. The node
+An external `SHORTS_DEPLOYMENT_JSON` must contain this versioned manifest. The node
 origin comes from the selected manifest; the API does not silently override it.
 The publisher's optional `SHORTS_PUBLISHER_NODE_URL` must match it exactly.
 HTTPS is required in production. Plain HTTP loopback is accepted only outside
@@ -175,7 +175,7 @@ also use PostgreSQL. [Transaction activity history](RECEIPTS.md) uses PostgreSQL
 for the active contract. Private uploaded media uses
 encrypted S3; hosted content without private shared references blocks startup.
 Configure [shared request limits](RATE-LIMITS.md): hosted instances require the same
-`SHORTS_RATE_KEY_FILE`, the normal Redis connection and explicit `TRUST_PROXY`
+`SHORTS_RATE_KEY`, the normal Redis connection and explicit `TRUST_PROXY`
 addresses/ranges (or no proxy trust for direct access). These guards protect all
 Shorts HTTP routes before controller work and multipart allocation.
 Run the normal API migrations before enabling Shorts. The Shorts migrations create
@@ -188,15 +188,15 @@ not require permission to create or alter it.
 Existing installations replay their contract history once after the coverage migration;
 earnings reports stay marked as catching up until this completes. Keep `DISABLE_MDW_SYNC=false`.
 
-Remote services use HTTPS and separate credentials mounted as files:
+The unified media host uses one HTTPS origin. Credentials are runtime environment
+values; release metadata is bundled in the image. See [configuration and migration](CONFIGURATION.md).
 
 ```dotenv
-SHORTS_IPFS_API=https://services.example.com:8443/api/v0
-SHORTS_IPFS_TOKEN_FILE=/run/secrets/shorts-ipfs-write
-SHORTS_MODERATION_URL=https://services.example.com/moderation
-SHORTS_MODERATION_TOKEN_FILE=/run/secrets/shorts-moderation
-SHORTS_STREAM_INTERNAL_URL=https://services.example.com
-SHORTS_STREAM_KEY_FILE=/run/secrets/shorts-streaming
+SHORTS_IPFS_API=https://ipfs-shorts.prd.service.aepps.com:8443/api/v0
+SHORTS_IPFS_TOKEN=<64-lowercase-hex-characters>
+SHORTS_MODERATION_TOKEN=<64-lowercase-hex-characters>
+SHORTS_SERVICE_URL=https://shorts.superhero.chat
+SHORTS_STREAM_KEY=<64-lowercase-hex-characters>
 ```
 
 These keys belong only in server processes. The isolated media worker also needs
@@ -594,7 +594,7 @@ The standalone `superhero-shorts` images supply FFmpeg and FFprobe for media pro
 
 1. Install this API's normal dependencies (`npm ci` in an independent checkout).
 2. Copy `src/shorts/shorts.env.example` to `.env.shorts-testnet`. Set absolute external paths to the operator-only key, deployment receipt and compiled contract artifact. Never supply creator or viewer private keys to the API.
-3. Run `make start` inside `superhero-ipfs` for one offline Kubo node. For authenticated remote storage, use that repository's `make setup` and deployment guide: set `SHORTS_IPFS_API` to its HTTPS `/api/v0` URL and `SHORTS_IPFS_TOKEN_FILE` to the absolute path of its mounted 64-hex-character key. No endpoint list or credential-mapping JSON is needed. Remote plaintext URLs, missing credentials and redirects are rejected; keys stay server-side and are reloaded per request for rotation. This does not remove this bootstrap's local/testnet restrictions. For direct scanner access in the loopback demo, follow the standalone moderation module's instructions, then configure `SHORTS_MODERATION_URL` and `SHORTS_MODERATION_TOKEN_FILE` on the API. [Scanner setup](https://github.com/superhero-com/superhero-shorts/tree/HEAD/moderation)
+3. Run `make start` inside `superhero-ipfs` for one offline Kubo node. For authenticated remote storage, use that repository's `make setup` and deployment guide: set `SHORTS_IPFS_API` to its HTTPS `/api/v0` URL and `SHORTS_IPFS_TOKEN` to the 64-hex-character runtime secret value. No endpoint list or credential-mapping JSON is needed. Remote plaintext URLs, missing credentials and redirects are rejected; keys stay server-side; restart containers after rotating runtime values. This does not remove this bootstrap's local/testnet restrictions. For direct scanner access in the loopback demo, follow the standalone moderation module's instructions, then configure `SHORTS_SERVICE_URL` and `SHORTS_MODERATION_TOKEN` on the API. [Scanner setup](https://github.com/superhero-com/superhero-shorts/tree/HEAD/moderation)
 4. Run `npm run start:shorts:testnet`.
 5. In the web checkout, run `npm run start:shorts:testnet` and open `http://127.0.0.1:5180/shorts`.
 
@@ -602,7 +602,7 @@ API: `http://127.0.0.1:3334/api/shorts/config`. OpenAPI route listing: `/api/doc
 
 ## Storage configuration migration
 
-Replace `SHORTS_IPFS_APIS` with `SHORTS_IPFS_API` using the retained storage endpoint. Replace `SHORTS_IPFS_CREDENTIALS_FILE` with `SHORTS_IPFS_TOKEN_FILE` pointing directly to that endpoint's existing key. Remove the old variables; startup rejects them to prevent silently switching storage or disabling authentication. Local development may omit the key only for a loopback HTTP/HTTPS endpoint outside production. For a private CA, set `NODE_EXTRA_CA_CERTS` before starting Node.
+Replace `SHORTS_IPFS_APIS` with `SHORTS_IPFS_API` using the retained storage endpoint. Replace `SHORTS_IPFS_CREDENTIALS_FILE` with `SHORTS_IPFS_TOKEN` pointing directly to that endpoint's existing key. Remove the old variables; startup rejects them to prevent silently switching storage or disabling authentication. Local development may omit the key only for a loopback HTTP/HTTPS endpoint outside production. For a private CA, set `NODE_EXTRA_CA_CERTS` before starting Node.
 
 Keep the original storage volume and verify its pin inventory before stopping any old replica. The IPFS repository documents this migration. A second copy, if introduced later, must be managed by the storage infrastructure behind the same API endpoint.
 
@@ -719,7 +719,7 @@ alone does not authorize mainnet startup or publication.
 The Shorts plugin uses the existing middleware sync loop, retry queue and reorg
 handling. Its Nest provider requires `AE_NETWORK_ID`, `mdw.middlewareUrl`, the
 shared SDK node and Shorts node to agree with the reviewed release manifest.
-Changing only `SHORTS_DEPLOYMENT_FILE` cannot redirect the plugin away from the
+Changing only `SHORTS_DEPLOYMENT_JSON` cannot redirect the plugin away from the
 shared indexer. Each API database remains dedicated to its configured network;
 do not reuse an existing index database for another chain.
 
@@ -762,7 +762,7 @@ The contract repository exercises on-chain authorization. The API’s opt-in tes
 ```sh
 SHORTS_TESTNET_E2E=1 \
 SHORTS_TEST_API_URL=https://example.com/api/shorts \
-SHORTS_STREAM_URL=https://example.com \
+SHORTS_SERVICE_URL=https://example.com \
 SHORTS_TEST_VIDEO_ID=your-published-video-id \
 npm run test:shorts
 ```
@@ -782,7 +782,7 @@ Topic suggestions can use the optional JEV adapter below. Operators review and c
 `GET /videos/:id/measurement` endpoint, in addition to `id`, `session`, `seconds`
 and `source`. The player obtains a measured session by passing the SHA-256 hash
 of its browser session in `X-Playback-Viewer`, then obtains the receipt using
-`X-Playback-Token`. The API verifies the receipt with `SHORTS_STREAM_KEY_FILE`
+`X-Playback-Token`. The API verifies the receipt with `SHORTS_STREAM_KEY`
 (the streaming service's internal key). Invalid, expired, differently scoped or
 different-browser receipts return 401 without recording a play; missing verifier
 configuration returns 503. Unsigned legacy events never qualify.
@@ -865,7 +865,7 @@ Run `npm run test:shorts` for offline and disposable integration tests. For live
 
 ```sh
 SHORTS_TESTNET_E2E=1 SHORTS_TESTNET_WRITE_RECEIPTS=1 \
-SHORTS_TEST_API_URL=https://superhero.stream/api/shorts SHORTS_STREAM_URL=https://superhero.stream \
+SHORTS_TEST_API_URL=https://superhero.stream/api/shorts SHORTS_SERVICE_URL=https://superhero.stream \
 SHORTS_TEST_VIDEO_ID="$VIDEO_ID" SHORTS_TEST_PUBLICATION_TX="$PUBLICATION_HASH" \
 SHORTS_TEST_SPONSORED_LIKE_TX="$SPONSORED_OUTER_HASH" node --test src/shorts/shorts.testnet.test.cjs
 ```
@@ -908,12 +908,12 @@ metadata. The streaming service serves short-lived signed playlists and segments
 from immutable IPFS packages. Cache eviction fetches prepared assets again.
 Private creator and review previews require API authorization.
 
-Configure `SHORTS_STREAM_INTERNAL_URL` and `SHORTS_STREAM_KEY_FILE` for private
+Configure `SHORTS_SERVICE_URL` and `SHORTS_STREAM_KEY` for private
 preparation requests. Publication commits a preparation job to the hosted outbox,
 which retries delivery and recovers expired claims. The loopback demo uses its
 SQLite outbox. The default 15-second streaming descriptor cache also bounds how
 quickly a withdrawal reaches cached playback. Testnet playback checks use
-`SHORTS_STREAM_URL` (default `http://127.0.0.1:3335`).
+`SHORTS_SERVICE_URL` (default `http://127.0.0.1:3335`).
 [PostgreSQL publication outbox](STREAMING-OUTBOX.md)
 
 ## Isolated hosted publication
@@ -925,7 +925,7 @@ mined `error` or `revert`. Public sharing and playback still require the settled
 publication journal and a currently eligible video.
 
 
-Hosted API instances no longer accept `SHORTS_OPERATOR_KEY_FILE`. Run the separate
+Hosted API instances no longer accept `SHORTS_OPERATOR_KEY_JSON`. Run the separate
 NestJS publication worker using the same API image and a dedicated database login.
 See [PUBLISHER.md](PUBLISHER.md) for setup, spending limits, key mounts, progress
 responses and recovery. The loopback local demo retains its inline testnet signer.
@@ -962,3 +962,25 @@ rollout/rollback and the separate infrastructure and HTTP-ingress limits.
 and compares them with original/HLS references using a separate read-only storage key.
 
 The fresh contract supports free Likes. Account responses report zero rewards.
+
+## Creator tips
+
+Hosted Shorts expose `tipping: true` in `/api/shorts/config` and a public,
+rate-limited `GET /api/shorts/:id/tips?pending=<comma-separated-tx-hashes>` endpoint.
+The optional pending list accepts at most 20 transaction hashes. The response binds
+`network`, `contract`, `id` and `creator` to `totalTips` (AE), `count`, and
+`indexedHashes`, all from the same aggregate snapshot. Playback eligibility still
+applies to public reads.
+
+Tips use the existing social-tipping SpendTx pipeline and `tips` table. Payloads
+are `TIP_SHORT:<network>:<contract>:<short-id>`; indexing checks the active deployment
+and on-chain creator, rejects zero-value and self tips, and retries unavailable
+chain reads through the existing failed-transaction handling. Withdrawal does not
+erase an earlier creator tip. Replays upsert by transaction hash. The ShortsTips
+migration adds a nullable canonical-transaction relation whose cascade removes
+Shorts tips on reorg, leaving existing post/profile tip records intact. API totals
+also join canonical transactions. New Shorts transfers require the migration on
+both API and indexer databases before client rollout.
+
+Tips are direct transfers to creators. They do not change contract reward balances,
+paid-Like accounting finality, publisher budgets, or contract pause state.

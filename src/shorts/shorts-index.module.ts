@@ -22,6 +22,11 @@ import {
     ShortsSocketService,
     { provide: SHORTS_SOCKET_LIMITS, useValue: shortsSocketLimits },
   ],
-  exports: [ShortsIndexService, ShortsGateway, ShortsCoreModule],
+  exports: [
+    ShortsIndexService,
+    ShortsIndexNetworkService,
+    ShortsGateway,
+    ShortsCoreModule,
+  ],
 })
 export class ShortsIndexModule {}

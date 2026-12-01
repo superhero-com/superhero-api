@@ -18,7 +18,7 @@ import {
 import { shortsContractPolicy, shortsVideo } from './shorts-contract-policy';
 import { shortsInnerContractCall } from './shorts-contract-call';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { shortsJsonValue } from './shorts-environment';
 import { LocalState, ShortRecord } from './shorts.types';
 import { ShortsStoreService, SHORTS_DATA_DIR } from './shorts-store.service';
 import { ShortsWorkQueueService } from './shorts-work-queue.service';
@@ -113,21 +113,30 @@ export class ShortsChainService
   }
   async onModuleInit() {
     assertShortsEnvironment();
-    const { SHORTS_OPERATOR_KEY_FILE } = process.env;
-    if (this.sharedReceipts && SHORTS_OPERATOR_KEY_FILE)
-      throw new Error('Mount the operator key only in the isolated publisher');
+    const { SHORTS_OPERATOR_KEY_JSON } = process.env;
+    if (this.sharedReceipts && SHORTS_OPERATOR_KEY_JSON)
+      throw new Error(
+        'Provide the operator key only to the isolated publisher',
+      );
     if (process.env.NODE_ENV === 'production' && !this.sharedReceipts)
       throw new Error('Hosted Shorts require shared publishing');
-    if (!this.sharedReceipts && !SHORTS_OPERATOR_KEY_FILE)
+    if (!this.sharedReceipts && !SHORTS_OPERATOR_KEY_JSON)
       throw new Error('Missing local testnet operator key');
     const deployment = await loadShortsRelease();
+    if (deployment.network === 'ae_mainnet' && !this.sharedReceipts)
+      throw new Error(
+        'Mainnet requires hosted Shorts with an isolated publisher',
+      );
     this.artifact = await loadShortsArtifact(deployment);
     this.release = deployment;
     const localAccount = this.sharedReceipts
       ? undefined
       : new AccountMemory(
-          JSON.parse(await readFile(SHORTS_OPERATOR_KEY_FILE, 'utf8'))
-            .secretKey,
+          shortsJsonValue(
+            SHORTS_OPERATOR_KEY_JSON,
+            'SHORTS_OPERATOR_KEY_JSON',
+            4096,
+          ).secretKey,
         );
     this.operator = localAccount || { address: deployment.operator };
     if (deployment.operator !== this.operator.address)
@@ -176,7 +185,7 @@ export class ShortsChainService
       (await this.readNode(() => this.sdk.api.getStatus())).networkId !==
       this.release.network
     )
-      throw new Error('Refusing non-testnet transaction');
+      throw new Error('Node network does not match the Shorts release');
   }
   serial<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     return this.work.run(fn, signal);

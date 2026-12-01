@@ -34,7 +34,7 @@ export async function storageInventoryConfig(
     NODE_ENV: env.NODE_ENV,
     ENABLE_SHORTS: env.ENABLE_SHORTS,
     AE_NETWORK_ID: env.AE_NETWORK_ID,
-    SHORTS_DEPLOYMENT_FILE: env.SHORTS_DEPLOYMENT_FILE,
+    SHORTS_DEPLOYMENT_JSON: env.SHORTS_DEPLOYMENT_JSON,
     SHORTS_PRIVATE_S3_PREFIX: env.SHORTS_PRIVATE_S3_PREFIX,
   });
   const storage = await privateBucketConfig(env);

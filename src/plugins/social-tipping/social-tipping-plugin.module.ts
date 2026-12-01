@@ -18,6 +18,13 @@ import { TokensModule } from '@/tokens/tokens.module';
     AeModule,
     AccountModule,
     TokensModule,
+    ...(process.env.ENABLE_SHORTS === 'true'
+      ? [
+          import('../../shorts/shorts-tips.module').then((m) => ({
+            module: m.ShortsTipsModule,
+          })),
+        ]
+      : []),
   ],
   providers: [
     SocialTippingTransactionProcessorService,

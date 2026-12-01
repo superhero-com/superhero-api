@@ -5,7 +5,7 @@ import {
   LikeSponsorConfig,
   likeSponsorConfig,
 } from './shorts-like-sponsorship.config';
-import { shortsConfigJson } from './shorts-release';
+import { shortsJsonValue } from './shorts-environment';
 import { likeSponsorshipPolicy } from './shorts-like-sponsorship-transaction';
 
 type Credentials = Record<'api' | 'signer', { role: string; password: string }>;
@@ -18,8 +18,8 @@ export class ShortsLikeSponsorSetupService {
   private async configuration(env: NodeJS.ProcessEnv) {
     if (
       env.SHORTS_LIKE_SPONSOR_ENABLED !== 'false' ||
-      env.SHORTS_LIKE_SPONSOR_KEY_FILE ||
-      env.SHORTS_OPERATOR_KEY_FILE
+      env.SHORTS_LIKE_SPONSOR_KEY_JSON ||
+      env.SHORTS_OPERATOR_KEY_JSON
     )
       throw new Error(
         'Setup requires admission disabled and no chain signing keys',
@@ -29,9 +29,10 @@ export class ShortsLikeSponsorSetupService {
 
   async setup(env: NodeJS.ProcessEnv = process.env) {
     const config = await this.configuration(env);
-    const credentials = await shortsConfigJson(
-      env.SHORTS_LIKE_SPONSOR_ROLES_FILE,
-      true,
+    const credentials = shortsJsonValue(
+      env.SHORTS_LIKE_SPONSOR_ROLES_JSON,
+      'SHORTS_LIKE_SPONSOR_ROLES_JSON',
+      4096,
     );
     return this.enroll(config, credentials);
   }

@@ -1,3 +1,5 @@
+const serviceAuth = require('./testing/service-auth.cjs'); serviceAuth.install();
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 const { ShortsMetadata, ShortsStreamingOutbox } = require('./testing/schema-migrations.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
@@ -71,7 +73,7 @@ test('shared playback outbox: atomic publication, independent dispatchers and cr
     const store = new Proxy({}, { get() { throw new Error('Unexpected local state access'); } });
     return new ShortsStreamingService(store, { demoAutoApprove: false }, records, db === one ? a : b, 30000, {acknowledge: async () => {}});
   }
-  Object.assign(process.env, { SHORTS_STREAM_INTERNAL_URL: 'http://127.0.0.1:3337', SHORTS_STREAM_KEY_FILE: key });
+  Object.assign(process.env, { SHORTS_SERVICE_URL: 'http://127.0.0.1:3337', SHORTS_SERVICE_SECRET: fixtureValue(key) });
 
   await t.test('publication and its job commit or roll back together; unrelated edits do not reschedule', async () => {
     const s = await scope(), id = await video(s, undefined, false);
@@ -147,7 +149,7 @@ test('shared playback outbox: atomic publication, independent dispatchers and cr
     assert.equal((await job(s, id)).ready, true);
     await next.dispatch(); assert.equal(calls.length, 4);
     assert.equal(calls[0].init.body, undefined); assert.equal(calls[0].init.redirect, 'error');
-    assert.equal(calls[0].init.headers.Authorization, `Bearer ${'a'.repeat(64)}`);
+    serviceAuth.outgoing(calls[0].url, calls[0].init);
     await next.onModuleDestroy(); global.fetch = originalFetch;
   });
   await t.test('a killed dispatcher is recovered after its lease without losing accepted work', async () => {
@@ -173,7 +175,7 @@ test('shared playback outbox: atomic publication, independent dispatchers and cr
       cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe'], env: {
         PATH: process.env.PATH, TS_NODE_TRANSPILE_ONLY: 'true', DOTENV_CONFIG_PATH: '/dev/null',
         OUTBOX_TEST_DB: JSON.stringify({ ...options, migrations: [] }), OUTBOX_TEST_CONTRACT: s.contract,
-        SHORTS_STREAM_INTERNAL_URL: endpoint, SHORTS_STREAM_KEY_FILE: key,
+        SHORTS_SERVICE_ENVIRONMENT: 'test', SHORTS_SERVICE_URL: endpoint, SHORTS_SERVICE_SECRET: fixtureValue(key),
       },
     });
     let timer;
@@ -181,11 +183,11 @@ test('shared playback outbox: atomic publication, independent dispatchers and cr
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Dispatch deadline')), 12000); })]); }
     finally { clearTimeout(timer); }
     assert.equal((await job(s, id)).ready, false); child.kill('SIGKILL'); await once(child, 'exit'); child = undefined;
-    await pause(1100); process.env.SHORTS_STREAM_INTERNAL_URL = endpoint;
+    await pause(1100); process.env.SHORTS_SERVICE_URL = endpoint;
     const replacement = runtime(s, two); await replacement.dispatch(); await replacement.onModuleDestroy();
     assert.equal((await job(s, id)).ready, true); assert.equal(requests, 2, 'at-least-once dispatch repeats the idempotent prepare request');
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); server = undefined;
-    process.env.SHORTS_STREAM_INTERNAL_URL = 'http://127.0.0.1:3337';
+    process.env.SHORTS_SERVICE_URL = 'http://127.0.0.1:3337';
   });
   await t.test('shutdown aborts active IO; database failure cannot create a false ready result', async () => {
     const s = await scope(), id = await video(s); let started;
@@ -202,7 +204,7 @@ test('shared playback outbox: atomic publication, independent dispatchers and cr
   await t.test('bootstrap verifies the deployment and retains pending publications without scanning local storage', async () => {
     const s = await scope(), id = await video(s);
     await assert.rejects(a.verify(s, 'b'.repeat(64)), { status: 503 });
-    delete process.env.SHORTS_STREAM_INTERNAL_URL;
+    delete process.env.SHORTS_SERVICE_URL; delete process.env.SHORTS_SERVICE_SECRET;
     const boot = runtime(s); await boot.initialize(); boot.start(); await boot.onModuleDestroy();
     assert.ok(await job(s, id), 'disabled delivery retains work until an endpoint is configured');
   });
@@ -219,7 +221,7 @@ test('dispatch deadline covers both metadata reads and HTTP; no late ready ackno
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { process.env = env; server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true, force: true }); });
-  Object.assign(process.env, { SHORTS_STREAM_INTERNAL_URL: `http://127.0.0.1:${server.address().port}`, SHORTS_STREAM_KEY_FILE: key });
+  Object.assign(process.env, { SHORTS_SERVICE_URL: `http://127.0.0.1:${server.address().port}`, SHORTS_SERVICE_SECRET: fixtureValue(key) });
   for (const mode of ['before-request', 'after-response']) {
     let claimed = false, settled = 0, reads = 0;
     const record = { ...require('./testing/original-record.cjs').originalRecord('fixture'), publication: 'published', moderation: 'approved', safety: { status: 'no_flags' } };

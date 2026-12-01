@@ -1,3 +1,4 @@
+const { fixtureValue } = require('./test-support/environment-values.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -20,25 +21,26 @@ async function fixture(t, handler) {
   return { service, server };
 }
 
-test('private object configuration requires explicit secure endpoints and owner-only secrets', async t => {
+test('private object configuration requires one secure origin and bounded inline secrets', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'shorts-s3-config-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const credentials = join(dir, 'credentials.json'), keys = join(dir, 'keys.json');
   await writeFile(credentials, JSON.stringify({ accessKeyId: 'only-test', secretAccessKey: 'only-test-secret' }), { mode: 0o600 });
   await writeFile(keys, JSON.stringify({ activeKeyId: 'v1', keys: { v1: randomBytes(32).toString('hex') } }), { mode: 0o600 });
-  const env = { SHORTS_PRIVATE_S3_ENDPOINT: 'https://private.example.com', SHORTS_PRIVATE_S3_REGION: 'us-east-1',
-    SHORTS_PRIVATE_S3_BUCKET: 'private-shorts', SHORTS_PRIVATE_S3_CREDENTIALS_FILE: credentials, SHORTS_PRIVATE_ENCRYPTION_KEYS_FILE: keys };
+  const env = { SHORTS_SERVICE_URL: 'https://private.example.com', SHORTS_PRIVATE_S3_REGION: 'us-east-1',
+    SHORTS_PRIVATE_S3_BUCKET: 'private-shorts', SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue(credentials), SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue(keys) };
   const valid = await privateObjectConfig(env); assert.equal(valid.keys.v1.length, 32); assert.equal(valid.forcePathStyle, true);
   for (const endpoint of ['http://private.example.com', 'https://user:password@private.example.com', 'https://private.example.com/path', 'https://private.example.com/?x=1', 'http://127.0.0.1:9000'])
-    await assert.rejects(privateObjectConfig({ ...env, SHORTS_PRIVATE_S3_ENDPOINT: endpoint }));
-  const local = { ...env, SHORTS_PRIVATE_S3_ENDPOINT: 'http://127.0.0.1:9000', SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1' };
+    await assert.rejects(privateObjectConfig({ ...env, SHORTS_SERVICE_URL: endpoint }));
+  const local = { ...env, SHORTS_SERVICE_URL: 'http://127.0.0.1:9000', SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1' };
   assert.equal((await privateObjectConfig(local)).endpoint, 'http://127.0.0.1:9000');
   await assert.rejects(privateObjectConfig({ ...local, NODE_ENV: 'production' }));
   await assert.rejects(privateObjectConfig({ ...env, SHORTS_PRIVATE_S3_PATH_STYLE: 'typo' }));
   await assert.rejects(privateObjectConfig({ ...env, SHORTS_PRIVATE_S3_PREFIX: '../outside' }));
-  await assert.rejects(privateObjectConfig({ ...env, SHORTS_PRIVATE_S3_CREDENTIALS_FILE: '' }));
-  await chmod(keys, 0o644); await assert.rejects(privateObjectConfig(env), /owner-only/); await chmod(keys, 0o600);
-  await writeFile(credentials, '{"secretAccessKey":"do-not-log-this"');
-  await assert.rejects(privateObjectConfig(env), error => !error.message.includes('do-not-log-this') && /secret JSON/.test(error.message));
+  await assert.rejects(privateObjectConfig({ ...env, SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue('') }));
+  assert.equal(valid.uploadEndpoint, valid.endpoint);
+  await assert.rejects(privateObjectConfig({ ...env, SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: keys }), /JSON/);
+  env.SHORTS_PRIVATE_S3_CREDENTIALS_JSON = '{"secretAccessKey":"do-not-log-this"';
+  await assert.rejects(privateObjectConfig(env), error => !error.message.includes('do-not-log-this') && /JSON/.test(error.message));
 });
 
 test('private reads reject scope/size/path mistakes before making a request', async t => {

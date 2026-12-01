@@ -43,10 +43,10 @@ sequenceDiagram
    in the proxy. Apply ingress rate/concurrency limits and a maximum object body
    of 1 MiB + 36 bytes to browser PUT traffic. Do not apply this small cap to
    internal worker output writes, which can be larger.
-3. Set `SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT=https://uploads.example.com` on the API.
-   This must reach the **same bucket** as `SHORTS_PRIVATE_S3_ENDPOINT`, which can
-   remain an internal endpoint. Region and path-style settings must agree. Only
-   the API needs the public signing origin; workers keep their private endpoint.
+3. Set `SHORTS_SERVICE_URL=https://shorts.superhero.chat` on the API.
+   The unified ingress routes both API storage requests and browser uploads to the
+   same private bucket. The origin must be reachable by the browser and API.
+   Region and path-style settings must agree; workers retain their private endpoint.
 4. Allow the website's exact origin in the bucket/provider CORS configuration.
    Allow `PUT`, and request headers `Content-Type`, `Cache-Control`,
    `If-None-Match`, `x-amz-checksum-sha256`. Allow normal preflight `OPTIONS`
