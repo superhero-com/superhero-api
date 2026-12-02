@@ -10,6 +10,7 @@ import {
   Module,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   Post,
   RawBodyRequest,
   Req,
@@ -23,6 +24,7 @@ import { loadShortsRelease, ShortsRelease } from './shorts-release';
 import { shortsWorkerCredentials } from './shorts-worker.config';
 import { ShortsServiceModule } from './shorts-service.module';
 import { ShortsServiceTransport } from './shorts-service-transport';
+import { ShortsAvailabilityService } from './shorts-availability.service';
 
 const actions = new Set([
   'verify',
@@ -42,17 +44,21 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
   private ready = false;
   private pool?: ShortsDatabaseService;
   private release!: ShortsRelease;
-  constructor(private readonly primary: ShortsDatabaseService) {}
+  constructor(
+    private readonly primary: ShortsDatabaseService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {}
   async onModuleInit() {
     try {
       await this.initialize();
       this.ready = true;
     } catch {
       this.ready = false;
+      this.availability?.disable();
       await this.pool?.onModuleDestroy().catch(() => {});
       this.pool = undefined;
       this.logger.warn(
-        'Shorts media worker disabled: check SHORTS_WORKER_DB_CREDENTIALS_JSON, database login enrollment and worker migrations, then restart. The API will continue; worker operations return 503',
+        'Shorts disabled: check SHORTS_WORKER_DB_CREDENTIALS_JSON, database login enrollment and worker migrations, then restart. The API will continue; Shorts operations return 503',
       );
     }
   }
@@ -114,6 +120,7 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
     };
   }
   async run(request: any) {
+    this.availability?.assertAvailable();
     if (!this.ready || !this.pool?.isInitialized)
       throw new ServiceUnavailableException('Shorts media worker unavailable');
     if (

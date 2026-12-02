@@ -9,6 +9,7 @@ const { ShortsDatabaseService } = require('./shorts-database.service');
 const { ShortsWorkerCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
 const { ShortsServiceTransport } = require('./shorts-service-transport');
 const { loadShortsRelease } = require('./shorts-release');
+const { ShortsAvailabilityService } = require('./shorts-availability.service');
 
 class ProbeController { probe() { return { ok: true }; } }
 Controller('startup-probe')(ProbeController);
@@ -45,7 +46,8 @@ for (const failure of ['missing', 'malformed', 'primary-login', 'connect', 'auth
       return [{ result: { verified: true } }];
     });
     const primary = new DataSource({ type: 'postgres', host: '127.0.0.1', username: 'api_owner' });
-    const coordinator = new ShortsWorkerCoordinator(primary);
+    const availability = new ShortsAvailabilityService();
+    const coordinator = new ShortsWorkerCoordinator(primary, availability);
     class TestModule {}
     Module({ controllers: [ProbeController, ShortsWorkerApiController], providers: [
       { provide: ShortsWorkerCoordinator, useValue: coordinator },
@@ -58,6 +60,7 @@ for (const failure of ['missing', 'malformed', 'primary-login', 'connect', 'auth
       await app.listen(0, '127.0.0.1');
       const origin = await app.getUrl();
       assert.equal((await fetch(origin + '/startup-probe')).status, 200);
+      assert.equal(availability.available, !failure);
       const request = { operationId: randomUUID(), action: 'verify', data: {
         network: release.network, contract: release.contract, sourceHash: release.sourceHash,
       } };

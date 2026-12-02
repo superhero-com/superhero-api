@@ -123,12 +123,14 @@ Shorts providers or background jobs start. Other API features remain available.
 Correct the settings and restart the API to enable Shorts.
 
 If the configured worker database login is absent, not enrolled, cannot connect,
-or fails the worker schema checks, only media worker operations are disabled.
-Authenticated calls to `/api/shorts/internal/worker/v1/operations` return 503;
-the API remains running. A failed worker pool is closed, and no fallback to the
+or fails the worker schema checks, hosted Shorts becomes unavailable. Public Shorts
+routes and authenticated media operations return 503, socket admission is denied,
+and hosted processing jobs do not start; the rest of the API remains running. A failed worker pool is closed, and no fallback to the
 API's database authority is allowed. Correct the login, enrollment or migrations
 and restart to restore worker operations. Existing jobs remain stored for retry.
-This does not bypass release, contract identity or other configured dependency checks.
+Hosted publication, upload, analytics and delivery readiness failures use the same
+disabled state. They cannot enable partially initialized processing. Release and
+contract identity checks remain enforced.
 Browser origins are open. Wallet challenges and sessions are scoped to the
 request's `Origin`; native clients send their configured website origin too.
 `SHORTS_WEB_ORIGIN` is not required. Shorts rate limits reuse the API's normal client-IP handling; there is no separate

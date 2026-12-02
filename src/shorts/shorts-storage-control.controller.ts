@@ -1,3 +1,4 @@
+import { ShortsAvailabilityService } from './shorts-availability.service';
 import { serviceKeys } from './shorts-service-protocol';
 import {
   Body,
@@ -23,12 +24,16 @@ import { sourceKey } from './hls-protocol/hls-package';
 @Injectable()
 export class ShortsStorageControlGuard implements CanActivate {
   private readonly enabled = process.env.SHORTS_IPFS_EXPIRING_WRITES === 'true';
-  constructor(private readonly transport: ShortsServiceTransport) {
+  constructor(
+    private readonly transport: ShortsServiceTransport,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {
     if (this.enabled) serviceKeys();
   }
   async canActivate(context: ExecutionContext) {
     if (!this.enabled) throw new NotFoundException();
     await this.transport.authenticate(context.switchToHttp().getRequest());
+    this.availability?.assertAvailable();
     return true;
   }
 }

@@ -3,6 +3,7 @@ import {
   Injectable,
   OnApplicationBootstrap,
   BeforeApplicationShutdown,
+  Optional,
 } from '@nestjs/common';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
@@ -10,6 +11,7 @@ import type { Request } from 'express';
 import Redis from 'ioredis';
 import { SHORTS_RATE_CONFIG, ShortsRateConfig } from './shorts-rate.config';
 import { ShortsIndexService } from './shorts-index.service';
+import { ShortsAvailabilityService } from './shorts-availability.service';
 
 export const SHORTS_SOCKET_LIMITS = Symbol('SHORTS_SOCKET_LIMITS');
 export const shortsSocketLimits = {
@@ -92,6 +94,7 @@ export class ShortsSocketService
     @Inject(SHORTS_RATE_CONFIG) private readonly config: ShortsRateConfig,
     private readonly index: ShortsIndexService,
     @Inject(SHORTS_SOCKET_LIMITS) readonly limits: ShortsSocketLimits,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {
     this.redis = new Redis({
       ...config.redis,
@@ -121,7 +124,12 @@ export class ShortsSocketService
     }
   }
   healthy() {
-    return !this.stopped && !this.unavailable && this.redis.status === 'ready';
+    return (
+      this.availability?.available !== false &&
+      !this.stopped &&
+      !this.unavailable &&
+      this.redis.status === 'ready'
+    );
   }
   private async execute<T>(operation: () => Promise<T>) {
     if (!this.healthy() || this.pending.size >= 32)
