@@ -146,8 +146,8 @@ export class RoomsController {
 
   /**
    * Issue a single-use nonce for the room-mute signed write. Reuses the shared
-   * challenge table (per-address pending cap applies); intent is distinguished by
-   * the message the client rebuilds and signs (see `room-mute.message.ts`).
+   * challenge table; intent is distinguished by the message the client rebuilds
+   * and signs (see `room-mute.message.ts`).
    */
   @Post(':saleAddress/mute/challenge')
   @ApiOperation({ operationId: 'requestRoomMuteChallenge' })

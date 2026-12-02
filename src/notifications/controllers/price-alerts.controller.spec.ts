@@ -74,7 +74,6 @@ describe('PriceAlertsController (HTTP)', () => {
           provide: notificationsConfig.KEY,
           useValue: {
             challengeTtlMs: 300_000,
-            challengeMaxPendingPerAddress: 5,
           },
         },
         { provide: FeedSessionService, useValue: sessions },
