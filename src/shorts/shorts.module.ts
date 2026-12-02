@@ -20,7 +20,13 @@ import { ShortsLabelsService } from './shorts-labels.service';
 import { ShortsAuthService } from './shorts-auth.service';
 import { ShortsAuthGuard } from './shorts-auth.guard';
 import { ShortsUploadInterceptor } from './shorts-upload.interceptor';
-import { DynamicModule, Module } from '@nestjs/common';
+import {
+  DynamicModule,
+  MiddlewareConsumer,
+  Module,
+  NestModule,
+} from '@nestjs/common';
+import { ShortsOriginMiddleware } from './shorts-origin.middleware';
 import { ShortsCoreModule } from './shorts-core.module';
 import { ShortsController } from './shorts.controller';
 import { ShortsService } from './shorts.service';
@@ -97,7 +103,10 @@ import { ShortsLikeSponsorshipService } from './shorts-like-sponsorship.service'
     ShortsHostingService,
   ],
 })
-export class ShortsTestnetModule {
+export class ShortsTestnetModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(ShortsOriginMiddleware).forRoutes(ShortsController);
+  }
   static async register(
     indexed = false,
     options: { operationsOnly?: boolean } = {},

@@ -7,6 +7,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { randomBytes, createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { ShortsStoreService } from './shorts-store.service';
 import { ShortsChainService } from './shorts-chain.service';
 import { verifyAeAddressSignature } from '../profile/services/profile-signature.util';
@@ -17,6 +18,7 @@ import {
 
 @Injectable()
 export class ShortsAuthService {
+  private readonly requestOrigin = new AsyncLocalStorage<string>();
   readonly connectedWalletAccess: boolean;
   constructor(
     private readonly store: ShortsStoreService,
@@ -32,9 +34,27 @@ export class ShortsAuthService {
   get shared() {
     return !!this.sessions;
   }
+  withOrigin<T>(raw: string, work: () => T): T {
+    try {
+      const origin = new URL(raw);
+      if (
+        raw.length > 256 ||
+        origin.origin !== raw ||
+        !['http:', 'https:'].includes(origin.protocol) ||
+        origin.username ||
+        origin.password
+      )
+        throw new Error();
+    } catch {
+      throw new BadRequestException('Invalid Shorts request origin');
+    }
+    return this.requestOrigin.run(raw, work);
+  }
   private scope(): ShortsAuthScope {
     const origin = new URL(
-      process.env.SHORTS_WEB_ORIGIN || 'http://127.0.0.1:5180',
+      this.requestOrigin.getStore() ||
+        process.env.SHORTS_WEB_ORIGIN ||
+        'http://127.0.0.1:5180',
     );
     if (
       origin.username ||
@@ -42,15 +62,9 @@ export class ShortsAuthService {
       origin.search ||
       origin.hash ||
       origin.pathname !== '/' ||
-      !(
-        origin.protocol === 'https:' ||
-        (origin.protocol === 'http:' &&
-          ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname))
-      )
+      !['http:', 'https:'].includes(origin.protocol)
     )
-      throw new Error(
-        'SHORTS_WEB_ORIGIN must be an HTTPS origin or a local development origin',
-      );
+      throw new Error('Invalid Shorts authentication origin');
     return {
       ...shortsRuntimeScope(this.chain),
       origin: origin.origin,
