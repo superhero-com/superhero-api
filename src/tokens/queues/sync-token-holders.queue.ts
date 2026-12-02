@@ -41,35 +41,14 @@ export class SyncTokenHoldersQueue {
     this.logger.log(`SyncTokenHoldersQueue->started:${saleAddress}`);
 
     const runningSync = this.inFlightSyncs.get(saleAddress);
-    if (runningSync) {
-      const runningSince =
-        this.inFlightStartedAt.get(saleAddress) ?? Date.now();
+    const runningFor =
+      Date.now() - (this.inFlightStartedAt.get(saleAddress) ?? Date.now());
+    // Past the lock TTL the sync is presumed hung, and its Redis lock is gone.
+    if (runningSync && runningFor < this.tokenHoldersLockService.lockTtlMs) {
       this.logger.warn(
-        `SyncTokenHoldersQueue->join-inflight:${saleAddress} (${Date.now() - runningSince}ms running)`,
+        `SyncTokenHoldersQueue->join-inflight:${saleAddress} (${runningFor}ms running)`,
       );
-      let joinTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          runningSync,
-          new Promise<void>((_, reject) => {
-            joinTimeoutHandle = setTimeout(
-              () =>
-                reject(
-                  new Error(
-                    `SyncTokenHoldersQueue join-inflight timeout after ${this.jobTimeoutMs}ms`,
-                  ),
-                ),
-              this.jobTimeoutMs,
-            );
-          }),
-        ]);
-      } catch (joinError: any) {
-        this.inFlightSyncs.delete(saleAddress);
-        this.inFlightStartedAt.delete(saleAddress);
-        throw joinError;
-      } finally {
-        if (joinTimeoutHandle) clearTimeout(joinTimeoutHandle);
-      }
+      await this.withJobTimeout(runningSync, 'join-inflight timeout');
       return;
     }
 
@@ -81,44 +60,37 @@ export class SyncTokenHoldersQueue {
     }
 
     const startedAt = Date.now();
+    // Released when the sync settles, not when this job times out, so the
+    // job's retry joins the running sync instead of starting a second one.
     const syncPromise = this.tokenService
       .loadAndSaveTokenHoldersFromMdw(saleAddress)
-      .finally(() => {
+      .finally(async () => {
         if (this.inFlightSyncs.get(saleAddress) === syncPromise) {
           this.inFlightSyncs.delete(saleAddress);
           this.inFlightStartedAt.delete(saleAddress);
+        }
+        const released = await this.tokenHoldersLockService.releaseLock(
+          saleAddress,
+          lockOwnerToken,
+        );
+        if (!released) {
+          this.logger.warn(
+            `SyncTokenHoldersQueue->lock-release-missed:${saleAddress}`,
+          );
         }
       });
 
     this.inFlightSyncs.set(saleAddress, syncPromise);
     this.inFlightStartedAt.set(saleAddress, startedAt);
 
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        syncPromise,
-        new Promise((_, reject) => {
-          timeoutHandle = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `SyncTokenHoldersQueue timeout after ${this.jobTimeoutMs}ms`,
-                ),
-              ),
-            this.jobTimeoutMs,
-          );
-        }),
-      ]);
+      await this.withJobTimeout(syncPromise, 'timeout');
       const durationMs = Date.now() - startedAt;
       recordSyncTokenHoldersDuration(durationMs);
       this.logger.debug(
         `SyncTokenHoldersQueue->completed:${saleAddress} (${durationMs}ms)`,
       );
     } catch (error: any) {
-      if (this.inFlightSyncs.get(saleAddress) === syncPromise) {
-        this.inFlightSyncs.delete(saleAddress);
-        this.inFlightStartedAt.delete(saleAddress);
-      }
       if (error instanceof RetryableTokenHoldersSyncError) {
         this.logger.warn(
           `SyncTokenHoldersQueue->retry-scheduled:${saleAddress} in ${error.retryDelayMs}ms`,
@@ -144,19 +116,31 @@ export class SyncTokenHoldersQueue {
         error.stack,
       );
       throw error;
+    }
+  }
+
+  private async withJobTimeout(
+    promise: Promise<unknown>,
+    label: string,
+  ): Promise<void> {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        promise,
+        new Promise<void>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `SyncTokenHoldersQueue ${label} after ${this.jobTimeoutMs}ms`,
+                ),
+              ),
+            this.jobTimeoutMs,
+          );
+        }),
+      ]);
     } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-      const released = await this.tokenHoldersLockService.releaseLock(
-        saleAddress,
-        lockOwnerToken,
-      );
-      if (!released) {
-        this.logger.warn(
-          `SyncTokenHoldersQueue->lock-release-missed:${saleAddress}`,
-        );
-      }
+      if (timeoutHandle) clearTimeout(timeoutHandle);
     }
   }
 }

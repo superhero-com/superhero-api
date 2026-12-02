@@ -7,7 +7,7 @@ import Redis from 'ioredis';
 export class TokenHoldersLockService implements OnModuleDestroy {
   private readonly logger = new Logger(TokenHoldersLockService.name);
   private readonly redis = new Redis(REDIS_CONFIG);
-  private readonly lockTtlMs = Number(
+  readonly lockTtlMs = Number(
     process.env.SYNC_TOKEN_HOLDERS_LOCK_TTL_MS || 240_000,
   );
 
@@ -33,6 +33,21 @@ export class TokenHoldersLockService implements OnModuleDestroy {
     }
 
     return ownerToken;
+  }
+
+  /** True for the first caller per token in each `intervalMs` window. */
+  async claimRefresh(
+    saleAddress: string,
+    intervalMs: number,
+  ): Promise<boolean> {
+    const result = await this.redis.set(
+      `throttle:syncTokenHolders:${saleAddress}`,
+      '1',
+      'PX',
+      intervalMs,
+      'NX',
+    );
+    return result === 'OK';
   }
 
   async releaseLock(saleAddress: string, ownerToken: string): Promise<boolean> {
