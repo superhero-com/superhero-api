@@ -1,4 +1,9 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
+  Optional,
   Inject,
   Injectable,
   OnModuleInit,
@@ -19,10 +24,17 @@ export class ShortsIndexNetworkService implements OnModuleInit {
   constructor(
     @Inject(ShortsDatabaseService) private readonly db: DataSource,
     private readonly chain: ShortsChainService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
 
-  onModuleInit() {
-    return this.ensure();
+  async onModuleInit() {
+    await shortsStartup(
+      this.availability,
+      'ShortsIndexNetworkService',
+      async () => {
+        return this.ensure();
+      },
+    );
   }
 
   async ensure() {

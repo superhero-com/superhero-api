@@ -1,4 +1,9 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
+  Optional,
   Inject,
   Injectable,
   OnModuleDestroy,
@@ -33,6 +38,7 @@ export class ShortsServiceTransport implements OnModuleDestroy, OnModuleInit {
   private connecting: Promise<void>;
   constructor(
     @Inject(SHORTS_SERVICE_TRANSPORT) readonly config: ServiceTransportConfig,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {
     this.redis = new Redis({
       ...config.redis,
@@ -49,8 +55,19 @@ export class ShortsServiceTransport implements OnModuleDestroy, OnModuleInit {
     void this.connecting.catch(() => {});
   }
   async onModuleInit() {
-    await this.connecting;
-    await this.redis.ping();
+    await shortsStartup(
+      this.availability,
+      'ShortsServiceTransport',
+      async () => {
+        try {
+          await this.connecting;
+          await this.redis.ping();
+        } catch (error) {
+          this.redis.disconnect();
+          throw error;
+        }
+      },
+    );
   }
   onModuleDestroy() {
     this.redis.disconnect();

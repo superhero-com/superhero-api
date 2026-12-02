@@ -27,7 +27,8 @@ Public release, contract artifact and publishing policy are bundled in the API
 image and selected by `AE_NETWORK_ID`. Normally omit overrides entirely. For a
 separately reviewed release or custom limits, provide complete JSON objects in
 `SHORTS_DEPLOYMENT_JSON`, `SHORTS_CONTRACT_ARTIFACT_JSON` and
-`SHORTS_PUBLISHING_POLICY_JSON`. Invalid overrides fail startup. Selecting a
+`SHORTS_PUBLISHING_POLICY_JSON`. Invalid overrides disable the optional Shorts
+feature in the API and fail startup in standalone workers. Selecting a
 bundled mainnet release enables hosted indexing against that contract; it does not enable a paused contract or the isolated publisher. Set `ENABLE_SHORTS=true` and `AE_NETWORK_ID=ae_mainnet`, and remove `SHORTS_TESTNET_MVP=1` and demo settings. Testnet keeps `AE_NETWORK_ID=ae_uat` with `SHORTS_TESTNET_MVP=1`.
 
 Inject credentials through the container runtime environment or deployment secret
@@ -49,6 +50,8 @@ The shared secret signs the exact request method, target and body with direction
 environment, timestamp and nonce. Both receivers reject replayed requests.
 
 The media host owns S3 access, historical encryption keys, scanner and IPFS tokens.
+When `SHORTS_SERVICE_URL` is configured, the API does not require
+`SHORTS_IPFS_API` or `SHORTS_IPFS_TOKEN` for media transfers.
 Move `SHORTS_PRIVATE_S3_CREDENTIALS_JSON` and
 `SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON` to that host. The API requests scoped storage
 operations over HTTPS and must not receive either value. Existing object references,
@@ -128,8 +131,11 @@ routes and authenticated media operations return 503, socket admission is denied
 and hosted processing jobs do not start; the rest of the API remains running. A failed worker pool is closed, and no fallback to the
 API's database authority is allowed. Correct the login, enrollment or migrations
 and restart to restore worker operations. Existing jobs remain stored for retry.
-Hosted publication, upload, analytics and delivery readiness failures use the same
-disabled state. They cannot enable partially initialized processing. Release and
+Module initialization failures (including media, contract verification, storage,
+database and Redis) and hosted publication, upload, analytics and delivery
+readiness failures use the same disabled state. Once disabled, subsequent Shorts
+startup checks and indexing catch-up are skipped until restart. Standalone
+publishers, signers and maintenance commands retain strict startup validation. They cannot enable partially initialized processing. Release and
 contract identity checks remain enforced.
 Browser origins are open. Wallet challenges and sessions are scoped to the
 request's `Origin`; native clients send their configured website origin too.

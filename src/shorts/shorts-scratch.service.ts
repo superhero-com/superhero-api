@@ -1,4 +1,9 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
+  Optional,
   Inject,
   Injectable,
   OnModuleInit,
@@ -40,13 +45,16 @@ export class ShortsScratchService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(SHORTS_SCRATCH_CONFIG) private readonly config: ShortsScratchConfig,
     private readonly probe: ShortsScratchProbeService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
 
   get directory() {
     return this.config.directory;
   }
   async onModuleInit() {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await shortsStartup(this.availability, 'ShortsScratchService', async () => {
+      await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    });
   }
   async check(signal?: AbortSignal) {
     const lease = await this.reserve(192 * 1048576, 16, signal);

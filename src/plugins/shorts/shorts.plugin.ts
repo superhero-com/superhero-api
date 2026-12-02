@@ -1,4 +1,5 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { ShortsAvailabilityService } from '@/shorts/shorts-availability.service';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
@@ -39,6 +40,7 @@ export class ShortsPlugin extends BasePlugin implements OnModuleDestroy {
     private readonly index: ShortsIndexService,
     private readonly gateway: ShortsGateway,
     private readonly backfill: ShortsBackfillService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {
     super();
   }
@@ -47,6 +49,7 @@ export class ShortsPlugin extends BasePlugin implements OnModuleDestroy {
     return 0;
   }
   filters(): PluginFilter[] {
+    if (this.availability?.available === false) return [];
     const contractIds = this.index
       .contracts()
       .map((contract) => contract.$options.address);
@@ -70,7 +73,11 @@ export class ShortsPlugin extends BasePlugin implements OnModuleDestroy {
     return this.processor;
   }
   catchUpToHeight(tipHeight: number): Promise<void> {
-    if (this.stopped || process.env.DISABLE_MDW_SYNC === 'true')
+    if (
+      this.stopped ||
+      this.availability?.available === false ||
+      process.env.DISABLE_MDW_SYNC === 'true'
+    )
       return Promise.resolve();
     if (this.catchingUp) return this.catchingUp;
     this.catchingUp = this.backfill
@@ -136,6 +143,7 @@ export class ShortsPlugin extends BasePlugin implements OnModuleDestroy {
   // The registry invokes this on startup. Unlike the base decode-only sweep,
   // replay must rebuild the derived rows as well as update the version marker.
   updateTransactions(batchSize = 100): Promise<void> {
+    if (this.availability?.available === false) return Promise.resolve();
     if (this.updating) return this.updating;
     this.updating = this.replay(Math.min(100, Math.max(1, batchSize)))
       .catch((error) => {

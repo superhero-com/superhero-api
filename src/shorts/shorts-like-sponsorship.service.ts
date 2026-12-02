@@ -1,4 +1,9 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
+  Optional,
   BadRequestException,
   Inject,
   Injectable,
@@ -28,21 +33,28 @@ export class ShortsLikeSponsorshipService implements OnApplicationBootstrap {
     private readonly repository: ShortsLikeSponsorshipRepository,
     private readonly chain: ShortsChainService,
     private readonly observations: ShortsWalletTransactionsService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
   async onApplicationBootstrap() {
-    if (!this.config.release) return;
-    this.binding();
-    if (
-      shortsLikeMode(
-        this.config.release,
-        this.config.artifact,
-        await this.chain.policy(),
-      ) !== 'free'
-    ) {
-      throw new Error('Sponsorship requires the zero-payment Like release');
-    }
-    const binding = await this.repository.call('verify');
-    this.ready = this.config.enabled && binding.kind === 'api';
+    await shortsStartup(
+      this.availability,
+      'ShortsLikeSponsorshipService',
+      async () => {
+        if (!this.config.release) return;
+        this.binding();
+        if (
+          shortsLikeMode(
+            this.config.release,
+            this.config.artifact,
+            await this.chain.policy(),
+          ) !== 'free'
+        ) {
+          throw new Error('Sponsorship requires the zero-payment Like release');
+        }
+        const binding = await this.repository.call('verify');
+        this.ready = this.config.enabled && binding.kind === 'api';
+      },
+    );
   }
   async publicConfig() {
     if (!this.ready) return { enabled: false };

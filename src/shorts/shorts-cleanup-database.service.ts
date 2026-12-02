@@ -1,4 +1,9 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
+  Optional,
   Inject,
   Injectable,
   OnModuleDestroy,
@@ -74,6 +79,7 @@ export class ShortsCleanupDatabaseService
   constructor(
     @Inject(ShortsDatabaseService)
     private readonly primary: ShortsDatabaseService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
 
   private createPool(credentials: CleanupCredentials) {
@@ -130,29 +136,35 @@ export class ShortsCleanupDatabaseService
   }
 
   async onModuleInit() {
-    const options = this.primary.options;
-    const credentials = await shortsCleanupCredentials(
-      options.type === 'postgres' && typeof options.username === 'string'
-        ? options.username
-        : '',
+    await shortsStartup(
+      this.availability,
+      'ShortsCleanupDatabaseService',
+      async () => {
+        const options = this.primary.options;
+        const credentials = await shortsCleanupCredentials(
+          options.type === 'postgres' && typeof options.username === 'string'
+            ? options.username
+            : '',
+        );
+        if (this.stopped)
+          throw new ServiceUnavailableException('Cleanup database unavailable');
+        if (credentials) {
+          const pool = this.createPool(credentials);
+          this.control = pool;
+          try {
+            await pool.onModuleInit();
+            if (this.stopped) throw new Error('Cleanup database stopped');
+            await this.verify(pool);
+            if (this.stopped) throw new Error('Cleanup database stopped');
+          } catch {
+            await pool.onModuleDestroy().catch(() => {});
+            this.control = undefined;
+            throw new Error('Cleanup control database initialization failed');
+          }
+        }
+        this.ready = true;
+      },
     );
-    if (this.stopped)
-      throw new ServiceUnavailableException('Cleanup database unavailable');
-    if (credentials) {
-      const pool = this.createPool(credentials);
-      this.control = pool;
-      try {
-        await pool.onModuleInit();
-        if (this.stopped) throw new Error('Cleanup database stopped');
-        await this.verify(pool);
-        if (this.stopped) throw new Error('Cleanup database stopped');
-      } catch {
-        await pool.onModuleDestroy().catch(() => {});
-        this.control = undefined;
-        throw new Error('Cleanup control database initialization failed');
-      }
-    }
-    this.ready = true;
   }
 
   private connection() {

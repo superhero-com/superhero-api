@@ -1,5 +1,10 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from '@/shorts/shorts-availability.service';
+import {
   Injectable,
+  Optional,
   OnApplicationBootstrap,
   OnModuleDestroy,
 } from '@nestjs/common';
@@ -27,6 +32,7 @@ export class ShortsPluginNetworkService
     private readonly chain: ShortsChainService,
     private readonly config: ConfigService,
     private readonly ae: AeSdkService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
 
   bindings() {
@@ -46,7 +52,9 @@ export class ShortsPluginNetworkService
   }
 
   async onApplicationBootstrap() {
-    await this.verify();
+    await shortsStartup(this.availability, 'ShortsPluginNetworkService', () =>
+      this.verify(),
+    );
   }
   onModuleDestroy() {
     this.shutdown.abort();

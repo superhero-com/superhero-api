@@ -1,4 +1,8 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
   Inject,
   Injectable,
   OnModuleDestroy,
@@ -61,6 +65,7 @@ export class ShortsDatabaseService
   constructor(
     @Inject(DataSource) source: DataSource,
     @Optional() @Inject(SHORTS_DATABASE_LIMITS) limits = shortsDatabaseLimits(),
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {
     if (source.options.type !== 'postgres' || source.options.replication)
       throw new Error('Shorts requires a primary PostgreSQL connection');
@@ -92,7 +97,13 @@ export class ShortsDatabaseService
     this.limits = limits;
   }
   async onModuleInit() {
-    await this.initialize();
+    await shortsStartup(
+      this.availability,
+      'ShortsDatabaseService',
+      async () => {
+        await this.initialize();
+      },
+    );
   }
 
   override query<T = any>(

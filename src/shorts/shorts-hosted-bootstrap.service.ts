@@ -31,10 +31,15 @@ export class ShortsHostedBootstrapService implements OnApplicationBootstrap {
     if (!this.availability.available) return;
     try {
       await this.publication.initialize();
+      if (!this.availability.available) return;
       await this.uploads.initialize();
+      if (!this.availability.available) return;
       await this.analytics.initialize();
+      if (!this.availability.available) return;
       await this.streaming.initialize();
+      if (!this.availability.available) return;
       await this.hosting.initialize();
+      if (!this.availability.available) return;
     } catch {
       this.availability.disable();
       this.logger.warn(

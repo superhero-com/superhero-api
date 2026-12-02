@@ -11,7 +11,10 @@ import type { Request } from 'express';
 import Redis from 'ioredis';
 import { SHORTS_RATE_CONFIG, ShortsRateConfig } from './shorts-rate.config';
 import { ShortsIndexService } from './shorts-index.service';
-import { ShortsAvailabilityService } from './shorts-availability.service';
+import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
 
 export const SHORTS_SOCKET_LIMITS = Symbol('SHORTS_SOCKET_LIMITS');
 export const shortsSocketLimits = {
@@ -115,13 +118,15 @@ export class ShortsSocketService
     });
   }
   async onApplicationBootstrap() {
-    try {
-      await this.redis.connect();
-      await this.redis.ping();
-    } catch {
-      this.redis.disconnect();
-      throw new Error('Shorts live-update admission unavailable');
-    }
+    await shortsStartup(this.availability, 'ShortsSocketService', async () => {
+      try {
+        await this.redis.connect();
+        await this.redis.ping();
+      } catch {
+        this.redis.disconnect();
+        throw new Error('Shorts live-update admission unavailable');
+      }
+    });
   }
   healthy() {
     return (

@@ -1,5 +1,7 @@
+import { ShortsAvailabilityService } from './shorts-availability.service';
 import {
   Logger,
+  Optional,
   OnApplicationBootstrap,
   OnModuleDestroy,
 } from '@nestjs/common';
@@ -59,6 +61,7 @@ export class ShortsGateway
     private readonly db: DataSource,
     private readonly index: ShortsIndexService,
     private readonly sockets: ShortsSocketService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
 
   afterInit(server: Namespace) {
@@ -218,7 +221,7 @@ export class ShortsGateway
     }
   }
   private broadcast() {
-    if (this.stopped) return;
+    if (this.stopped || this.availability?.available === false) return;
     const identity = this.index.identity();
     for (const socket of this.server?.sockets.values() || []) {
       if (this.live(socket.conn))
@@ -240,7 +243,7 @@ export class ShortsGateway
   }
 
   private async listen() {
-    if (this.stopped) return;
+    if (this.stopped || this.availability?.available === false) return;
     const runner = this.db.createQueryRunner();
     this.runner = runner;
     try {
