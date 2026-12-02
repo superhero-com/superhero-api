@@ -9,7 +9,7 @@ import {
   Logger,
   Module,
   OnModuleDestroy,
-  OnModuleInit,
+  OnApplicationBootstrap,
   Optional,
   Post,
   RawBodyRequest,
@@ -37,7 +37,9 @@ const actions = new Set([
 
 /** Handles authenticated media requests using the API's existing database connection. */
 @Injectable()
-export class ShortsApiCoordinator implements OnModuleInit, OnModuleDestroy {
+export class ShortsApiCoordinator
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(ShortsApiCoordinator.name);
   private ready = false;
   private release!: ShortsRelease;
@@ -45,7 +47,10 @@ export class ShortsApiCoordinator implements OnModuleInit, OnModuleDestroy {
     private readonly db: ShortsDatabaseService,
     @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
-  async onModuleInit() {
+  // Imported module hooks run before the parent records initializer. Wait until
+  // every onModuleInit hook has bound the runtime before checking readiness.
+  async onApplicationBootstrap() {
+    if (this.availability && !this.availability.available) return;
     try {
       await this.initialize();
       this.ready = true;
