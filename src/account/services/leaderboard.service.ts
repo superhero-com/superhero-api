@@ -393,12 +393,7 @@ export class LeaderboardService {
           COUNT(*) FILTER (WHERE t.tx_type = 'buy')::int AS buy_count,
           COUNT(*) FILTER (WHERE t.tx_type = 'sell')::int AS sell_count,
           COALESCE(
-            SUM(
-              CASE
-                WHEN NULLIF(NULLIF(NULLIF(t.amount->>'usd', 'NaN'), 'null'), '') IS NULL THEN 0
-                ELSE CAST(NULLIF(NULLIF(NULLIF(t.amount->>'usd', 'NaN'), 'null'), '') AS DECIMAL)
-              END
-            ),
+            SUM(COALESCE(NULLIF(t.amount_ae * t.rate_usd, 'NaN'), 0)),
             0
           ) AS volume_usd
         FROM transactions t
