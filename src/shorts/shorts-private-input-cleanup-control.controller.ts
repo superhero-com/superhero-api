@@ -1,3 +1,4 @@
+import { ShortsAvailabilityService } from './shorts-availability.service';
 import { serviceKeys } from './shorts-service-protocol';
 import {
   Body,
@@ -6,6 +7,7 @@ import {
   ExecutionContext,
   HttpCode,
   Injectable,
+  Optional,
   NotFoundException,
   Param,
   Post,
@@ -19,12 +21,16 @@ import { privateCleanupVerifications } from './shorts-private-cleanup-batch';
 export class ShortsPrivateInputCleanupControlGuard implements CanActivate {
   private readonly enabled =
     process.env.SHORTS_PRIVATE_INPUT_CLEANUP_ENABLED === 'true';
-  constructor(private readonly transport: ShortsServiceTransport) {
+  constructor(
+    private readonly transport: ShortsServiceTransport,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {
     if (this.enabled) serviceKeys();
   }
   async canActivate(context: ExecutionContext) {
     if (!this.enabled) throw new NotFoundException();
     await this.transport.authenticate(context.switchToHttp().getRequest());
+    this.availability?.assertAvailable();
     return true;
   }
 }

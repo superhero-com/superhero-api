@@ -1,3 +1,4 @@
+import { shortsHostedConfigured } from '../../shorts/shorts-hosted.config';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -42,8 +43,7 @@ export class SocialTippingPlugin extends BasePlugin {
           // Try to decode payload and check for tip prefixes
           try {
             const payloadData = decode(tx.raw.payload).toString();
-            if (parseShortTip(payloadData))
-              return process.env.ENABLE_SHORTS === 'true';
+            if (parseShortTip(payloadData)) return shortsHostedConfigured();
             const supportedPayloads = ['TIP_PROFILE', 'TIP_POST'];
             return supportedPayloads.some((payload) =>
               payloadData.startsWith(payload),

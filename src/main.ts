@@ -34,7 +34,7 @@ async function bootstrap() {
     bodyParser: false,
     logger: DEBUG_ENABLED
       ? ['error', 'warn', 'log', 'debug', 'verbose']
-      : ['error'],
+      : ['error', 'warn'],
   });
 
   // Hardening headers: X-Frame-Options, X-Content-Type-Options,

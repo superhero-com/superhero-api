@@ -1,3 +1,4 @@
+import { ShortsAvailabilityService } from './shorts-availability.service';
 import { shortsRuntimeScope } from './shorts-runtime-scope';
 import {
   CanActivate,
@@ -6,6 +7,7 @@ import {
   Get,
   Header,
   Injectable,
+  Optional,
   Param,
   UseGuards,
 } from '@nestjs/common';
@@ -14,9 +16,13 @@ import { ShortsServiceTransport } from './shorts-service-transport';
 
 @Injectable()
 export class ShortsServiceGuard implements CanActivate {
-  constructor(private readonly transport: ShortsServiceTransport) {}
+  constructor(
+    private readonly transport: ShortsServiceTransport,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {}
   async canActivate(context: ExecutionContext) {
     await this.transport.authenticate(context.switchToHttp().getRequest());
+    this.availability?.assertAvailable();
     return true;
   }
 }

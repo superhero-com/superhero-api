@@ -1,3 +1,4 @@
+import { shortsHostedConfigured } from '../shorts/shorts-hosted.config';
 import 'dotenv/config';
 import { Provider, ModuleMetadata } from '@nestjs/common';
 import type { Plugin } from './plugin.interface';
@@ -30,7 +31,7 @@ import { CommunityRoomStatePluginModule } from '@/token-gated-rooms/plugins/comm
  * Add new plugin modules here when registering a new plugin
  */
 export const PLUGIN_MODULES: ModuleMetadata['imports'] = [
-  ...(process.env.ENABLE_SHORTS === 'true'
+  ...(shortsHostedConfigured()
     ? [
         import('./shorts/shorts-plugin.module').then((m) => ({
           module: m.ShortsPluginModule,

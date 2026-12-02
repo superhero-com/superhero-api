@@ -13,6 +13,7 @@ import { ShortsRateService } from './shorts-rate.service';
 import { SHORTS_HTTP_POLICY } from './shorts-rate-policy';
 import { ShortsMeasurementMonitorService } from './shorts-measurement-monitor.service';
 import { ShortsLikeSponsorshipService } from './shorts-like-sponsorship.service';
+import { ShortsAvailabilityService } from './shorts-availability.service';
 
 @Injectable()
 export class ShortsRateGuard implements CanActivate {
@@ -21,8 +22,10 @@ export class ShortsRateGuard implements CanActivate {
     @Optional() private readonly rates?: ShortsRateService,
     @Optional() private readonly measurements?: ShortsMeasurementMonitorService,
     @Optional() private readonly sponsorships?: ShortsLikeSponsorshipService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
   async canActivate(context: ExecutionContext) {
+    this.availability?.assertAvailable();
     // The explicit loopback demo has no Redis dependency. A hosted session
     // adapter may never bypass shared admission when its provider is missing.
     if (!this.rates) {

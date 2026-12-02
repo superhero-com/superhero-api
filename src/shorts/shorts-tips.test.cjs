@@ -38,16 +38,23 @@ test('Short tip identities are scoped and recipient-bound, including withdrawn h
 });
 
 test('shared spend filter accepts only valid Short targets when enabled', () => {
-  const old = process.env.ENABLE_SHORTS;
+  const saved = { ...process.env };
   const plugin = new SocialTippingPlugin({}, {}, {});
   const tx = { type: 'SpendTx', raw: { payload: encode(Buffer.from(payload), Encoding.Bytearray) } };
   try {
-    process.env.ENABLE_SHORTS = 'true';
+    Object.assign(process.env, {
+      ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1',
+      SHORTS_SERVICE_URL: 'https://media.example.org', SHORTS_SERVICE_ENVIRONMENT: 'test',
+      SHORTS_SERVICE_SECRET: 'ab'.repeat(32), SHORTS_RATE_KEY: 'cd'.repeat(32),
+      SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'worker', password: 'test-only' }),
+    });
     assert.equal(plugin.filters()[0].predicate(tx), true);
     assert.equal(plugin.filters()[0].predicate({ ...tx, type: 'ContractCallTx' }), false);
+    delete process.env.SHORTS_SERVICE_SECRET;
+    assert.equal(plugin.filters()[0].predicate(tx), false);
     process.env.ENABLE_SHORTS = 'false';
     assert.equal(plugin.filters()[0].predicate(tx), false);
-  } finally { if (old === undefined) delete process.env.ENABLE_SHORTS; else process.env.ENABLE_SHORTS = old; }
+  } finally { process.env = saved; }
 });
 
 test('real shared tip persistence, receipt reconciliation, and reorg cascade', { skip: !process.env.SHORTS_TEST_PG_URL }, async t => {

@@ -96,10 +96,11 @@ describe('Shorts deployment environment', () => {
   );
 
   it.each(['SHORTS_SERVICE_SECRET', 'SHORTS_WORKER_DB_CREDENTIALS_JSON'])(
-    'rejects missing %s before deployment without printing other secrets',
+    'warns about disabled Shorts for missing %s without blocking deployment or printing secrets',
     (key) => {
       const result = generate({ ...configured, [key]: '' });
-      expect(result.status).toBe(1);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('::warning::Shorts will be disabled');
       expect(result.stdout).toContain(key);
       expect(result.stdout + result.stderr).not.toContain(
         configured.SHORTS_RATE_KEY,

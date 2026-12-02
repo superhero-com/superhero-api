@@ -6,9 +6,11 @@ import {
   ForbiddenException,
   HttpCode,
   Injectable,
+  Logger,
   Module,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   Post,
   RawBodyRequest,
   Req,
@@ -19,9 +21,10 @@ import { DataSource } from 'typeorm';
 import { ShortsDatabaseModule } from './shorts-database.module';
 import { ShortsDatabaseService } from './shorts-database.service';
 import { loadShortsRelease, ShortsRelease } from './shorts-release';
-import { shortsJsonValue } from './shorts-environment';
+import { shortsWorkerCredentials } from './shorts-worker.config';
 import { ShortsServiceModule } from './shorts-service.module';
 import { ShortsServiceTransport } from './shorts-service-transport';
+import { ShortsAvailabilityService } from './shorts-availability.service';
 
 const actions = new Set([
   'verify',
@@ -37,27 +40,36 @@ const actions = new Set([
 /** The worker login stays on the API host, separate from the API's own authority. */
 @Injectable()
 export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ShortsWorkerCoordinator.name);
+  private ready = false;
   private pool?: ShortsDatabaseService;
   private release!: ShortsRelease;
-  constructor(private readonly primary: ShortsDatabaseService) {}
+  constructor(
+    private readonly primary: ShortsDatabaseService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {}
   async onModuleInit() {
-    const credentials = shortsJsonValue(
-      process.env.SHORTS_WORKER_DB_CREDENTIALS_JSON,
-      'SHORTS_WORKER_DB_CREDENTIALS_JSON',
-      4096,
-    );
+    try {
+      await this.initialize();
+      this.ready = true;
+    } catch {
+      this.ready = false;
+      this.availability?.disable();
+      await this.pool?.onModuleDestroy().catch(() => {});
+      this.pool = undefined;
+      this.logger.warn(
+        'Shorts disabled: check SHORTS_WORKER_DB_CREDENTIALS_JSON, database login enrollment and worker migrations, then restart. The API will continue; Shorts operations return 503',
+      );
+    }
+  }
+  private async initialize() {
+    const credentials = shortsWorkerCredentials();
     const options = this.primary.options;
     if (
       options.type !== 'postgres' ||
       options.replication ||
       options.url ||
-      !credentials ||
-      Object.keys(credentials).sort().join(',') !== 'password,username' ||
-      !/^[a-z_][a-z0-9_]{0,62}$/.test(credentials.username || '') ||
-      credentials.username === options.username ||
-      typeof credentials.password !== 'string' ||
-      !credentials.password ||
-      credentials.password.length > 1024
+      credentials.username === options.username
     )
       throw new Error(
         'Worker API requires a dedicated enrolled database login',
@@ -78,18 +90,17 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
       },
     );
     this.pool = pool;
-    try {
-      await pool.onModuleInit();
-      const [{ result }] = await pool.query(
-        'SELECT shorts_media_worker($1,$2::jsonb) AS result',
-        ['verify', JSON.stringify(this.scope())],
-      );
-      if (
-        result?.httpOperationsVersion !== 1 ||
-        result?.capacityDeferVersion !== 1
-      )
-        throw new Error('Apply the Shorts HTTP worker migration');
-      const [{ ready }] = await pool.query(`SELECT EXISTS(
+    await pool.onModuleInit();
+    const [{ result }] = await pool.query(
+      'SELECT shorts_media_worker($1,$2::jsonb) AS result',
+      ['verify', JSON.stringify(this.scope())],
+    );
+    if (
+      result?.httpOperationsVersion !== 1 ||
+      result?.capacityDeferVersion !== 1
+    )
+      throw new Error('Apply the Shorts HTTP worker migration');
+    const [{ ready }] = await pool.query(`SELECT EXISTS(
         SELECT FROM pg_catalog.pg_proc boundary
         JOIN pg_catalog.pg_class jobs ON jobs.relnamespace=boundary.pronamespace AND jobs.relname='shorts_ingestion'
         JOIN pg_catalog.pg_trigger guard ON guard.tgrelid=jobs.oid
@@ -98,12 +109,8 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
           AND guard.tgname='shorts_processing_capacity' AND guard.tgenabled IN ('O','A') AND guard.tgtype=23
           AND enforcement.pronamespace=boundary.pronamespace AND enforcement.proname='shorts_processing_capacity'
       ) AS ready`);
-      if (!ready)
-        throw new Error('Apply the Shorts processing-capacity migration');
-    } catch {
-      await pool.onModuleDestroy().catch(() => {});
-      throw new Error('Worker API authority or schema is unavailable');
-    }
+    if (!ready)
+      throw new Error('Apply the Shorts processing-capacity migration');
   }
   private scope() {
     return {
@@ -113,6 +120,9 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
     };
   }
   async run(request: any) {
+    this.availability?.assertAvailable();
+    if (!this.ready || !this.pool?.isInitialized)
+      throw new ServiceUnavailableException('Shorts media worker unavailable');
     if (
       !request ||
       typeof request !== 'object' ||
@@ -128,7 +138,6 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
       Buffer.byteLength(JSON.stringify(request)) > 262144
     )
       throw new BadRequestException('Invalid worker operation');
-    if (!this.pool?.isInitialized) throw new ServiceUnavailableException();
     try {
       const [{ result }] = await this.pool.query(
         'SELECT shorts_media_worker($1,$2::jsonb) AS result',
@@ -159,6 +168,7 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
     }
   }
   async onModuleDestroy() {
+    this.ready = false;
     await this.pool?.onModuleDestroy();
   }
 }

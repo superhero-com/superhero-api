@@ -69,18 +69,17 @@ jobs:
             fi
           done < .env.example > ".env.api.$ENVIRONMENT"
 
-          # Validate the generated file before replacing the running container.
+          # Missing optional settings disable Shorts without blocking the API.
           # Report names only; never echo credential values.
           if grep -qx 'ENABLE_SHORTS=true' ".env.api.$ENVIRONMENT"; then
             missing=()
             for key in SHORTS_SERVICE_URL SHORTS_SERVICE_ENVIRONMENT \
-              SHORTS_SERVICE_KEY_ID SHORTS_SERVICE_SECRET SHORTS_RATE_KEY \
+              SHORTS_SERVICE_SECRET SHORTS_RATE_KEY \
               SHORTS_WORKER_DB_CREDENTIALS_JSON; do
               grep -q "^${key}=." ".env.api.$ENVIRONMENT" || missing+=("$key")
             done
             if [ "${#missing[@]}" -ne 0 ]; then
-              echo "::error::Missing Shorts runtime settings: ${missing[*]}"
-              exit 1
+              echo "::warning::Shorts will be disabled; missing runtime settings: ${missing[*]}"
             fi
           fi
 
