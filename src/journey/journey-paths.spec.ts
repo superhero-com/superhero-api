@@ -5,7 +5,43 @@ import {
   PATH_OTHER_PAGES,
   resolveEntryPage,
   resolvePathDepth,
+  resolveSkipOnePage,
+  summarizeEntries,
 } from './journey-paths';
+
+describe('resolveSkipOnePage', () => {
+  it('is off unless asked for', () => {
+    expect(resolveSkipOnePage(undefined)).toBe(false);
+    expect(resolveSkipOnePage('')).toBe(false);
+    expect(resolveSkipOnePage('false')).toBe(false);
+    expect(resolveSkipOnePage('0')).toBe(false);
+    expect(resolveSkipOnePage('true')).toBe(true);
+    expect(resolveSkipOnePage('1')).toBe(true);
+  });
+
+  it('rejects anything else', () => {
+    expect(() => resolveSkipOnePage('yes')).toThrow(BadRequestException);
+  });
+});
+
+describe('summarizeEntries', () => {
+  it('counts visits that never left their entry page', () => {
+    expect(
+      summarizeEntries([
+        { page: '/post/:slug', visits: 100, wentOn: 1 },
+        { page: '/', visits: 50, wentOn: 25 },
+      ]),
+    ).toEqual({ allVisits: 150, onePageVisits: 124, pctOnePage: 82.7 });
+  });
+
+  it('is zero with no visits', () => {
+    expect(summarizeEntries([])).toEqual({
+      allVisits: 0,
+      onePageVisits: 0,
+      pctOnePage: 0,
+    });
+  });
+});
 
 describe('resolvePathDepth', () => {
   it('defaults to 4 steps', () => {

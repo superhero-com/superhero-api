@@ -51,7 +51,7 @@ export function resolveEntryPage(value?: string): string | null {
  * rows however many visits there are.
  *
  * $1 from, $2 to, $3 visit gap minutes, $4 depth, $5 entry page or NULL,
- * $6 pages kept per step.
+ * $6 pages kept per step, $7 skip one-page visits.
  */
 export function buildPathSql(depth: number): string {
   const steps = Array.from({ length: depth }, (_, i) => i + 1);
@@ -89,6 +89,11 @@ export function buildPathSql(depth: number): string {
   entries AS (
     SELECT anon_id, visit FROM ranked
     WHERE pos = 1 AND ($5::text IS NULL OR page = $5::text)
+      AND ($7::boolean IS NOT TRUE OR EXISTS (
+        SELECT 1 FROM ranked r2
+        WHERE r2.anon_id = ranked.anon_id AND r2.visit = ranked.visit
+          AND r2.pos = 2
+      ))
   ),
   kept AS MATERIALIZED (
     SELECT r.anon_id, r.visit, r.page, r.pos
@@ -126,25 +131,80 @@ export function buildPathSql(depth: number): string {
 `;
 }
 
-/** Entry pages of every visit in range: $1 from, $2 to, $3 gap, $4 limit. */
+/**
+ * Entry page of every visit in range, with how many of those visits opened
+ * another page. A visit that only reloads its entry page saw one page.
+ * $1 from, $2 to, $3 gap. One row per entry page pattern.
+ */
 export const ENTRY_PAGES_SQL = `
   WITH pv AS (
-    SELECT anon_id, page,
-      LAG(occurred_at) OVER w AS prev_at, occurred_at
+    SELECT anon_id, page, occurred_at, id,
+      LAG(occurred_at) OVER w AS prev_at
     FROM journey_events
     WHERE event = 'page_view' AND occurred_at >= $1 AND occurred_at < $2
     WINDOW w AS (PARTITION BY anon_id ORDER BY occurred_at, id)
+  ),
+  visits AS (
+    SELECT anon_id, page, occurred_at, id,
+      SUM(CASE WHEN prev_at IS NULL
+                 OR occurred_at - prev_at > make_interval(mins => $3)
+               THEN 1 ELSE 0 END)
+        OVER (PARTITION BY anon_id ORDER BY occurred_at, id) AS visit
+    FROM pv
+  ),
+  firsts AS (
+    SELECT anon_id, visit, page,
+      FIRST_VALUE(page) OVER (
+        PARTITION BY anon_id, visit ORDER BY occurred_at, id
+      ) AS entry
+    FROM visits
+  ),
+  per_visit AS (
+    SELECT entry, BOOL_OR(page <> entry) AS went_on
+    FROM firsts
+    GROUP BY anon_id, visit, entry
   )
-  SELECT page, COUNT(*)::int AS visits
-  FROM pv
-  WHERE prev_at IS NULL OR occurred_at - prev_at > make_interval(mins => $3)
-  GROUP BY page
-  ORDER BY visits DESC, page
-  LIMIT $4
+  SELECT entry AS page,
+    COUNT(*)::int AS visits,
+    (COUNT(*) FILTER (WHERE went_on))::int AS went_on
+  FROM per_visit
+  GROUP BY entry
+  ORDER BY visits DESC, entry
 `;
 
 /** Entry pages offered in the filter. */
 export const ENTRY_PAGES_LIMIT = 30;
+
+/** `skip_one_page`: hide visits that never left their entry page. */
+export function resolveSkipOnePage(value?: string): boolean {
+  if (
+    value === undefined ||
+    value === '' ||
+    value === 'false' ||
+    value === '0'
+  ) {
+    return false;
+  }
+  if (value === 'true' || value === '1') return true;
+  throw new BadRequestException('skip_one_page must be true or false');
+}
+
+export type EntryPageRow = { page: string; visits: number; wentOn: number };
+
+/** Every visit in range, and the ones that saw only one page. */
+export function summarizeEntries(rows: EntryPageRow[]): {
+  allVisits: number;
+  onePageVisits: number;
+  pctOnePage: number;
+} {
+  const allVisits = rows.reduce((sum, r) => sum + r.visits, 0);
+  const onePageVisits = rows.reduce((sum, r) => sum + r.visits - r.wentOn, 0);
+  return {
+    allVisits,
+    onePageVisits,
+    pctOnePage: pct(onePageVisits, allVisits),
+  };
+}
 
 export type PathRow = {
   /** Pages in order, one per step; null after the visit ended. */
@@ -178,6 +238,8 @@ export type TopPath = {
 export type PathGraph = {
   depth: number;
   entry: string | null;
+  /** Visits that never left their entry page were left out. */
+  skipOnePage: boolean;
   visits: number;
   /** Visits still going at each step, and how many ended there. */
   steps: { step: number; visits: number; ended: number }[];
@@ -207,6 +269,7 @@ export function buildPathGraph(
   depth: number,
   entry: string | null,
   entries: { page: string; visits: number }[] = [],
+  skipOnePage = false,
 ): PathGraph {
   const nodes = new Map<string, PathNode>();
   const links = new Map<string, PathLink>();
@@ -277,6 +340,7 @@ export function buildPathGraph(
   return {
     depth,
     entry,
+    skipOnePage,
     visits,
     steps,
     entries,

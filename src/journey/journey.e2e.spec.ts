@@ -568,6 +568,51 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
       expect(fromProfile.nodes.map((n) => n.id)).toEqual(['1:/users/:address']);
       // The entry list still covers every entry page.
       expect(fromProfile.entries).toHaveLength(2);
+      expect(fromProfile).toMatchObject({
+        allVisits: 1,
+        onePageVisits: 1,
+        pctOnePage: 100,
+      });
+
+      // One-page visits: C (/ only) and A's /users/:address visit. A's first
+      // visit reloads / and goes on, so it is not a one-page visit.
+      expect(all).toMatchObject({
+        skipOnePage: false,
+        allVisits: 4,
+        onePageVisits: 2,
+        pctOnePage: 50,
+      });
+      const skipped = await queries.getPaths(range, 3, null, true);
+      expect(skipped).toMatchObject({
+        skipOnePage: true,
+        visits: 2,
+        allVisits: 4,
+        onePageVisits: 2,
+      });
+      expect(skipped.nodes.find((n) => n.id === '1:/')).toMatchObject({
+        visits: 2,
+        ended: 0,
+      });
+      expect(skipped.nodes.some((n) => n.page === '/users/:address')).toBe(
+        false,
+      );
+      // The picker counts only visits that went on, and drops pages with none.
+      expect(skipped.entries).toEqual([{ page: '/', visits: 2 }]);
+    });
+
+    it('counts a visit that only reloads its entry page as one page', async () => {
+      await insert([
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:00Z'],
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:10Z'],
+        [B, 'page_view', '/post/:slug', '2026-10-10T11:00:00Z'],
+        [B, 'page_view', '/', '2026-10-10T11:01:00Z'],
+      ]);
+      const report = await queries.getPaths(range, 2, null, true);
+      expect(report).toMatchObject({
+        visits: 1,
+        allVisits: 2,
+        onePageVisits: 1,
+      });
     });
 
     it('groups pages past the top ones per step as Other pages', async () => {
@@ -682,6 +727,19 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
         .set(FETCH)
         .set('Cookie', cookie)
         .expect(400);
+
+      await request(server())
+        .get('/api/analytics/journey/paths?skip_one_page=maybe')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(400);
+
+      const skipped = await request(server())
+        .get('/api/analytics/journey/paths?skip_one_page=true')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(skipped.body).toMatchObject({ skipOnePage: true, visits: 0 });
 
       const page = await request(server())
         .get('/api/analytics/journey/preview')

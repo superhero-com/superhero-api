@@ -83,8 +83,8 @@
   .uj-graph-wrap:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
   .uj-hint { font-size: 0.78rem; color: #64748b; margin-top: 0.4rem; }
   .uj-graph svg { display: block; }
-  .uj-graph .link { fill: none; stroke: #60a5fa; stroke-opacity: 0.3; }
-  .uj-graph .link:hover { stroke-opacity: 0.6; }
+  .uj-graph .link { fill: none; stroke: #60a5fa; stroke-opacity: 0.35; }
+  .uj-graph .link:hover { stroke-opacity: 0.65; }
   .uj-graph svg.focusing .link { stroke-opacity: 0.05; }
   .uj-graph svg.focusing .link.on { stroke: #2563eb; stroke-opacity: 0.7; }
   .uj-graph .link.other { stroke: #94a3b8; }
@@ -95,9 +95,8 @@
   .uj-graph .node.entry { cursor: pointer; }
   .uj-graph .node:focus { outline: none; }
   .uj-graph .node:focus-visible rect.hit { stroke: #1d4ed8; stroke-width: 3; }
-  .uj-graph .node rect.hit { fill: transparent; }
-  .uj-graph .node.entry:hover rect.hit { fill: rgba(219, 234, 254, 0.5); }
-  .uj-graph .node rect.label-bg { fill: rgba(255, 255, 255, 0.88); }
+  .uj-graph .node rect.hit { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1; }
+  .uj-graph .node.entry:hover rect.hit { fill: #eff6ff; stroke: #93c5fd; }
   .uj-graph text { font-size: 12px; fill: #0f172a; }
   .uj-graph text.small { font-size: 11px; fill: #475569; }
   .uj-graph text.head { font-size: 12px; font-weight: 600; fill: #475569; }
@@ -108,6 +107,11 @@
   .uj-paths .route { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; color: #0f172a; overflow-wrap: anywhere; }
   .uj-paths .n { white-space: nowrap; font-variant-numeric: tabular-nums; color: #334155; }
   .uj-paths-title { font-size: 0.85rem; font-weight: 600; color: #0f172a; margin-top: 1rem; }
+  .uj-check { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 44px; align-self: flex-end; font-size: 0.85rem; color: #0f172a; cursor: pointer; }
+  .uj-check input { width: 1.1rem; height: 1.1rem; accent-color: #2563eb; }
+  .uj-check input:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+  .uj-summary { font-size: 0.85rem; color: #334155; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 0.375rem; padding: 0.5rem 0.75rem; margin: 0.25rem 0 0.75rem; }
+  .uj-summary strong { color: #0f172a; }
   @media (max-width: 900px) {
     .uj-drops { grid-template-columns: 1fr; }
     .uj-step { grid-template-columns: 1fr auto; grid-template-areas: "label nums" "track track"; row-gap: 0.35rem; }
@@ -177,7 +181,12 @@
           <option value="5">5</option>
         </select>
       </div>
+      <label class="uj-check" for="uj-skip-one">
+        <input type="checkbox" id="uj-skip-one" checked>
+        <span>Hide one-page visits</span>
+      </label>
     </div>
+    <p class="uj-summary" id="uj-graph-summary" hidden></p>
     <p class="uj-legend" aria-hidden="true">
       <span><i style="background:#3b82f6"></i>Went on to another page</span>
       <span><i style="background:#f87171"></i>Visit ended here</span>
@@ -230,7 +239,7 @@
     var root = document.getElementById('uj');
     var funnels = [];
     try { funnels = JSON.parse(root.getAttribute('data-funnels') || '[]'); } catch (e) { funnels = []; }
-    var state = { days: 30, start: null, end: null, funnel: funnels.length ? funnels[0].id : 'onboarding', depth: 4, entry: null };
+    var state = { days: 30, start: null, end: null, funnel: funnels.length ? funnels[0].id : 'onboarding', depth: 4, entry: null, skipOne: true };
     var nf = new Intl.NumberFormat('en-US');
 
     function el(tag, attrs, children) {
@@ -245,6 +254,7 @@
     }
     function day(d) { return d.toISOString().slice(0, 10); }
     function pct(v) { return v === null || v === undefined ? '-' : (Math.round(v * 10) / 10) + '%'; }
+    function pct1(v) { return v === null || v === undefined ? '-' : (Math.round(v * 10) / 10).toFixed(1) + '%'; }
     function duration(s) {
       if (s === null || s === undefined) return '';
       if (s < 60) return Math.round(s) + 's';
@@ -420,11 +430,24 @@
       if (keep && !seen) entrySel.appendChild(el('option', { value: keep, text: pageName(keep) }));
       entrySel.value = keep;
 
+      var summary = document.getElementById('uj-graph-summary');
+      summary.textContent = '';
+      if (report.allVisits) {
+        summary.hidden = false;
+        summary.appendChild(el('strong', { text: nf.format(report.onePageVisits) + ' of ' + nf.format(report.allVisits) + ' visits (' + pct1(report.pctOnePage) + ')' }));
+        summary.appendChild(document.createTextNode(
+          (report.entry ? ' that started on ' + pageName(report.entry) : '') +
+          ' opened one page and left. Most are people or crawlers landing from a shared link or search. ' +
+          (report.skipOnePage ? 'They are hidden, so the graph shows where the other visits go.' : 'They are shown as red on the entry page.')));
+      } else {
+        summary.hidden = true;
+      }
       document.getElementById('uj-graph-sub').textContent = nf.format(report.visits) + ' visits ' +
         (report.entry ? 'that started on ' + pageName(report.entry) : 'from every entry page') +
+        (report.skipOnePage ? ' and opened at least 2 pages' : '') +
         ', ' + report.range.start_date + ' to ' + report.range.end_date +
-        '. Each column is the next page in the same visit. A reload of the same page counts once. On the last column, blue means the visit went on to more pages.' +
-        (report.entry ? '' : ' Select an entry page to follow only the visits that started there.');
+        '. Each column is the next page in the same visit. A reload of the same page counts once.' +
+        (report.entry ? '' : ' Select an entry page, or click one in the first column, to follow only the visits that started there.');
 
       var list = document.getElementById('uj-paths');
       list.textContent = '';
@@ -438,17 +461,18 @@
         names.push(p.continued ? 'more pages' : 'ended');
         list.appendChild(el('li', {}, [
           el('span', { class: 'route', text: names.join('  \u2192  ') }),
-          el('span', { class: 'n', text: nf.format(p.visits) + ' (' + pct(p.pctOfVisits) + ')' }),
+          el('span', { class: 'n', text: nf.format(p.visits) + ' (' + pct1(p.pctOfVisits) + ')' }),
         ]));
       });
 
       var depth = report.depth;
-      var nodeW = 14, top = 30, gap = 8, slotMin = 44, labelW = 190;
-      var colGap = Math.max(nodeW + labelW + 40, ((box.parentNode.clientWidth || 0) - nodeW - labelW - 20) / Math.max(depth - 1, 1));
-      var width = Math.ceil(10 + (depth - 1) * colGap + nodeW + labelW + 10);
+      var nodeW = 8, top = 30, gap = 10, slotMin = 52, cardW = 210;
+      var colGap = Math.max(cardW + 90, ((box.parentNode.clientWidth || 0) - cardW - 20) / Math.max(depth - 1, 1));
+      var width = Math.ceil(10 + (depth - 1) * colGap + cardW + 10);
       var cols = [];
       for (var s = 1; s <= depth; s++) cols.push(report.nodes.filter(function (n) { return n.step === s; }));
-      // Bars are scaled to visits; each node also gets a slot tall enough for its label and a 44px target.
+      // Each page is a card: bar on the left (scaled to visits), label beside it. Ribbons run card edge to card edge,
+      // so a label never sits on top of a ribbon. Cards are at least 52px tall (label + 44px target).
       var scale = 360 / Math.max(report.visits, 1);
       var pos = {};
       var height = 0;
@@ -480,7 +504,7 @@
         var h = Math.max(l.visits * scale, 1);
         var y0 = a.out + h / 2, y1 = b.inn + h / 2;
         a.out += h; b.inn += h;
-        var x0 = a.x + nodeW, x1 = b.x, mx = (x0 + x1) / 2;
+        var x0 = a.x + cardW, x1 = b.x, mx = (x0 + x1) / 2;
         var path = sv('path', {
           d: 'M' + x0 + ',' + y0 + ' C' + mx + ',' + y0 + ' ' + mx + ',' + y1 + ' ' + x1 + ',' + y1,
           'stroke-width': h,
@@ -500,16 +524,14 @@
           nf.format(n.ended) + ' ended here (' + pct(n.pctEnded) + ')' + (isEntry ? '. Press Enter to start from this page.' : '');
         var g = sv('g', { class: 'node' + (n.page === OTHER ? ' other' : '') + (isEntry ? ' entry' : ''), tabindex: '0', role: isEntry ? 'button' : 'img', 'aria-label': label });
         var endedH = n.visits ? p.h * (n.ended / n.visits) : 0;
-        g.appendChild(sv('rect', { class: 'hit', x: p.x - 4, y: p.y, width: nodeW + labelW, height: p.slot, rx: 4 }));
+        g.appendChild(sv('rect', { class: 'hit', x: p.x, y: p.y, width: cardW, height: p.slot, rx: 4 }));
         g.appendChild(sv('rect', { class: 'kept', x: p.x, y: p.y, width: nodeW, height: Math.max(p.h - endedH, 0), rx: 2 }));
         if (endedH > 0) g.appendChild(sv('rect', { class: 'ended', x: p.x, y: p.y + p.h - endedH, width: nodeW, height: endedH, rx: 2 }));
         g.appendChild(sv('title', {}, label));
-        var name = clip(pageName(n.page), 26);
-        var stats = nf.format(n.visits) + (n.visits === 1 ? ' visit' : ' visits') + ' \u00b7 ' + pct(n.pctEnded) + ' ended';
-        // A light panel behind the label keeps it readable over the ribbons.
-        g.appendChild(sv('rect', { class: 'label-bg', x: p.x + nodeW + 3, y: p.y + 1, width: Math.max(name.length * 7, stats.length * 6.2) + 8, height: 36, rx: 3 }));
-        g.appendChild(sv('text', { x: p.x + nodeW + 6, y: p.y + 15 }, name));
-        g.appendChild(sv('text', { x: p.x + nodeW + 6, y: p.y + 31, class: 'small' }, stats));
+        var name = clip(pageName(n.page), 28);
+        var stats = nf.format(n.visits) + (n.visits === 1 ? ' visit' : ' visits') + (n.ended > 0 ? ' \u00b7 ' + pct(n.pctEnded) + ' ended' : '');
+        g.appendChild(sv('text', { x: p.x + nodeW + 8, y: p.y + 18 }, name));
+        g.appendChild(sv('text', { x: p.x + nodeW + 8, y: p.y + 35, class: 'small' }, stats));
         if (isEntry) {
           var pickEntry = function () { state.entry = n.page; loadPaths(); };
           g.addEventListener('click', pickEntry);
@@ -539,7 +561,8 @@
       var mine = ++pathSeq;
       var r = range();
       var q = 'start_date=' + encodeURIComponent(r.start) + '&end_date=' + encodeURIComponent(r.end) +
-        '&depth=' + encodeURIComponent(state.depth) + (state.entry ? '&entry=' + encodeURIComponent(state.entry) : '');
+        '&depth=' + encodeURIComponent(state.depth) + (state.entry ? '&entry=' + encodeURIComponent(state.entry) : '') +
+        (state.skipOne ? '&skip_one_page=true' : '');
       return getJson('/api/analytics/journey/paths?' + q).then(function (report) {
         if (mine !== pathSeq) return;
         renderPaths(report);
@@ -552,6 +575,7 @@
     }
     document.getElementById('uj-entry').addEventListener('change', function (ev) { state.entry = ev.target.value || null; loadPaths(); });
     document.getElementById('uj-depth').addEventListener('change', function (ev) { state.depth = Number(ev.target.value); loadPaths(); });
+    document.getElementById('uj-skip-one').addEventListener('change', function (ev) { state.skipOne = ev.target.checked; loadPaths(); });
     var resizeTimer = null;
     window.addEventListener('resize', function () {
       clearTimeout(resizeTimer);
