@@ -211,17 +211,31 @@ test('complete hosted module shares upload, media and publication controls acros
   }
   const transfer = child('media-transfer.cjs', { ...mediaEnv, SHORTS_MEDIA_TRANSFER_PORT: String(transferPort) }, false);
   await transfer.wait('started');
-  await t.test('hosted startup works with a one-operation SQL budget and still rejects missing readiness', async () => {
+  await t.test('hosted startup works with a one-operation SQL budget and disables Shorts on missing readiness until restart', async () => {
     const single = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url, SHORTS_DB_CONCURRENCY: '1' });
     await single.wait('ready'); single.process.send({ action: 'stop' }); await single.wait('stopped');
     if (single.process.exitCode === null && single.process.signalCode === null) await once(single.process, 'exit');
     await owner.query(`ALTER TABLE shorts_lifecycle_jobs DROP CONSTRAINT shorts_lifecycle_jobs_result_check,
       ADD CONSTRAINT shorts_lifecycle_jobs_result_check CHECK(result IN ('checked','publication_pending','retention_pending','reconciliation_required','failed'))`);
     const missing = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url });
-    await assert.rejects(missing.wait('ready'), /Apply the Shorts media-admission migration/);
-    assert.equal(scans, 0);
-    const schemaMigrations = require('./testing/schema-migrations.cjs');
-    await new schemaMigrations.ShortsMediaAdmission().up(owner);
+    try {
+      missing.base = (await missing.wait('ready')).base;
+      assert.equal((await request(missing, '/config')).status, 503);
+      assert.equal((await request(missing, '/auth/challenge', { address: creator.address })).status, 503);
+      assert.equal(scans, 0);
+    } finally {
+      const schemaMigrations = require('./testing/schema-migrations.cjs');
+      await new schemaMigrations.ShortsMediaAdmission().up(owner);
+      try {
+        // Repairing the schema does not reopen a partially initialized process.
+        if (missing.base) assert.equal((await request(missing, '/config')).status, 503);
+      } finally {
+        if (missing.base) {
+          missing.process.send({ action: 'stop' }); await missing.wait('stopped');
+          if (missing.process.exitCode === null && missing.process.signalCode === null) await once(missing.process, 'exit');
+        }
+      }
+    }
   });
   const a = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url }); a.base = (await a.wait('ready')).base;
   const b = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url, SHORTS_TEST_API_PORT: String(apiPort) }); b.base = (await b.wait('ready')).base;
