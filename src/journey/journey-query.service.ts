@@ -8,6 +8,15 @@ import {
   JourneyFunnel,
 } from './journey.constants';
 import { JourneyRange } from './journey-range';
+import {
+  buildPathGraph,
+  buildPathSql,
+  ENTRY_PAGES_LIMIT,
+  ENTRY_PAGES_SQL,
+  PATH_PAGES_PER_STEP,
+  PathGraph,
+  PathRow,
+} from './journey-paths';
 
 export type FunnelStepReport = {
   index: number;
@@ -295,6 +304,48 @@ export class JourneyQueryService {
       eventsInRange,
       steps,
       topDropOffs,
+    };
+  }
+
+  async getPaths(
+    range: JourneyRange,
+    depth: number,
+    entry: string | null,
+  ): Promise<PathGraph & { range: { start_date: string; end_date: string } }> {
+    const gap = JOURNEY_LIMITS.VISIT_GAP_MINUTES;
+    const [rows, entries] = await Promise.all([
+      this.dataSource.query(buildPathSql(depth), [
+        range.from,
+        range.to,
+        gap,
+        depth,
+        entry,
+        PATH_PAGES_PER_STEP,
+      ]),
+      this.dataSource.query(ENTRY_PAGES_SQL, [
+        range.from,
+        range.to,
+        gap,
+        ENTRY_PAGES_LIMIT,
+      ]),
+    ]);
+    const pathRows: PathRow[] = (rows as any[]).map((row) => ({
+      pages: Array.from({ length: depth }, (_, i) => row[`p${i + 1}`] ?? null),
+      continued: row.continued === true || row.continued === 't',
+      visits: Number(row.visits),
+    }));
+    const graph = buildPathGraph(
+      pathRows,
+      depth,
+      entry,
+      (entries as any[]).map((e) => ({
+        page: e.page,
+        visits: Number(e.visits),
+      })),
+    );
+    return {
+      range: { start_date: range.start_date, end_date: range.end_date },
+      ...graph,
     };
   }
 

@@ -79,6 +79,35 @@
   .uj .next { display: flex; flex-wrap: wrap; gap: 0.3rem; }
   .uj .next span { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 999px; padding: 0.05rem 0.45rem; font-size: 0.75rem; }
   .uj .muted { color: #94a3b8; }
+  .uj-graph-wrap { overflow-x: auto; border-radius: 0.375rem; }
+  .uj-graph-wrap:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+  .uj-hint { font-size: 0.78rem; color: #64748b; margin-top: 0.4rem; }
+  .uj-graph svg { display: block; }
+  .uj-graph .link { fill: none; stroke: #60a5fa; stroke-opacity: 0.3; }
+  .uj-graph .link:hover { stroke-opacity: 0.6; }
+  .uj-graph svg.focusing .link { stroke-opacity: 0.05; }
+  .uj-graph svg.focusing .link.on { stroke: #2563eb; stroke-opacity: 0.7; }
+  .uj-graph .link.other { stroke: #94a3b8; }
+  .uj-graph .node rect.kept { fill: #3b82f6; }
+  .uj-graph .node.other rect.kept { fill: #94a3b8; }
+  .uj-graph .node rect.ended { fill: #f87171; }
+  .uj-graph .node { cursor: default; }
+  .uj-graph .node.entry { cursor: pointer; }
+  .uj-graph .node:focus { outline: none; }
+  .uj-graph .node:focus-visible rect.hit { stroke: #1d4ed8; stroke-width: 3; }
+  .uj-graph .node rect.hit { fill: transparent; }
+  .uj-graph .node.entry:hover rect.hit { fill: rgba(219, 234, 254, 0.5); }
+  .uj-graph .node rect.label-bg { fill: rgba(255, 255, 255, 0.88); }
+  .uj-graph text { font-size: 12px; fill: #0f172a; }
+  .uj-graph text.small { font-size: 11px; fill: #475569; }
+  .uj-graph text.head { font-size: 12px; font-weight: 600; fill: #475569; }
+  .uj-legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.78rem; color: #475569; margin: 0.25rem 0 0.75rem; }
+  .uj-legend i { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 2px; margin-right: 0.35rem; vertical-align: -1px; }
+  .uj-paths { list-style: none; display: flex; flex-direction: column; gap: 0.35rem; margin-top: 0.75rem; max-width: 760px; }
+  .uj-paths li { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.82rem; border-bottom: 1px solid #f1f5f9; padding: 0.35rem 0; }
+  .uj-paths .route { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; color: #0f172a; overflow-wrap: anywhere; }
+  .uj-paths .n { white-space: nowrap; font-variant-numeric: tabular-nums; color: #334155; }
+  .uj-paths-title { font-size: 0.85rem; font-weight: 600; color: #0f172a; margin-top: 1rem; }
   @media (max-width: 900px) {
     .uj-drops { grid-template-columns: 1fr; }
     .uj-step { grid-template-columns: 1fr auto; grid-template-areas: "label nums" "track track"; row-gap: 0.35rem; }
@@ -86,6 +115,7 @@
     .uj-step .nums { grid-area: nums; }
     .uj-track { grid-area: track; }
     .uj-loss { margin-inline-start: 0.25rem; }
+    #uj-graph-card .uj-field, #uj-graph-card .uj-field select { width: 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
     .uj-bar { transition: none; }
@@ -130,6 +160,37 @@
     No journey events in this range yet. Events appear once the web app release with journey tracking is live.
   </div>
 
+  <section class="uj-card" id="uj-graph-card" aria-labelledby="uj-graph-title" hidden>
+    <h2 id="uj-graph-title">Journey from entry</h2>
+    <p class="sub" id="uj-graph-sub"></p>
+    <div class="uj-toolbar">
+      <div class="uj-field">
+        <label for="uj-entry">Entry page</label>
+        <select id="uj-entry"><option value="">All entry pages</option></select>
+      </div>
+      <div class="uj-field">
+        <label for="uj-depth">Steps</label>
+        <select id="uj-depth">
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4" selected>4</option>
+          <option value="5">5</option>
+        </select>
+      </div>
+    </div>
+    <p class="uj-legend" aria-hidden="true">
+      <span><i style="background:#3b82f6"></i>Went on to another page</span>
+      <span><i style="background:#f87171"></i>Visit ended here</span>
+      <span><i style="background:#94a3b8"></i>Less common pages, grouped (grey bar and lines)</span>
+    </p>
+    <p class="uj-hint" id="uj-graph-hint" hidden>Scroll the graph sideways to see every page &rarr;</p>
+    <div class="uj-graph-wrap" tabindex="0" aria-label="Journey graph, scrolls sideways">
+      <div class="uj-graph" id="uj-graph"></div>
+    </div>
+    <p class="uj-paths-title" id="uj-paths-title">Most common paths</p>
+    <ol class="uj-paths" id="uj-paths" aria-labelledby="uj-paths-title"></ol>
+  </section>
+
   <section class="uj-card" id="uj-drops-card" aria-labelledby="uj-drops-title" hidden>
     <h2 id="uj-drops-title">Biggest drop-offs</h2>
     <p class="sub">Steps that lose the most sessions in this funnel.</p>
@@ -169,7 +230,7 @@
     var root = document.getElementById('uj');
     var funnels = [];
     try { funnels = JSON.parse(root.getAttribute('data-funnels') || '[]'); } catch (e) { funnels = []; }
-    var state = { days: 30, start: null, end: null, funnel: funnels.length ? funnels[0].id : 'onboarding' };
+    var state = { days: 30, start: null, end: null, funnel: funnels.length ? funnels[0].id : 'onboarding', depth: 4, entry: null };
     var nf = new Intl.NumberFormat('en-US');
 
     function el(tag, attrs, children) {
@@ -326,6 +387,177 @@
       });
     }
 
+    var SVG = 'http://www.w3.org/2000/svg';
+    function sv(tag, attrs, text) {
+      var node = document.createElementNS(SVG, tag);
+      Object.keys(attrs || {}).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+    function clip(s, n) { return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; }
+    var OTHER = 'Other pages';
+    // `(other)` is what the web app sends for an unknown or unsafe path.
+    function pageName(page) {
+      if (page === '(other)') return 'Unknown page';
+      if (page === OTHER) return 'Less common pages';
+      return page;
+    }
+    var lastPaths = null;
+
+    function renderPaths(report) {
+      lastPaths = report;
+      var box = document.getElementById('uj-graph');
+      box.textContent = '';
+      var entrySel = document.getElementById('uj-entry');
+      var keep = state.entry || '';
+      entrySel.textContent = '';
+      entrySel.appendChild(el('option', { value: '', text: 'All entry pages' }));
+      var seen = false;
+      (report.entries || []).forEach(function (e) {
+        if (e.page === keep) seen = true;
+        entrySel.appendChild(el('option', { value: e.page, text: pageName(e.page) + ' (' + nf.format(e.visits) + ')' }));
+      });
+      if (keep && !seen) entrySel.appendChild(el('option', { value: keep, text: pageName(keep) }));
+      entrySel.value = keep;
+
+      document.getElementById('uj-graph-sub').textContent = nf.format(report.visits) + ' visits ' +
+        (report.entry ? 'that started on ' + pageName(report.entry) : 'from every entry page') +
+        ', ' + report.range.start_date + ' to ' + report.range.end_date +
+        '. Each column is the next page in the same visit. A reload of the same page counts once. On the last column, blue means the visit went on to more pages.' +
+        (report.entry ? '' : ' Select an entry page to follow only the visits that started there.');
+
+      var list = document.getElementById('uj-paths');
+      list.textContent = '';
+      if (!report.visits) {
+        document.getElementById('uj-graph-hint').hidden = true;
+        box.appendChild(el('p', { class: 'muted', text: 'No visits in this range.' }));
+        return;
+      }
+      (report.topPaths || []).forEach(function (p) {
+        var names = p.pages.map(pageName);
+        names.push(p.continued ? 'more pages' : 'ended');
+        list.appendChild(el('li', {}, [
+          el('span', { class: 'route', text: names.join('  \u2192  ') }),
+          el('span', { class: 'n', text: nf.format(p.visits) + ' (' + pct(p.pctOfVisits) + ')' }),
+        ]));
+      });
+
+      var depth = report.depth;
+      var nodeW = 14, top = 30, gap = 8, slotMin = 44, labelW = 190;
+      var colGap = Math.max(nodeW + labelW + 40, ((box.parentNode.clientWidth || 0) - nodeW - labelW - 20) / Math.max(depth - 1, 1));
+      var width = Math.ceil(10 + (depth - 1) * colGap + nodeW + labelW + 10);
+      var cols = [];
+      for (var s = 1; s <= depth; s++) cols.push(report.nodes.filter(function (n) { return n.step === s; }));
+      // Bars are scaled to visits; each node also gets a slot tall enough for its label and a 44px target.
+      var scale = 360 / Math.max(report.visits, 1);
+      var pos = {};
+      var height = 0;
+      cols.forEach(function (col, i) {
+        var y = top;
+        col.forEach(function (n) {
+          var h = Math.max(n.visits * scale, 4);
+          var slot = Math.max(h, slotMin);
+          pos[n.id] = { x: 10 + i * colGap, y: y, h: h, slot: slot, out: y, inn: y, node: n };
+          y += slot + gap;
+        });
+        height = Math.max(height, y);
+      });
+      height += 4;
+      var svg = sv('svg', {
+        width: width, height: height, viewBox: '0 0 ' + width + ' ' + height,
+        role: 'group', 'aria-label': 'Journey graph: pages visited in order, ' + depth + ' steps from entry.',
+      });
+      for (var c = 0; c < depth; c++) {
+        svg.appendChild(sv('text', { x: 10 + c * colGap, y: 16, class: 'head' },
+          c === 0 ? 'Entry page' : 'Page ' + (c + 1)));
+      }
+      var links = sv('g', { 'aria-hidden': 'true' });
+      (report.links || []).slice().sort(function (a, b) {
+        return pos[a.source].y - pos[b.source].y || pos[a.target].y - pos[b.target].y;
+      }).forEach(function (l) {
+        var a = pos[l.source], b = pos[l.target];
+        if (!a || !b) return;
+        var h = Math.max(l.visits * scale, 1);
+        var y0 = a.out + h / 2, y1 = b.inn + h / 2;
+        a.out += h; b.inn += h;
+        var x0 = a.x + nodeW, x1 = b.x, mx = (x0 + x1) / 2;
+        var path = sv('path', {
+          d: 'M' + x0 + ',' + y0 + ' C' + mx + ',' + y0 + ' ' + mx + ',' + y1 + ' ' + x1 + ',' + y1,
+          'stroke-width': h,
+          'data-s': l.source,
+          'data-t': l.target,
+          class: 'link' + (b.node.page === OTHER || a.node.page === OTHER ? ' other' : ''),
+        });
+        path.appendChild(sv('title', {}, pageName(a.node.page) + ' \u2192 ' + pageName(b.node.page) + ': ' + nf.format(l.visits) + ' visits'));
+        links.appendChild(path);
+      });
+      svg.appendChild(links);
+
+      Object.keys(pos).forEach(function (id) {
+        var p = pos[id], n = p.node;
+        var isEntry = n.step === 1 && n.page !== OTHER && !report.entry;
+        var label = pageName(n.page) + ', page ' + n.step + ': ' + nf.format(n.visits) + ' visits, ' +
+          nf.format(n.ended) + ' ended here (' + pct(n.pctEnded) + ')' + (isEntry ? '. Press Enter to start from this page.' : '');
+        var g = sv('g', { class: 'node' + (n.page === OTHER ? ' other' : '') + (isEntry ? ' entry' : ''), tabindex: '0', role: isEntry ? 'button' : 'img', 'aria-label': label });
+        var endedH = n.visits ? p.h * (n.ended / n.visits) : 0;
+        g.appendChild(sv('rect', { class: 'hit', x: p.x - 4, y: p.y, width: nodeW + labelW, height: p.slot, rx: 4 }));
+        g.appendChild(sv('rect', { class: 'kept', x: p.x, y: p.y, width: nodeW, height: Math.max(p.h - endedH, 0), rx: 2 }));
+        if (endedH > 0) g.appendChild(sv('rect', { class: 'ended', x: p.x, y: p.y + p.h - endedH, width: nodeW, height: endedH, rx: 2 }));
+        g.appendChild(sv('title', {}, label));
+        var name = clip(pageName(n.page), 26);
+        var stats = nf.format(n.visits) + (n.visits === 1 ? ' visit' : ' visits') + ' \u00b7 ' + pct(n.pctEnded) + ' ended';
+        // A light panel behind the label keeps it readable over the ribbons.
+        g.appendChild(sv('rect', { class: 'label-bg', x: p.x + nodeW + 3, y: p.y + 1, width: Math.max(name.length * 7, stats.length * 6.2) + 8, height: 36, rx: 3 }));
+        g.appendChild(sv('text', { x: p.x + nodeW + 6, y: p.y + 15 }, name));
+        g.appendChild(sv('text', { x: p.x + nodeW + 6, y: p.y + 31, class: 'small' }, stats));
+        if (isEntry) {
+          var pickEntry = function () { state.entry = n.page; loadPaths(); };
+          g.addEventListener('click', pickEntry);
+          g.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pickEntry(); } });
+        }
+        // Hover or focus a page to light up the flows in and out of it.
+        var lightOn = function () {
+          svg.classList.add('focusing');
+          Array.prototype.forEach.call(links.childNodes, function (lp) {
+            lp.classList.toggle('on', lp.getAttribute('data-s') === n.id || lp.getAttribute('data-t') === n.id);
+          });
+        };
+        var lightOff = function () { svg.classList.remove('focusing'); };
+        g.addEventListener('mouseenter', lightOn);
+        g.addEventListener('focus', lightOn);
+        g.addEventListener('mouseleave', lightOff);
+        g.addEventListener('blur', lightOff);
+        svg.appendChild(g);
+      });
+      box.appendChild(svg);
+      var wrap = box.parentNode;
+      document.getElementById('uj-graph-hint').hidden = wrap.scrollWidth <= wrap.clientWidth + 1;
+    }
+
+    var pathSeq = 0;
+    function loadPaths() {
+      var mine = ++pathSeq;
+      var r = range();
+      var q = 'start_date=' + encodeURIComponent(r.start) + '&end_date=' + encodeURIComponent(r.end) +
+        '&depth=' + encodeURIComponent(state.depth) + (state.entry ? '&entry=' + encodeURIComponent(state.entry) : '');
+      return getJson('/api/analytics/journey/paths?' + q).then(function (report) {
+        if (mine !== pathSeq) return;
+        renderPaths(report);
+      }).catch(function (err) {
+        if (mine !== pathSeq) return;
+        var box = document.getElementById('uj-graph');
+        box.textContent = '';
+        box.appendChild(el('p', { class: 'uj-status error', text: err && err.message ? err.message : 'Could not load the journey graph.' }));
+      });
+    }
+    document.getElementById('uj-entry').addEventListener('change', function (ev) { state.entry = ev.target.value || null; loadPaths(); });
+    document.getElementById('uj-depth').addEventListener('change', function (ev) { state.depth = Number(ev.target.value); loadPaths(); });
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () { if (lastPaths && !document.getElementById('uj-graph-card').hidden) renderPaths(lastPaths); }, 150);
+    });
+
     var seq = 0;
     function load() {
       var mine = ++seq;
@@ -340,9 +572,10 @@
         var funnel = res[0], pages = res[1];
         var empty = !funnel.eventsInRange;
         document.getElementById('uj-empty').hidden = !empty;
-        ['uj-drops-card', 'uj-funnel-card', 'uj-pages-card'].forEach(function (id) { document.getElementById(id).hidden = empty; });
+        ['uj-graph-card', 'uj-drops-card', 'uj-funnel-card', 'uj-pages-card'].forEach(function (id) { document.getElementById(id).hidden = empty; });
         setStatus(empty ? '' : nf.format(funnel.eventsInRange) + ' events, ' + funnel.range.start_date + ' to ' + funnel.range.end_date);
         if (empty) return;
+        loadPaths();
         renderDrops(funnel);
         renderFunnel(funnel);
         renderPages(pages);
