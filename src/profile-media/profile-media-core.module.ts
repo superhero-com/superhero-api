@@ -1,3 +1,4 @@
+import { shortsHostedConfigured } from '../shorts/shorts-hosted.config';
 import { ShortsPrivateObjectsModule } from '../shorts/shorts-private-objects.module';
 import { DynamicModule, Module } from '@nestjs/common';
 import {
@@ -43,7 +44,7 @@ export class ProfileMediaCoreModule {
   static forApi(): DynamicModule {
     return {
       module: ProfileMediaCoreModule,
-      ...(process.env.ENABLE_SHORTS === 'true'
+      ...(shortsHostedConfigured()
         ? {
             imports: [ShortsPrivateObjectsModule],
             providers: [

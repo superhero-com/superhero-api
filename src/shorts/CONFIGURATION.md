@@ -116,7 +116,19 @@ The SSH deployment workflow forwards keys declared in the root `.env.example`
 from the selected GitHub environment's secrets into Docker runtime variables.
 Set the service credentials, rate key and enrolled worker credentials there
 before enabling Shorts. Values are not build arguments.
-The workflow rejects missing required Shorts values before replacing a container.
+The workflow warns about missing required Shorts values without blocking API deployment.
+If required network, media service, rate key or worker credential settings are missing
+or invalid, the hosted API leaves Shorts unloaded: its routes return 404 and no
+Shorts providers or background jobs start. Other API features remain available.
+Correct the settings and restart the API to enable Shorts.
+
+If the configured worker database login is absent, not enrolled, cannot connect,
+or fails the worker schema checks, only media worker operations are disabled.
+Authenticated calls to `/api/shorts/internal/worker/v1/operations` return 503;
+the API remains running. A failed worker pool is closed, and no fallback to the
+API's database authority is allowed. Correct the login, enrollment or migrations
+and restart to restore worker operations. Existing jobs remain stored for retry.
+This does not bypass release, contract identity or other configured dependency checks.
 Browser origins are open. Wallet challenges and sessions are scoped to the
 request's `Origin`; native clients send their configured website origin too.
 `SHORTS_WEB_ORIGIN` is not required. Shorts rate limits reuse the API's normal client-IP handling; there is no separate

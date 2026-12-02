@@ -1,3 +1,4 @@
+import { shortsHostedConfigured } from '../../shorts/shorts-hosted.config';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
@@ -18,7 +19,7 @@ import { TokensModule } from '@/tokens/tokens.module';
     AeModule,
     AccountModule,
     TokensModule,
-    ...(process.env.ENABLE_SHORTS === 'true'
+    ...(shortsHostedConfigured()
       ? [
           import('../../shorts/shorts-tips.module').then((m) => ({
             module: m.ShortsTipsModule,

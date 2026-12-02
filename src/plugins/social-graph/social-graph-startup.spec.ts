@@ -22,6 +22,7 @@ describe('Optional social graph startup', () => {
     SOCIAL_GRAPH_CONTRACT_ADDRESS: process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS,
     SOCIAL_GRAPH_NETWORK_ID: process.env.SOCIAL_GRAPH_NETWORK_ID,
     SOCIAL_GRAPH_WORKER_ENABLED: process.env.SOCIAL_GRAPH_WORKER_ENABLED,
+    NODE_ENV: process.env.NODE_ENV,
   };
 
   afterEach(() => {
@@ -32,16 +33,24 @@ describe('Optional social graph startup', () => {
   });
 
   it.each([
+    ['both unset', undefined, undefined, false],
     ['both missing', '', '', false],
+    ['both blank', '  ', '  ', false],
+    ['network unset', 'ct_abc', undefined, true],
     ['network missing', 'ct_abc', '', true],
     ['network blank', 'ct_abc', '  ', true],
-    ['address missing', '', 'ae_mainnet', false],
-    ['address blank', '  ', 'ae_mainnet', false],
+    ['address unset', undefined, 'ae_mainnet', true],
+    ['address missing', '', 'ae_mainnet', true],
+    ['address blank', '  ', 'ae_mainnet', true],
   ])(
-    'boots with %s, keeps graph routes unavailable and logs an error only for an address without a network',
-    async (_, address, network, logsError) => {
-      process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS = address;
-      process.env.SOCIAL_GRAPH_NETWORK_ID = network;
+    'listens in production with %s and leaves only social graph unavailable',
+    async (_, address, network, logsWarning) => {
+      if (address === undefined)
+        delete process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS;
+      else process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS = address;
+      if (network === undefined) delete process.env.SOCIAL_GRAPH_NETWORK_ID;
+      else process.env.SOCIAL_GRAPH_NETWORK_ID = network;
+      process.env.NODE_ENV = 'production';
       process.env.SOCIAL_GRAPH_WORKER_ENABLED = 'true';
       const ae = { sdk: { getContext: jest.fn() } };
       const db = { createQueryRunner: jest.fn(), query: jest.fn() };
@@ -49,6 +58,9 @@ describe('Optional social graph startup', () => {
       const graph = new SocialGraphService(ae as any, queries as any);
       const error = jest
         .spyOn((graph as any).logger, 'error')
+        .mockImplementation(() => undefined);
+      const warning = jest
+        .spyOn((graph as any).logger, 'warn')
         .mockImplementation(() => undefined);
       const gateway = new SocialGraphGateway(db as any, graph);
       const websocket = {
@@ -89,8 +101,15 @@ describe('Optional social graph startup', () => {
       }).compile();
       const app = module.createNestApplication({ logger: false });
       try {
-        await app.init();
-        expect(error).toHaveBeenCalledTimes(logsError ? 1 : 0);
+        await app.listen(0, '127.0.0.1');
+        expect(error).not.toHaveBeenCalled();
+        expect(warning).toHaveBeenCalledTimes(logsWarning ? 1 : 0);
+        if (logsWarning)
+          expect(warning).toHaveBeenCalledWith(
+            expect.stringContaining(
+              'the API will continue without social graph',
+            ),
+          );
         await request(app.getHttpServer())
           .get('/startup-probe')
           .expect(200, { ready: true });
