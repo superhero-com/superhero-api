@@ -444,6 +444,7 @@ d('TokensService.queryTokensWithRanks (integration)', () => {
           mapCollectionInfo: () => null,
         } as any,
         {} as any,
+        {} as any,
       );
     const ranksAround = async (address: string, limit: number) =>
       (await controller().listTokenRankings(address, 1, limit)).items.map(

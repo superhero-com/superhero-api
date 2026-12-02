@@ -2,6 +2,7 @@ import { TokensService } from '@/tokens/tokens.service';
 import { Encoded } from '@aeternity/aepp-sdk';
 import { InjectQueue, Process, Processor } from '@nestjs/bull';
 import { Logger } from '@nestjs/common';
+import BigNumber from 'bignumber.js';
 import { Job, Queue } from 'bull';
 import { PULL_TOKEN_INFO_QUEUE, SYNC_TOKEN_HOLDERS_QUEUE } from './constants';
 
@@ -9,6 +10,9 @@ export interface IPullTokenInfoQueue {
   saleAddress: Encoded.ContractAddress;
   shouldBroadcast?: boolean;
 }
+
+const isZeroAmount = (value: BigNumber | null | undefined): boolean =>
+  value != null && new BigNumber(value).isZero();
 
 @Processor(PULL_TOKEN_INFO_QUEUE)
 export class PullTokenInfoQueue {
@@ -33,10 +37,21 @@ export class PullTokenInfoQueue {
         job.data.saleAddress,
         true,
       );
-      await this.tokenService.syncTokenPrice(token);
+      const storedSupply = token?.total_supply;
+      const live = await this.tokenService.syncTokenPrice(token);
       this.logger.debug(
         `PullTokenInfoQueue->completed:${job.data.saleAddress}`,
       );
+      // Zero supply means every balance is zero. The stored supply must agree
+      // because a failed total_supply() read also comes back as 0.
+      if (
+        token &&
+        !token.holders_count &&
+        isZeroAmount(storedSupply) &&
+        isZeroAmount(live?.total_supply)
+      ) {
+        return;
+      }
       void this.syncTokenHoldersQueue.add(
         {
           saleAddress: job.data.saleAddress,

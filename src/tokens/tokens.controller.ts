@@ -37,6 +37,7 @@ import {
 import { Cache } from 'cache-manager';
 import { Queue } from 'bull';
 import { SYNC_TOKEN_HOLDERS_QUEUE } from './queues/constants';
+import { TokenHoldersLockService } from './services/token-holders-lock.service';
 import {
   OptionalAeAccountAddressPipe,
   OptionalAeContractAddressPipe,
@@ -72,6 +73,7 @@ export class TokensController {
     private readonly tokensService: TokensService,
     private readonly communityFactoryService: CommunityFactoryService,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    private readonly tokenHoldersLockService: TokenHoldersLockService,
   ) {
     //
   }
@@ -354,28 +356,42 @@ export class TokensController {
     return token;
   }
 
-  /**
-   * Returns true at most once per HOLDERS_REFRESH_INTERVAL_MS per token, so a
-   * popular holders list triggers one middleware re-pull per interval. On a
-   * cache error it returns false and the list is served as before.
-   */
-  private async claimHoldersRefresh(saleAddress: string): Promise<boolean> {
+  // The claim lives in Redis because the shared cache store drops every write
+  // that carries a TTL, so a cache-manager throttle let each view queue a sync.
+  private async refreshHoldersOncePerInterval(
+    saleAddress: string,
+  ): Promise<void> {
     if (!saleAddress || HOLDERS_REFRESH_INTERVAL_MS <= 0) {
-      return false;
+      return;
     }
-    const key = `token-holders-refresh:${saleAddress}`;
     try {
-      if (await this.cacheManager.get(key)) {
-        return false;
-      }
-      await this.cacheManager.set(key, 1, HOLDERS_REFRESH_INTERVAL_MS);
-      return true;
-    } catch (error: any) {
-      this.logger.warn(
-        `Holders refresh throttle unavailable for ${saleAddress}`,
-        error,
+      const claimed = await this.tokenHoldersLockService.claimRefresh(
+        saleAddress,
+        HOLDERS_REFRESH_INTERVAL_MS,
       );
-      return false;
+      if (!claimed) {
+        return;
+      }
+      await this.syncTokenHoldersQueue.add(
+        {
+          saleAddress,
+        },
+        {
+          jobId: `syncTokenHolders-${saleAddress}`,
+          removeOnComplete: true,
+          removeOnFail: true,
+          attempts: 3,
+          backoff: {
+            type: 'exponential',
+            delay: 3_000,
+          },
+          timeout: Number(
+            process.env.SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS || 180_000,
+          ),
+        },
+      );
+    } catch (error: any) {
+      this.logger.warn(`Holders refresh not queued for ${saleAddress}`, error);
     }
   }
 
@@ -410,28 +426,7 @@ export class TokensController {
     });
     queryBuilder.andWhere('token_holder.balance > 0');
 
-    // check if count is 0
-    const count = await queryBuilder.getCount();
-    if (count <= 1 || (await this.claimHoldersRefresh(token.sale_address))) {
-      void this.syncTokenHoldersQueue.add(
-        {
-          saleAddress: token.sale_address,
-        },
-        {
-          jobId: `syncTokenHolders-${token.sale_address}`,
-          removeOnComplete: true,
-          removeOnFail: true,
-          attempts: 3,
-          backoff: {
-            type: 'exponential',
-            delay: 3_000,
-          },
-          timeout: Number(
-            process.env.SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS || 180_000,
-          ),
-        },
-      );
-    }
+    void this.refreshHoldersOncePerInterval(token.sale_address);
 
     return paginate<TokenHolder>(queryBuilder, { page, limit });
   }

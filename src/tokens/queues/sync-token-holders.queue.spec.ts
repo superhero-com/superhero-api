@@ -12,6 +12,7 @@ describe('SyncTokenHoldersQueue', () => {
   let tokenHoldersLockService: {
     acquireLock: jest.Mock;
     releaseLock: jest.Mock;
+    lockTtlMs: number;
   };
   let queue: SyncTokenHoldersQueue;
 
@@ -23,6 +24,7 @@ describe('SyncTokenHoldersQueue', () => {
     tokenHoldersLockService = {
       acquireLock: jest.fn().mockResolvedValue('lock-owner'),
       releaseLock: jest.fn().mockResolvedValue(true),
+      lockTtlMs: 240_000,
     };
     queue = new SyncTokenHoldersQueue(
       tokenService as any,
@@ -108,31 +110,60 @@ describe('SyncTokenHoldersQueue', () => {
     jest.useRealTimers();
   });
 
-  it('after main sync times out, inFlightSyncs is cleared so next job can start a fresh sync', async () => {
+  it('after main sync times out, the retry joins the still-running sync and the lock stays held', async () => {
     jest.useFakeTimers();
     (queue as any).jobTimeoutMs = 10;
 
-    const firstPromise = new Promise<void>(() => {});
-
-    let resolveSecond: () => void = () => undefined;
-    const secondPromise = new Promise<void>((resolve) => {
-      resolveSecond = resolve;
+    let resolveFirst: () => void = () => undefined;
+    const firstPromise = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
     });
-
-    tokenService.loadAndSaveTokenHoldersFromMdw
-      .mockReturnValueOnce(firstPromise)
-      .mockReturnValueOnce(secondPromise);
+    tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(firstPromise);
 
     const firstJobPromise = queue
       .process({ data: { saleAddress } } as any)
       .catch((error) => error);
-
     await jest.advanceTimersByTimeAsync(20);
-    const firstError = await firstJobPromise;
-    expect(firstError).toBeInstanceOf(Error);
+    expect(await firstJobPromise).toBeInstanceOf(Error);
+    expect(tokenHoldersLockService.releaseLock).not.toHaveBeenCalled();
+
+    const retryJobPromise = queue.process({ data: { saleAddress } } as any);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(tokenService.loadAndSaveTokenHoldersFromMdw).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(tokenHoldersLockService.acquireLock).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await retryJobPromise;
+    expect(tokenHoldersLockService.releaseLock).toHaveBeenCalledTimes(1);
+    expect((queue as any).inFlightSyncs.size).toBe(0);
+
+    jest.useRealTimers();
+  });
+
+  it('starts a fresh sync once the running one has outlived the lock TTL', async () => {
+    jest.useFakeTimers();
+    (queue as any).jobTimeoutMs = 10;
+    tokenHoldersLockService.lockTtlMs = 30;
+
+    let resolveSecond: () => void = () => undefined;
+    tokenService.loadAndSaveTokenHoldersFromMdw
+      .mockReturnValueOnce(new Promise<void>(() => {}))
+      .mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+
+    const firstJobPromise = queue
+      .process({ data: { saleAddress } } as any)
+      .catch((error) => error);
+    await jest.advanceTimersByTimeAsync(40);
+    expect(await firstJobPromise).toBeInstanceOf(Error);
 
     const secondJobPromise = queue.process({ data: { saleAddress } } as any);
-    await Promise.resolve();
+    await jest.advanceTimersByTimeAsync(1);
     expect(tokenService.loadAndSaveTokenHoldersFromMdw).toHaveBeenCalledTimes(
       2,
     );

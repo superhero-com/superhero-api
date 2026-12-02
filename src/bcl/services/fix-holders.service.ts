@@ -155,6 +155,9 @@ export class FixHoldersService {
     const tokens = await this.tokensRepository
       .createQueryBuilder('token')
       .where('token.holders_count = :holdersCount', { holdersCount: 0 })
+      // Zero supply really has no holders; without this the same zero-supply
+      // tokens filled the batch and re-synced every run.
+      .andWhere('token.total_supply > 0')
       .orderBy('token.total_supply', 'DESC')
       .take(MAX_TOKENS_TO_CHECK_WITHOUT_HOLDERS)
       .getMany();
