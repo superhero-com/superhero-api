@@ -19,20 +19,16 @@ traffic controls, not financial accounting or proof of production capacity.
    publisher, browser or mobile client needs it. Do not reuse a wallet, storage or
    encryption key. Coordinate rotations across instances: rotation resets
    per-client buckets, while deployment-wide budgets remain shared.
-3. Configure `TRUST_PROXY` with explicit proxy IPs/CIDRs, for example
-   `127.0.0.1/32,10.20.0.10/32`. Use only the actual trusted proxy hops. For direct
-   access, leave it unset or set `false`. Shorts rejects `true`, numeric hop counts,
-   broad presets and `/0` ranges. The proxy must overwrite or correctly append
-   `X-Forwarded-For`; restrict direct origin access at the firewall.
+3. Shorts uses the API's existing client-IP resolution, including its normal
+   reverse-proxy settings. No Shorts-specific proxy address list is required.
 4. Apply the same release and limits to every API instance. Start the normal API
-   with `ENABLE_SHORTS=true`. Startup verifies the key, proxy configuration and
-   Redis connectivity. The standalone loopback demo does not create this client.
+   with `ENABLE_SHORTS=true`. Startup verifies the rate key and Redis connectivity.
+   The standalone loopback demo does not create this client.
 
-Shorts resolves the client from the socket and the explicit proxy chain; it never
-uses an arbitrary header or a permissively resolved `req.ip`. It stops at the
-nearest untrusted hop. IPv4-mapped IPv6 addresses share the IPv4 budget; IPv6
-interface addresses share a /64 budget. This limits address rotation but can group
-households or organizations. Invalid trusted forwarding data returns 400.
+HTTP requests use Express's resolved `req.ip`; raw WebSocket connections use the
+API's shared client-IP resolver. Shorts does not independently trust forwarding
+headers. IPv4-mapped IPv6 addresses share the IPv4 budget; IPv6 interface
+addresses share a /64 budget. Invalid resolved addresses return 400.
 
 ## Budgets
 
@@ -123,7 +119,7 @@ rejected. Apply TLS, connection/header deadlines, origin access restrictions and
 network connection limits at ingress as well.
 
 Admission runs before creating the connection and uses the same private Redis,
-`SHORTS_RATE_KEY` and explicit proxy policy as HTTP admission. Counts are
+`SHORTS_RATE_KEY` and API client-IP resolution as HTTP admission. Counts are
 scoped to network and contract across API instances. Defaults in
 `shorts-socket.service.ts` are:
 

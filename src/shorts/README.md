@@ -40,14 +40,15 @@ routes, storage and background tasks. All other values leave them unloaded.
 Restart after changing the flag. The standalone development entrypoint requires
 the same flag. Turning it off preserves saved data.
 
-The normal API entrypoint supports a **single testnet staging instance** with
-Node 22.13+, `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`,
-`NODE_ENV=production` and `SHORTS_WEB_ORIGIN` set to the exact HTTPS website origin.
-The hosted API uses PostgreSQL and private S3 and must not set `SHORTS_DATA_DIR`.
-Decoding runs in the separate media worker. `AE_NETWORK_ID` selects the bundled
-contract artifact, versioned release manifest and publishing policy. The three
-file variables in `shorts.env.example` are optional overrides. Mount the dedicated operator key only in the separate
-[publisher process](PUBLISHER.md). Both local demo flags must be `0`; hosted startup rejects them.
+The normal API entrypoint supports hosted `ae_mainnet` and `ae_uat` releases
+with Node 22.13+ and `NODE_ENV=production`. Testnet also requires
+`SHORTS_TESTNET_MVP=1`; mainnet rejects testnet/demo flags. Website origins are
+open; wallet sign-in uses the request Origin. The hosted API owns PostgreSQL and
+Redis while the separate media services own storage and codecs. Do not set
+`SHORTS_DATA_DIR` on the hosted API. `AE_NETWORK_ID` selects the bundled contract
+artifact, release manifest and publishing policy. Signing keys belong only in the
+isolated [publisher process](PUBLISHER.md), never in the API container.
+
 
 ### Media deployment
 
@@ -175,8 +176,8 @@ also use PostgreSQL. [Transaction activity history](RECEIPTS.md) uses PostgreSQL
 for the active contract. Private uploaded media uses
 encrypted S3; hosted content without private shared references blocks startup.
 Configure [shared request limits](RATE-LIMITS.md): hosted instances require the same
-`SHORTS_RATE_KEY`, the normal Redis connection and explicit `TRUST_PROXY`
-addresses/ranges (or no proxy trust for direct access). These guards protect all
+`SHORTS_RATE_KEY` and the normal Redis connection. Client addresses use the
+API's existing proxy configuration. These guards protect all
 Shorts HTTP routes before controller work and multipart allocation.
 Run the normal API migrations before enabling Shorts. The Shorts migrations create
 `shorts_chain_events` and `shorts_index_backfill`, then add durable block coverage,
@@ -548,8 +549,8 @@ the browser tests for follow, block, account changes and live updates in
 ## Shared sign-in and revocation
 
 Hosted wallet challenges and sessions use PostgreSQL via `ShortsSessionsService`.
-They are scoped to the verified network/contract and configured `SHORTS_WEB_ORIGIN`.
-All instances must use the same exact website origin. Signatures bind that origin,
+They are scoped to the verified network/contract and the requesting website origin.
+No website allowlist is required. Signatures bind that origin,
 network, contract, address, nonce and expiry. The server uses its database clock for
 expiry; it stores random session tokens only as SHA-256 hashes. Missing database
 access fails authentication; there is no SQLite or address-only fallback.

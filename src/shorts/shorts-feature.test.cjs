@@ -35,23 +35,29 @@ test('disabled Shorts registers no routes, providers or background services', as
   }
 });
 
-test('hosted Shorts rejects mainnet, demo authentication and invalid deployment settings', () => {
+test('hosted Shorts allows both networks without a website origin and rejects demo settings', () => {
   const saved = { ...process.env };
   try {
     Object.assign(process.env, {
-      ENABLE_SHORTS: 'true', SHORTS_TESTNET_MVP: '1', NODE_ENV: 'production',
-      AE_NETWORK_ID: 'ae_uat', SHORTS_WEB_ORIGIN: 'https://staging.example.com',
-      SHORTS_DATA_DIR: '/var/lib/shorts', SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0',
+      ENABLE_SHORTS: 'true', NODE_ENV: 'production',
+      SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0',
     });
     delete process.env.SHORTS_DATA_DIR;
-    assert.doesNotThrow(assertShortsEnvironment);
-    for (const [key, value] of Object.entries({
-      AE_NETWORK_ID: 'ae_mainnet', SHORTS_DEMO_CONNECTED_WALLET: '1',
-      SHORTS_DEMO_AUTO_APPROVE: '1', SHORTS_WEB_ORIGIN: 'http://staging.example.com',
-    })) {
-      const before = process.env[key]; process.env[key] = value;
-      assert.throws(assertShortsEnvironment);
-      process.env[key] = before;
+    for (const network of ['ae_uat', 'ae_mainnet']) {
+      process.env.AE_NETWORK_ID = network;
+      process.env.SHORTS_TESTNET_MVP = network === 'ae_uat' ? '1' : '0';
+      for (const origin of [undefined, 'http://staging.example.com', 'https://another.example.com']) {
+        if (origin === undefined) delete process.env.SHORTS_WEB_ORIGIN; else process.env.SHORTS_WEB_ORIGIN = origin;
+        assert.doesNotThrow(assertShortsEnvironment);
+      }
+      for (const [key, value] of Object.entries({
+        AE_NETWORK_ID: 'unsupported', SHORTS_DEMO_CONNECTED_WALLET: '1', SHORTS_DEMO_AUTO_APPROVE: '1',
+        SHORTS_TESTNET_MVP: network === 'ae_uat' ? '0' : '1',
+      })) {
+        const before = process.env[key]; process.env[key] = value;
+        assert.throws(assertShortsEnvironment);
+        process.env[key] = before;
+      }
     }
   } finally { process.env = saved; }
 });

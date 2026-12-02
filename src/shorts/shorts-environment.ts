@@ -26,15 +26,6 @@ export function assertShortsEnvironment() {
     ) {
       throw new Error('Local demo shortcuts cannot run in hosted Shorts');
     }
-    const origin = new URL(process.env.SHORTS_WEB_ORIGIN || '');
-    if (
-      origin.protocol !== 'https:' ||
-      origin.origin !== process.env.SHORTS_WEB_ORIGIN
-    ) {
-      throw new Error(
-        'SHORTS_WEB_ORIGIN must be the exact HTTPS website origin',
-      );
-    }
   }
 }
 

@@ -41,6 +41,57 @@ test('shared wallet sessions: real signatures, atomic admission, replay and revo
   }
   const params = s => [s.network, s.contract, s.origin];
 
+  await t.test('open website origins remain isolated across concurrent signed sessions', async () => {
+    const f = setup();
+    delete process.env.SHORTS_WEB_ORIGIN;
+    const origins=['https://one.example','https://two.example'];
+    const challenges=await Promise.all(origins.map(origin=>f.a.withOrigin(origin,async()=>{
+      await new Promise(resolve=>setTimeout(resolve,5));
+      const challenge=await f.a.challenge(f.creator.address);
+      assert.ok(challenge.message.includes('Origin: '+origin));return challenge;
+    })));
+    const signature=await sign(f.creator,challenges[0].message);
+    await assert.rejects(f.b.withOrigin(origins[1],()=>f.b.verify(challenges[0].id,signature)),{status:401});
+    const session=await f.b.withOrigin(origins[0],()=>f.b.verify(challenges[0].id,signature));
+    assert.equal(await f.a.withOrigin(origins[0],()=>f.a.authenticate('Bearer '+session.token)),f.creator.address);
+    await assert.rejects(f.a.withOrigin(origins[1],()=>f.a.authenticate('Bearer '+session.token)),{status:401});
+    await assert.rejects(f.a.withOrigin(origins[0],()=>f.a.verify(challenges[0].id,signature)),{status:401});
+    for(const origin of ['null','https://user:password@example.org','https://example.org/path','data:text/plain,test'])
+      assert.throws(()=>f.a.withOrigin(origin,()=>{}),{status:400});
+    process.env.SHORTS_WEB_ORIGIN='https://studio.example.com';
+  });
+  await t.test('HTTP middleware scopes wallet challenges and sessions to each requesting website',async()=>{
+    const f=setup(), express=require('express'), {ShortsOriginMiddleware}=require('./shorts-origin.middleware');
+    const app=express(), middleware=new ShortsOriginMiddleware(f.a);
+    app.use(express.json());app.use((req,res,next)=>middleware.use(req,res,next));
+    const route=work=>async(req,res)=>{try{res.json(await work(req));}catch(error){res.status(error.status||500).json({error:'denied'});}};
+    app.post('/challenge',route(req=>f.a.challenge(req.body.address)));
+    app.post('/verify',route(req=>f.a.verify(req.body.id,req.body.signature)));
+    app.get('/session',route(req=>f.a.authenticate(req.headers.authorization)));
+    const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+    const base='http://127.0.0.1:'+server.address().port;
+    const call=(path,origin,body,token)=>fetch(base+path,{method:body?'POST':'GET',headers:{Origin:origin,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+    try {
+      const challenges=await Promise.all(['https://one.example','https://two.example'].map(async origin=>{
+        const response=await call('/challenge',origin,{address:f.creator.address});assert.equal(response.status,200);
+        const body=await response.json();assert.ok(body.message.includes('Origin: '+origin));return body;
+      }));
+      const body={id:challenges[0].id,signature:await sign(f.creator,challenges[0].message)};
+      let response=await call('/verify','https://two.example',body);assert.equal(response.status,401);await response.arrayBuffer();
+      response=await call('/verify','https://one.example',body);assert.equal(response.status,200);const session=await response.json();
+      response=await call('/session','https://two.example',undefined,session.token);assert.equal(response.status,401);await response.arrayBuffer();
+      response=await call('/session','https://one.example',undefined,session.token);assert.equal(response.status,200);await response.arrayBuffer();
+    } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+  });
+  await t.test('changing website origins cannot multiply wallet challenge limits or retain empty scopes',async()=>{
+    const f=setup();
+    const outcomes=await Promise.allSettled(Array.from({length:8},(_,i)=>f.a.withOrigin('https://site'+i+'.example',()=>f.a.challenge(f.creator.address))));
+    assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,3);
+    await first.query("UPDATE shorts_auth_challenges SET expires_at=clock_timestamp()-interval '1 second' WHERE contract=$1",[f.scope.contract]);
+    await f.a.withOrigin('https://fresh.example',()=>f.a.challenge(f.creator.address));
+    const [{n}]=await first.query('SELECT count(*)::integer AS n FROM shorts_auth_scopes WHERE contract=$1',[f.scope.contract]);
+    assert.equal(n,1);
+  });
   await t.test('API session adapters isolate the same wallet and contract across network releases', async () => {
     const f = setup();
     const mainChain = { ...f.chain, release: { ...f.chain.release, network: 'ae_mainnet' } };

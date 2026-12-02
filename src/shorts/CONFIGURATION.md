@@ -10,7 +10,7 @@ The API, web and mobile app each use one URL for the unified Shorts media host:
 
 Use an HTTPS origin without a path, query or credentials. The media ingress routes
 playback, signed private uploads, streaming preparation, moderation and transfer
-by path. Internal routes retain their authentication and IP restrictions.
+by path. Internal routes require shared-secret signatures; caller IP addresses are not an authorization requirement.
 
 Shorts API requests use the application's existing API configuration:
 `VITE_SUPERHERO_API_URL` on web and the selected network's
@@ -84,7 +84,7 @@ raw JSON. Restart containers to apply new values or rotate credentials.
    from media. Keep its SQL role and enrollment unchanged.
 3. Configure both servers with one shared service secret and environment. Route
    private service paths without rewriting their signed request targets. Require
-   TLS and restrict those routes to the corresponding server's egress address.
+   TLS and valid shared-secret signatures; no caller-IP allowlist is required.
 4. Keep storage credentials and encryption keys on media only; supply the API with
    `SHORTS_SERVICE_URL`. Start the media storage endpoint before the API. Start
    ingest/streaming workers once API readiness and matching release checks pass.
@@ -109,3 +109,15 @@ media host's private `api-<id>.env` handoff. Its `SHORTS_SERVICE_ENVIRONMENT` is
 media host's registry or another API's secret. This shares media infrastructure;
 it does not replicate private upload or moderation state between API databases.
 Keep the API's rate key and enrolled worker database login local to that API.
+
+## GitHub deployments
+
+The SSH deployment workflow forwards keys declared in the root `.env.example`
+from the selected GitHub environment's secrets into Docker runtime variables.
+Set the service credentials, rate key and enrolled worker credentials there
+before enabling Shorts. Values are not build arguments.
+The workflow rejects missing required Shorts values before replacing a container.
+Browser origins are open. Wallet challenges and sessions are scoped to the
+request's `Origin`; native clients send their configured website origin too.
+`SHORTS_WEB_ORIGIN` is not required. Shorts rate limits reuse the API's normal client-IP handling; there is no separate
+`TRUST_PROXY` requirement for Shorts or API-to-media authentication.

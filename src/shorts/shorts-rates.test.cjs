@@ -23,7 +23,7 @@ const { ShortsHostedUploadsService: ShortsUploadsService } = require('./shorts-h
 const { ShortsUploadInterceptor } = require('./shorts-upload.interceptor');
 const { ShortsChainService } = require('./shorts-chain.service');
 const { ShortsUploadAdmissionService } = require('./shorts-upload-admission.service');
-function request(peer, forwarded, ip='forged-express-ip') {
+function request(peer, forwarded, ip) {
   return { socket: {remoteAddress:peer}, headers: forwarded === undefined ? {} : {'x-forwarded-for':forwarded}, ip };
 }
 function execution(name, req = request('127.0.0.1')) {
@@ -31,36 +31,18 @@ function execution(name, req = request('127.0.0.1')) {
   return { headers, getHandler: () => ({name}), switchToHttp: () => ({getRequest:()=>req,getResponse:()=>({setHeader:(key,value)=>headers[key]=value})}) };
 }
 
-test('Shorts identifies clients through explicit proxy addresses and groups IPv6 privacy addresses', () => {
-  for (const raw of ['true','1','2','-1','loopback','0.0.0.0/0','::/0','10.0.0.1/33','::1/129','10.0.0.1/2/3','not-an-ip','127.0.0.1,'])
-    assert.throws(()=>shortsClientIdentity(raw), /TRUST_PROXY/);
-  for (const raw of [undefined,'','false','0']) {
-    const client=shortsClientIdentity(raw);
-    assert.equal(client(request('192.0.2.1','203.0.113.1')), 'v4:192.0.2.1');
-    assert.equal(client(request('::ffff:192.0.2.1',['broken'])), 'v4:192.0.2.1');
-  }
-  const client=shortsClientIdentity('127.0.0.1/32,10.10.0.1/32');
-  assert.equal(client(request('127.0.0.1','203.0.113.99, 192.0.2.1, 10.10.0.1')), 'v4:192.0.2.1');
-  assert.equal(client(request('10.10.0.2','203.0.113.99')), 'v4:10.10.0.2');
-  assert.equal(client(request('::ffff:127.0.0.1','::ffff:c000:201')), 'v4:192.0.2.1');
-  assert.equal(client(request('127.0.0.1','2001:db8:1:2::1')),client(request('127.0.0.1','2001:0db8:0001:0002:ffff:ffff:ffff:ffff')));
-  assert.notEqual(client(request('127.0.0.1','2001:db8:1:2::1')),client(request('127.0.0.1','2001:db8:1:3::1')));
-  for (const malformed of ['forged','010.0.0.1','fe80::1%zone','1.2.3.4:443',Array(17).fill('192.0.2.1').join(','),['192.0.2.1']])
-    assert.throws(()=>client(request('127.0.0.1',malformed)), {status:400});
+test('Shorts uses the API-resolved address and groups IPv6 privacy addresses', () => {
+  const client=shortsClientIdentity();
+  assert.equal(client(request('127.0.0.1','forged','192.0.2.1')), 'v4:192.0.2.1');
+  assert.equal(client(request('127.0.0.1',['broken'],'::ffff:192.0.2.1')), 'v4:192.0.2.1');
+  assert.equal(client(request('192.0.2.2')), 'v4:192.0.2.2');
+  assert.equal(client(request('127.0.0.1',undefined,'2001:db8:1:2::1')),client(request('127.0.0.1',undefined,'2001:0db8:0001:0002:ffff:ffff:ffff:ffff')));
+  assert.notEqual(client(request('127.0.0.1',undefined,'2001:db8:1:2::1')),client(request('127.0.0.1',undefined,'2001:db8:1:3::1')));
+  for (const malformed of ['forged','010.0.0.1','fe80::1%zone','1.2.3.4:443'])
+    assert.throws(()=>client(request('127.0.0.1',undefined,malformed)), {status:400});
 });
 
-test('IPv6 proxy CIDRs cannot turn untrusted IPv4 peers into trusted forwarding hops', () => {
-  for (const cidr of ['::/1', '::ffff:10.0.0.0/8', '::ffff:10.0.0.0/104']) {
-    const client = shortsClientIdentity(cidr);
-    for (const peer of ['198.51.100.25', '::ffff:198.51.100.25'])
-      assert.equal(client(request(peer, '203.0.113.99')), 'v4:198.51.100.25');
-  }
-  const client = shortsClientIdentity('::ffff:10.0.0.0/104');
-  assert.equal(client(request('10.1.2.3', '203.0.113.99')), 'v4:203.0.113.99');
-  assert.equal(client(request('::ffff:10.1.2.3', '203.0.113.99')), 'v4:203.0.113.99');
-});
-
-test('shared limiter requires a direct 256-bit key and explicit proxy trust', async t => {
+test('shared limiter requires a direct 256-bit key without a separate proxy configuration', async t => {
   const saved={...process.env}; t.after(()=>{process.env=saved;});
   process.env.TRUST_PROXY='false';
   for (const value of ['/run/secrets/key', 'relative', 'invalid-secret', 'a'.repeat(300), '']) {
@@ -69,7 +51,10 @@ test('shared limiter requires a direct 256-bit key and explicit proxy trust', as
   }
   process.env.SHORTS_RATE_KEY=randomBytes(32).toString('hex');
   assert.equal((await shortsRateConfig()).key.length,32);
-  process.env.TRUST_PROXY='true'; await assert.rejects(shortsRateConfig(),/TRUST_PROXY/);
+  for (const value of [undefined,'1','true']) {
+    if(value===undefined)delete process.env.TRUST_PROXY;else process.env.TRUST_PROXY=value;
+    assert.equal((await shortsRateConfig()).key.length,32);
+  }
 });
 
 test('all Shorts HTTP actions have policies; hosted guards cannot omit their shared provider', async()=>{
@@ -98,7 +83,7 @@ test('two API instances share atomic request and byte budgets with safe failure 
   const fixture=(suffix='',network='ae_uat')=>{
     const chain={release:{network,contract:scope.contract+suffix},state:{...scope,contract:scope.contract+suffix}};
     prefixes.push('shorts:rate:v1:{'+createHash('sha256').update(network+':'+chain.state.contract).digest('hex').slice(0,32)+'}:');
-    const config={key,client:shortsClientIdentity('127.0.0.1/32'),redis:opts};
+    const config={key,client:shortsClientIdentity(),redis:opts};
     const service=new ShortsRateService(config,chain); clients.push(service);return {chain,config,service};
   };
   t.after(async()=>{
@@ -160,6 +145,7 @@ test('two API instances share atomic request and byte budgets with safe failure 
     ]},{logger:false});
     // The services above are already started. Nest still owns the real guard/controller.
     rate.service.onApplicationBootstrap=async()=>{};
+    app.getHttpAdapter().getInstance().set('trust proxy',1);
     apps.push(app);await app.listen(0,'127.0.0.1');return app.getUrl();
   }
   const a=await api(one),b=await api(two);

@@ -30,6 +30,11 @@ export class ShortsSessionsService {
     return [scope.network, scope.contract, scope.origin];
   }
   private async lock(manager: EntityManager, params: string[]) {
+    // Open website origins share one deployment budget and cleanup boundary.
+    await manager.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+      [`shorts-auth:${JSON.stringify(params.slice(0, 2))}`],
+    );
     await manager.query(
       `INSERT INTO shorts_auth_scopes VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
       params,
@@ -38,13 +43,20 @@ export class ShortsSessionsService {
       `SELECT network FROM shorts_auth_scopes WHERE network=$1 AND contract=$2 AND origin=$3 FOR UPDATE`,
       params,
     );
+    await this.cleanup(manager, params);
   }
   private async cleanup(manager: EntityManager, params: string[]) {
     for (const table of ['shorts_auth_challenges', 'shorts_auth_sessions'])
       await manager.query(
-        `DELETE FROM ${table} WHERE network=$1 AND contract=$2 AND origin=$3 AND expires_at<=clock_timestamp()`,
-        params,
+        `DELETE FROM ${table} WHERE network=$1 AND contract=$2 AND expires_at<=clock_timestamp()`,
+        params.slice(0, 2),
       );
+    await manager.query(
+      `DELETE FROM shorts_auth_scopes s WHERE network=$1 AND contract=$2 AND origin<>$3
+       AND NOT EXISTS (SELECT FROM shorts_auth_challenges c WHERE c.network=s.network AND c.contract=s.contract AND c.origin=s.origin)
+       AND NOT EXISTS (SELECT FROM shorts_auth_sessions t WHERE t.network=s.network AND t.contract=s.contract AND t.origin=s.origin)`,
+      params,
+    );
   }
   async challenge(
     scope: ShortsAuthScope,
@@ -56,12 +68,11 @@ export class ShortsSessionsService {
       throw new BadRequestException('Invalid wallet address');
     return this.db.transaction(async (manager) => {
       await this.lock(manager, params);
-      await this.cleanup(manager, params);
       const [count] = await manager.query(
         `SELECT count(*)::integer AS total,
-        count(*) FILTER (WHERE address=$4)::integer AS own FROM shorts_auth_challenges
-        WHERE network=$1 AND contract=$2 AND origin=$3`,
-        [...params, address],
+        count(*) FILTER (WHERE address=$3)::integer AS own FROM shorts_auth_challenges
+        WHERE network=$1 AND contract=$2`,
+        [...params.slice(0, 2), address],
       );
       if (count.total >= 100 || count.own >= 3)
         throw new ForbiddenException(
@@ -103,12 +114,11 @@ export class ShortsSessionsService {
       const row = rows[0];
       if (!row || !row.active || !verify(row.address, row.message))
         return undefined;
-      await this.cleanup(manager, params);
       const [count] = await manager.query(
         `SELECT count(*)::integer AS total,
-        count(*) FILTER (WHERE address=$4)::integer AS own FROM shorts_auth_sessions
-        WHERE network=$1 AND contract=$2 AND origin=$3`,
-        [...params, row.address],
+        count(*) FILTER (WHERE address=$3)::integer AS own FROM shorts_auth_sessions
+        WHERE network=$1 AND contract=$2`,
+        [...params.slice(0, 2), row.address],
       );
       if (count.total >= 3000 || count.own >= 30) return 'capacity';
       const [session] = await manager.query(
