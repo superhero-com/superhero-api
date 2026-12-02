@@ -5,7 +5,6 @@ const { randomUUID } = require('node:crypto');
 const { Module, Controller, Get, Logger, UnauthorizedException } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { DataSource } = require('typeorm');
-const { ShortsDatabaseService } = require('./shorts-database.service');
 const { ShortsApiCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
 const { ShortsServiceTransport } = require('./shorts-service-transport');
 const { loadShortsRelease } = require('./shorts-release');
@@ -15,43 +14,27 @@ class ProbeController { probe() { return { ok: true }; } }
 Controller('startup-probe')(ProbeController);
 Get()(ProbeController.prototype, 'probe', Object.getOwnPropertyDescriptor(ProbeController.prototype, 'probe'));
 
-for (const failure of ['missing', 'legacy-name', 'malformed', 'primary-login', 'connect', 'authority', 'http-schema', 'capacity-schema', null]) {
-  test(`worker startup ${failure || 'success'} preserves API availability and worker authorization`, async t => {
-    const saved = { ...process.env };
-    t.after(() => { process.env = saved; });
-    Object.assign(process.env, {
-      NODE_ENV: 'production', AE_NETWORK_ID: 'ae_mainnet',
-      SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: failure === 'primary-login' ? 'api_owner' : 'worker', password: 'private-fixture' }),
-    });
+for (const failure of ['connect', 'authority', 'coordinator-schema', 'http-schema', 'capacity-schema', null]) {
+  test(`API coordinator startup ${failure || 'success'} preserves API availability and HTTP authorization`, async t => {
+    const saved = { ...process.env }; t.after(() => { process.env = saved; });
+    Object.assign(process.env, { NODE_ENV: 'production', AE_NETWORK_ID: 'ae_mainnet' });
     delete process.env.SHORTS_DEPLOYMENT_JSON;
-    if (failure === 'legacy-name') {
-      process.env.SHORTS_WORKER_DB_CREDENTIALS_JSON = process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
-      delete process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
-    }
-    if (failure === 'missing') delete process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
-    if (failure === 'malformed') process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON = '{private-fixture';
+    delete process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
+    delete process.env.SHORTS_WORKER_DB_CREDENTIALS_JSON;
     const release = await loadShortsRelease();
-    let connects = 0, closes = 0, queries = 0;
+    let queries = 0;
     const warnings = [];
     t.mock.method(Logger.prototype, 'warn', message => warnings.push(message));
-    t.mock.method(ShortsDatabaseService.prototype, 'onModuleInit', async function () {
-      connects++;
-      if (failure === 'connect') throw new Error('password authentication failed: private-fixture');
-      this.isInitialized = true;
-    });
-    t.mock.method(ShortsDatabaseService.prototype, 'onModuleDestroy', async function () {
-      closes++; this.isInitialized = false;
-    });
-    t.mock.method(ShortsDatabaseService.prototype, 'query', async () => {
+    const db = { isInitialized: failure !== 'connect', query: async () => {
       queries++;
-      if (failure === 'authority') throw new Error('authority unavailable: private-fixture');
-      if (queries === 1) return [{ result: { httpOperationsVersion: failure === 'http-schema' ? 0 : 1, capacityDeferVersion: 1 } }];
+      if (['connect', 'authority'].includes(failure)) throw new Error('database unavailable: private-fixture');
+      if (queries === 1) return [{ result: { apiCoordinatorVersion: failure === 'coordinator-schema' ? 0 : 1,
+        httpOperationsVersion: failure === 'http-schema' ? 0 : 1, capacityDeferVersion: 1 } }];
       if (queries === 2) return [{ ready: failure !== 'capacity-schema' }];
       return [{ result: { verified: true } }];
-    });
-    const primary = new DataSource({ type: 'postgres', host: '127.0.0.1', username: 'api_owner' });
+    } };
     const availability = new ShortsAvailabilityService();
-    const coordinator = new ShortsApiCoordinator(primary, availability);
+    const coordinator = new ShortsApiCoordinator(db, availability);
     class TestModule {}
     Module({ controllers: [ProbeController, ShortsWorkerApiController], providers: [
       { provide: ShortsApiCoordinator, useValue: coordinator },
@@ -77,14 +60,11 @@ for (const failure of ['missing', 'legacy-name', 'malformed', 'primary-login', '
       assert.equal(queries, before);
       assert.equal((await send(request)).status, failure ? 503 : 200);
       if (failure) {
-        assert.equal((await send({})).status, 503); // No uninitialized scope dereference.
-        assert.equal(queries, before); // Failed pools are never used for work.
+        assert.equal((await send({})).status, 503);
+        assert.equal(queries, before);
         assert.equal(warnings.length, 1);
-        assert.match(warnings[0], /SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON/);
+        assert.match(warnings[0], /API database connection and coordinator migrations/);
         assert.ok(!warnings[0].includes('private-fixture'));
-        const hasPool = !['missing', 'legacy-name', 'malformed', 'primary-login'].includes(failure);
-        assert.equal(connects, hasPool ? 1 : 0);
-        assert.equal(closes, hasPool ? 1 : 0);
       } else {
         assert.equal(warnings.length, 0);
         assert.equal((await send({ ...request, data: { ...request.data, network: 'ae_uat' } })).status, 400);
@@ -92,18 +72,17 @@ for (const failure of ['missing', 'legacy-name', 'malformed', 'primary-login', '
       }
     } finally { await app.close(); }
     await assert.rejects(coordinator.run({}), { status: 503 });
-    assert.equal(closes, connects ? 1 : 0);
+    assert.equal(db.isInitialized, failure !== 'connect'); // Coordinator never closes the API-owned pool.
   });
 }
 
-test('a real missing PostgreSQL worker login leaves the primary database usable', { skip: !process.env.SHORTS_TEST_PG_URL }, async t => {
+test('a missing coordinator migration leaves the primary database usable', { skip: !process.env.SHORTS_TEST_PG_URL }, async t => {
   const url = new URL(process.env.SHORTS_TEST_PG_URL);
   assert.equal(url.hostname, '127.0.0.1');
   const saved = { ...process.env };
   t.after(() => { process.env = saved; });
   Object.assign(process.env, {
     NODE_ENV: 'production', AE_NETWORK_ID: 'ae_mainnet',
-    SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'missing_' + randomUUID().replaceAll('-', ''), password: randomUUID() }),
   });
   delete process.env.SHORTS_DEPLOYMENT_JSON;
   const primary = await new DataSource({ type: 'postgres', host: url.hostname, port: Number(url.port),

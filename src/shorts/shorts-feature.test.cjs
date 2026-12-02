@@ -7,8 +7,7 @@ const { Module, Controller, Get, Logger } = require('@nestjs/common');
 const configured = {
   ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_mainnet', SHORTS_TESTNET_MVP: '0',
   SHORTS_SERVICE_URL: 'https://media.example.org', SHORTS_SERVICE_ENVIRONMENT: 'test',
-  SHORTS_SERVICE_SECRET: 'ab'.repeat(32), SHORTS_RATE_KEY: 'cd'.repeat(32),
-  SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'shorts_worker', password: 'test-only' }),
+  SHORTS_SERVICE_SECRET: 'ab'.repeat(32),
 };
 
 test('disabled Shorts registers no routes, providers or background services', async () => {
@@ -76,10 +75,9 @@ test('incomplete or invalid hosted Shorts settings leave the API listening witho
   const cases = Object.keys(configured).filter(key => !['ENABLE_SHORTS', 'SHORTS_TESTNET_MVP'].includes(key))
     .flatMap(key => [undefined, '', '  '].map(value => [key, value]));
   cases.push(['AE_NETWORK_ID', 'unsupported'], ['SHORTS_SERVICE_SECRET', 'invalid-secret-value'],
-    ['SHORTS_RATE_KEY', 'invalid-rate-key'], ['SHORTS_SERVICE_URL', 'https://user:secret@example.org'],
-    ['SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON', '{invalid-secret-json'],
-    ['SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON', JSON.stringify({ username: 'worker', password: ' ' })]);
+    ['SHORTS_RATE_KEY', 'invalid-rate-key'], ['SHORTS_SERVICE_URL', 'https://user:secret@example.org']);
   for (const [key, value] of cases) {
+    delete process.env.SHORTS_RATE_KEY;
     Object.assign(process.env, configured, { NODE_ENV: 'production' });
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
     const feature = ShortsFeatureModule.register();

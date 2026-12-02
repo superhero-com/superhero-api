@@ -39,21 +39,23 @@ manager. Never put them in image build arguments, public client variables or Git
 | `SHORTS_SERVICE_SECRET` | Shared API/media secret: 64 lowercase hexadecimal characters |
 | `SHORTS_SERVICE_ENVIRONMENT` | Matching deployment name on both servers, for example `dev` |
 | `SHORTS_SERVICE_KEY_ID` | Matching key identifier, defaults to `v1` |
-| `SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON` | Dedicated enrolled API coordinator login as JSON with `username` and `password`; connects only to the API database |
-| `SHORTS_RATE_KEY` | Dedicated 64-character lowercase hex key, identical across API replicas |
+| `SHORTS_RATE_KEY` | Optional existing rate-limit identity key; otherwise derived from the shared secret |
 
-Rename the former `SHORTS_WORKER_DB_CREDENTIALS_JSON` setting to
-`SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON` in the API deployment environment,
-keeping the existing JSON value unchanged. The old name is no longer read.
-For GitHub deployments, add the new environment secret before merging/deploying,
-then remove the old secret after deployment. JSON values are passed directly;
-no credential file or new media-server setting is required.
-This rename does not create or enroll the database login, grant mainnet support,
-or enable publication on the contract.
+`SHORTS_SERVICE_SECRET` is the only required shared authentication key. Use the same
+value on the API and its matching media connection. It authenticates HTTP requests
+and callbacks; it is never used as a PostgreSQL password. Nonsecret URLs, environment
+names, network selection and key IDs still identify the corresponding deployment.
 
-The API owns PostgreSQL and its application Redis. Its API coordinator uses the
-enrolled restricted login in a separate, restricted pool; media processes never receive
-this login or API Redis credentials. Media services use `SUPERHERO_API_URL` for the
+Remove `SHORTS_WORKER_DB_CREDENTIALS_JSON` and
+`SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON`; neither is read or forwarded by the API
+Docker deployment. The coordinator uses the API's existing database configuration
+and bounded database pool. Apply migration `1796241600000` through the normal API
+migration command. No separate database login, password, enrollment or credential
+file is needed. The migration preserves job leases and durable operation receipts.
+It does not enable a paused contract or change publication policy.
+
+The API owns PostgreSQL and its application Redis. Media processes receive neither
+API database credentials nor API Redis credentials. Media services use `SUPERHERO_API_URL` for the
 API HTTPS origin for a single API, or `SHORTS_APIS_JSON` for several APIs sharing one network instance. They keep their own local Redis for queues, durable callback ownership and replay protection.
 The shared secret signs the exact request method, target and body with direction,
 environment, timestamp and nonce. Both receivers reject replayed requests.
@@ -91,9 +93,9 @@ raw JSON. Restart containers to apply new values or rotate credentials.
 
 1. Preserve the active release identity, policies, private objects, encryption ring,
    pending jobs, and IPFS pins. Stop API/media mutation workers during replacement.
-2. Apply the API migrations, including durable HTTP operation receipts. Move the
-   enrolled worker login to the API host and rotate its password after removing it
-   from media. Keep its SQL role and enrollment unchanged.
+2. Apply the API migrations, including durable HTTP operation receipts and the
+   API coordinator. The coordinator reuses the API’s existing database login.
+   Remove the retired worker credential variables from deployment configuration.
 3. Configure both servers with one shared service secret and environment. Route
    private service paths without rewriting their signed request targets. Require
    TLS and valid shared-secret signatures; no caller-IP allowlist is required.
@@ -120,25 +122,24 @@ media host's private `api-<id>.env` handoff. Its `SHORTS_SERVICE_ENVIRONMENT` is
 `mainnet-<id>` or `testnet-<id>`. The API needs only its own credentials, not the
 media host's registry or another API's secret. This shares media infrastructure;
 it does not replicate private upload or moderation state between API databases.
-Keep the API's rate key and enrolled worker database login local to that API.
+The API's existing database and Redis credentials stay local to that API.
 
 ## GitHub deployments
 
 The SSH deployment workflow forwards keys declared in the root `.env.example`
 from the selected GitHub environment's secrets into Docker runtime variables.
-Set the service credentials, rate key and enrolled worker credentials there
-before enabling Shorts. Values are not build arguments.
+Set the shared service secret, matching environment name and media URL there
+before enabling Shorts. No separate Shorts database credential or rate key is required. Values are not build arguments.
 The workflow warns about missing required Shorts values without blocking API deployment.
-If required network, media service, rate key or worker credential settings are missing
+If required network or media service settings are missing
 or invalid, the hosted API leaves Shorts unloaded: its routes return 404 and no
 Shorts providers or background jobs start. Other API features remain available.
 Correct the settings and restart the API to enable Shorts.
 
-If the configured worker database login is absent, not enrolled, cannot connect,
-or fails the worker schema checks, hosted Shorts becomes unavailable. Public Shorts
-routes and authenticated media operations return 503, socket admission is denied,
-and hosted processing jobs do not start; the rest of the API remains running. A failed worker pool is closed, and no fallback to the
-API's database authority is allowed. Correct the login, enrollment or migrations
+If the API database is unavailable or its coordinator migrations are missing,
+hosted Shorts becomes unavailable. Public Shorts routes and authenticated media
+operations return 503, socket admission is denied, and hosted processing jobs do
+not start; the rest of the API remains running. Correct the connection or migrations
 and restart to restore worker operations. Existing jobs remain stored for retry.
 Module initialization failures (including media, contract verification, storage,
 database and Redis) and hosted publication, upload, analytics and delivery

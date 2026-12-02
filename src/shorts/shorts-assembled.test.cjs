@@ -19,7 +19,6 @@ const { S3Client, CreateBucketCommand, ListObjectsV2Command, DeleteObjectsComman
 const { ShortsMetadataService } = require('./shorts-metadata.service');
 const { ShortsPublicationsService } = require('./shorts-publications.service');
 const { publisherRole } = require('./testing/publisher-role.cjs');
-const { workerRole } = require('./testing/worker-role.cjs');
 const { Tx } = require('../mdw-sync/entities/tx.entity');
 const { assembledIndex } = require('./testing/assembled-index.cjs');
 const { assembledUploadLoad } = require('./testing/assembled-upload-load.cjs');
@@ -100,16 +99,16 @@ test('complete hosted module shares upload, media and publication controls acros
   const apiRole = await publisherRole(admin, { url: endpoints.PG_URL.href, schema, scope, kind: 'api' }); roles.push(apiRole);
   const operationsRole = await publisherRole(admin, { url: endpoints.PG_URL.href, schema, scope, kind: 'api' });
   if (operationsRole) roles.push(operationsRole);
-  const worker = await workerRole(admin, { url: endpoints.PG_URL.href, schema, scope }); roles.push(worker);
   const writeTables = ['shorts_content','shorts_runtime','shorts_auth_scopes','shorts_auth_challenges','shorts_auth_sessions',
-    'shorts_upload_sessions','shorts_upload_parts','shorts_upload_admission','shorts_ingestion','shorts_measurement_settings',
+    'shorts_media_workers','shorts_worker_operations','shorts_upload_sessions','shorts_upload_parts','shorts_upload_admission','shorts_ingestion','shorts_measurement_settings',
     'shorts_measurement_viewers','shorts_measurement_plays','shorts_measurement_totals','shorts_stream_jobs','shorts_lifecycle_jobs'];
   const tables = new Set((await owner.query(`SELECT tablename FROM pg_tables WHERE schemaname=$1`, [schema])).map(row => row.tablename));
   for (const table of tables) {
-    if (/^shorts_(publishing|publication|publisher|like_sponsor|worker_(principals|operations)|retention|storage|hls|pin|multipart|upload_reservations)/.test(table)) continue;
+    if (/^shorts_(publishing|publication|publisher|like_sponsor|worker_principals|retention|storage|hls|pin|multipart|upload_reservations)/.test(table)) continue;
     for (const role of [apiRole, operationsRole].filter(Boolean))
       await owner.query(`GRANT SELECT${writeTables.includes(table) ? ',INSERT,UPDATE,DELETE' : ''} ON ${table} TO ${role.role}`);
   }
+  await owner.query(`GRANT INSERT ON shorts_delivery_generations TO ${apiRole.role}`);
   // HLS acknowledgements are append-only API metadata, never worker grants.
   await owner.query(`GRANT INSERT ON shorts_delivery_packages TO ${apiRole.role}`);
   if (operationsRole) {
@@ -171,9 +170,9 @@ test('complete hosted module shares upload, media and publication controls acros
     SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
     SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0', SHORTS_WEB_ORIGIN: `http://127.0.0.1:${webPort || 5180}`,
     SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
-    ...serviceAuthority, SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: new URL(worker.url).username, password: new URL(worker.url).password }),
+    ...serviceAuthority,
     SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(join(dir, 'policy.json')),
-    SHORTS_RATE_KEY: fixtureValue(join(dir, 'rate.key')), SHORTS_SHARED_CONCURRENT_MEDIA: '1', SHORTS_TEST_SCHEMA: schema,
+    SHORTS_SHARED_CONCURRENT_MEDIA: '1', SHORTS_TEST_SCHEMA: schema,
     SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: process.env.SHORTS_TEST_SCRATCH_MAX_USED_PERCENT || '85',
     SHORTS_IPFS_API: endpoints.KUBO_API.href, SHORTS_MODERATION_TOKEN: fixtureValue(join(dir, 'scanner.key')),
     REDIS_HOST: endpoints.REDIS_URL.hostname, REDIS_PORT: endpoints.REDIS_URL.port, TRUST_PROXY: 'false',

@@ -8,7 +8,8 @@ const { workerRole } = require('./testing/worker-role.cjs');
 const { workerRecord } = require('./testing/original-record.cjs');
 const { ShortsMetadataService } = require('./shorts-metadata.service');
 
-test('worker HTTP receipts atomically preserve claims and completion under retries and competing callers', {
+for (const boundary of ['shorts_media_worker', 'shorts_api_coordinator'])
+test(`${boundary} receipts preserve claims and completion under retries and competing callers`, {
   skip: !process.env.SHORTS_TEST_PG_URL, timeout: 60000,
 }, async t => {
   const url = new URL(process.env.SHORTS_TEST_PG_URL);
@@ -26,17 +27,27 @@ test('worker HTTP receipts atomically preserve claims and completion under retri
   });
   await owner.transaction(async manager => {
     for (const name of ['ShortsMetadata', 'ShortsWorkers', 'ShortsWorkerAuthority', 'ShortsProcessingCapacity',
-      'ShortsWorkerBackpressure', 'ShortsOriginalContent', 'ShortsWorkerHttp']) await new migrations[name]().up(manager);
+      'ShortsWorkerBackpressure', 'ShortsOriginalContent', 'ShortsWorkerHttp', 'ShortsApiCoordinator']) await new migrations[name]().up(manager);
   });
   const scope = { network: 'ae_uat', contract: require('./shorts-release.fixture.cjs').releaseFixture().release.contract }, sourceHash = 'a'.repeat(64);
   const metadata = new ShortsMetadataService(owner); await metadata.initialize(scope, sourceHash);
   identity = await workerRole(admin, { url: url.href, schema, scope });
   worker = await new DataSource({ ...options, url: identity.url }).initialize();
-  const rpc = async (action, data = {}) => (await worker.query('SELECT shorts_media_worker($1,$2::jsonb) result',
+  const connection = boundary === 'shorts_api_coordinator' ? owner : worker;
+  const rpc = async (action, data = {}) => (await connection.query(`SELECT ${boundary}($1,$2::jsonb) result`,
     [action, JSON.stringify({ ...scope, sourceHash, ...data })]))[0].result;
   const operation = (action, data = {}) => ({ operationId: randomUUID(), action, data: { ...scope, sourceHash, ...data } });
   const call = request => rpc('operation', request);
   assert.equal((await rpc('verify')).httpOperationsVersion, 1);
+  if (boundary === 'shorts_api_coordinator') {
+    assert.equal((await rpc('verify')).apiCoordinatorVersion, 1);
+    assert.equal((await owner.query('SELECT count(*)::int n FROM shorts_worker_principals WHERE role_name=current_user'))[0].n, 0);
+    await assert.rejects(worker.query('SELECT shorts_api_coordinator($1,$2::jsonb)', ['verify', JSON.stringify({ ...scope, sourceHash })]), { code: 'SH401' });
+    for (const data of [{ network: 'ae_mainnet' }, { contract: 'ct_wrong' }, { sourceHash: 'b'.repeat(64) }])
+      await assert.rejects(rpc('verify', data), { code: 'SH401' });
+    const [{ prosecdef }] = await owner.query("SELECT prosecdef FROM pg_proc WHERE oid='shorts_api_coordinator(text,jsonb)'::regprocedure");
+    assert.equal(prosecdef, false);
+  }
   await assert.rejects(worker.query('SELECT * FROM shorts_worker_operations'), { code: '42501' });
   const input = id => {
     const key = `shorts-private-v1/${sourceHash}/${id}/source-manifest/key1/${sourceHash}`;
@@ -63,22 +74,18 @@ test('worker HTTP receipts atomically preserve claims and completion under retri
   await assert.rejects(call(operation('publish', {})), { code: 'SH400' });
   await assert.rejects(call(operation('complete', { id: second.id, fence: String(second.fence), leaseToken: second.lease_token, record: workerRecord({ ...second, fence: String(second.fence) }) })), { code: 'SH409' });
 
-  if (process.env.SHORTS_TEST_SERVICE_REDIS_PORT && process.env.SHORTS_TEST_INGEST_ROOT) {
+  if (boundary === 'shorts_api_coordinator' && process.env.SHORTS_TEST_SERVICE_REDIS_PORT && process.env.SHORTS_TEST_INGEST_ROOT) {
     const { NestFactory } = require('@nestjs/core');
     const { Module, ServiceUnavailableException } = require('@nestjs/common');
     const { ShortsApiCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
     const { ShortsServiceTransport } = require('./shorts-service-transport');
     const { releaseFixture } = require('./shorts-release.fixture.cjs');
     const { ShortsWorkerRepositoryService } = require(require('node:path').join(process.env.SHORTS_TEST_INGEST_ROOT, 'dist/shorts/shorts-worker-repository.service'));
-    const workerUrl = new URL(identity.url);
     Object.assign(process.env, {
       NODE_ENV: 'test', AE_NETWORK_ID: 'ae_uat',
-      SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerUrl.username, password: workerUrl.password }),
       SHORTS_DEPLOYMENT_JSON: JSON.stringify(releaseFixture({ ...scope, sourceHash }).release),
     });
-    const primary = new DataSource({ type: 'postgres', host: url.hostname, port: Number(url.port), database: url.pathname.slice(1),
-      username: url.username, password: url.password, schema, extra: options.extra });
-    const coordinator = new ShortsApiCoordinator(primary);
+    const coordinator = new ShortsApiCoordinator(owner);
     const keys = { environment: 'http-' + randomUUID(), id: 'v1', secret: 'ab'.repeat(32) };
     const redis = { host: '127.0.0.1', port: Number(process.env.SHORTS_TEST_SERVICE_REDIS_PORT) };
     const apiTransport = new ShortsServiceTransport({ keys, audience: 'api', origin: 'http://127.0.0.1', redis });

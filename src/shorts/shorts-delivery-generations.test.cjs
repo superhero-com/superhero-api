@@ -220,4 +220,33 @@ test('replacement jobs use fenced workers, preserve the post and expose no creat
     try { await assert.rejects(retention.inventory(), /Incomplete delivery generation schema/); }
     finally { await owner.query('ALTER TABLE hidden_generation_fixture RENAME TO shorts_delivery_generations'); }
   });
+  await t.test('the existing API login prepares replacement generations without worker enrollment', async () => {
+    await owner.transaction(async db => {
+      await new schemaMigrations.ShortsWorkerHttp().up(db);
+      await new schemaMigrations.ShortsApiCoordinator().up(db);
+    });
+    const role = 'shgenapi_' + randomUUID().replaceAll('-', ''), password = randomUUID();
+    await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`);
+    identities.push({ dispose: async () => { await admin.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`); } });
+    await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role};
+      GRANT SELECT ON ${schema}.shorts_runtime TO ${role};
+      GRANT SELECT,INSERT ON ${schema}.shorts_delivery_generations TO ${role};
+      GRANT SELECT,INSERT,UPDATE,DELETE ON ${['shorts_content','shorts_ingestion','shorts_media_workers','shorts_worker_operations'].map(name => `${schema}.${name}`).join(',')} TO ${role}`);
+    const login = new URL(url); login.username = role; login.password = password;
+    const api = await new DataSource({ ...options, url: login.href }).initialize(); clients.push(api);
+    const rpc = async (action, data = {}) => (await api.query('SELECT shorts_api_coordinator($1,$2::jsonb) result',
+      [action, JSON.stringify({ ...scope, sourceHash: hash, ...data })]))[0].result;
+    assert.equal((await rpc('verify')).apiCoordinatorVersion, 1);
+    await assert.rejects(first.db.query('SELECT shorts_api_coordinator($1,$2::jsonb)', ['verify', JSON.stringify({ ...scope, sourceHash: hash })]), { code: 'SH401' });
+    await generations.enqueue(scope, 'api-replacement', original.id, input('api-replacement'));
+    const claimed = await rpc('claim', { leaseMs: 120000, mediaProtocol: 3 });
+    assert.equal(claimed.id, 'api-replacement');
+    await rpc('complete', { id: claimed.id, fence: claimed.fence, leaseToken: claimed.lease_token, record: result(claimed) });
+    assert.equal((await generations.get(scope, claimed.id)).shortId, original.id);
+    assert.deepEqual((await owner.query('SELECT body FROM shorts_content WHERE id=$1', [original.id]))[0].body, original);
+    assert.equal((await owner.query('SELECT count(*)::int n FROM shorts_worker_principals WHERE role_name=$1', [role]))[0].n, 0);
+    await owner.query(`REVOKE UPDATE ON shorts_ingestion FROM ${role}`);
+    await assert.rejects(rpc('verify'), { code: 'SH401' });
+  });
+
 });

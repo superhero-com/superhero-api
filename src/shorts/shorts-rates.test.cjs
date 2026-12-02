@@ -10,7 +10,7 @@ const http = require('node:http');
 const Redis = require('ioredis');
 const { NestFactory } = require('@nestjs/core');
 const { UnauthorizedException, ForbiddenException } = require('@nestjs/common');
-const { shortsClientIdentity, shortsRateConfig, SHORTS_RATE_CONFIG } = require('./shorts-rate.config');
+const { shortsClientIdentity, shortsRateConfig, shortsRateKey, SHORTS_RATE_CONFIG } = require('./shorts-rate.config');
 const { ShortsRateService } = require('./shorts-rate.service');
 const { ShortsRateGuard } = require('./shorts-rate.guard');
 const { SHORTS_HTTP_POLICY, SHORTS_RATE_GROUPS } = require('./shorts-rate-policy');
@@ -45,7 +45,7 @@ test('Shorts uses the API-resolved address and groups IPv6 privacy addresses', (
 test('shared limiter requires a direct 256-bit key without a separate proxy configuration', async t => {
   const saved={...process.env}; t.after(()=>{process.env=saved;});
   process.env.TRUST_PROXY='false';
-  for (const value of ['/run/secrets/key', 'relative', 'invalid-secret', 'a'.repeat(300), '']) {
+  for (const value of ['/run/secrets/key', 'relative', 'invalid-secret', 'a'.repeat(300)]) {
     process.env.SHORTS_RATE_KEY=value;
     await assert.rejects(shortsRateConfig(), /SHORTS_RATE_KEY/);
   }
@@ -214,4 +214,16 @@ test('two API instances share atomic request and byte budgets with safe failure 
     await one.service.onModuleDestroy();await assert.rejects(one.service.request({group:'read'},'after-stop'),{status:503});
     const result=await fetch(a+'/shorts/config');assert.equal(result.status,503);assert.equal(result.headers.get('retry-after'),'1');assert.equal(result.headers.get('cache-control'),'no-store');await result.arrayBuffer();
   });
+});
+
+test('one service secret derives a separate stable rate key per environment', () => {
+  const env = { SHORTS_SERVICE_SECRET: 'ab'.repeat(32), SHORTS_SERVICE_ENVIRONMENT: 'dev' };
+  const key = shortsRateKey(env);
+  assert.equal(key.length, 32);
+  assert.deepEqual(shortsRateKey({ ...env, SHORTS_RATE_KEY: '' }), key);
+  assert.notEqual(key.toString('hex'), env.SHORTS_SERVICE_SECRET);
+  assert.notDeepEqual(shortsRateKey({ ...env, SHORTS_SERVICE_ENVIRONMENT: 'prod' }), key);
+  assert.notDeepEqual(shortsRateKey({ ...env, SHORTS_SERVICE_SECRET: 'cd'.repeat(32) }), key);
+  assert.equal(shortsRateKey({ ...env, SHORTS_RATE_KEY: 'ef'.repeat(32) }).toString('hex'), 'ef'.repeat(32));
+  assert.throws(() => shortsRateKey({ ...env, SHORTS_SERVICE_SECRET: '' }), /SHORTS_SERVICE_SECRET/);
 });

@@ -13,11 +13,12 @@ traffic controls, not financial accounting or proof of production capacity.
    Use `maxmemory-policy noeviction`, monitor memory and size it for all consumers.
    An unavailable or full Redis causes controlled 503 responses, never a local
    quota fallback. Restarting Redis or evicting its keys resets traffic budgets.
-2. Generate a dedicated 32-byte random key as 64 lowercase hexadecimal characters
-   outside Git. Set `SHORTS_RATE_KEY` to the value itself through the container
-   runtime environment. Supply the **same key** in every API instance. No media worker,
-   publisher, browser or mobile client needs it. Do not reuse a wallet, storage or
-   encryption key. Coordinate rotations across instances: rotation resets
+2. Configure `SHORTS_SERVICE_SECRET` and its matching environment name on each API
+   replica. A separate HMAC key for rate identities is derived automatically;
+   no second secret is required. An existing `SHORTS_RATE_KEY` may be retained as
+   an optional 64-character lowercase hexadecimal override to preserve bucket
+   identities. Never use a wallet, storage or encryption key. Coordinate secret
+   rotations across replicas: changing the derived/override rate key resets
    per-client buckets, while deployment-wide budgets remain shared.
 3. Shorts uses the API's existing client-IP resolution, including its normal
    reverse-proxy settings. No Shorts-specific proxy address list is required.
@@ -119,7 +120,7 @@ rejected. Apply TLS, connection/header deadlines, origin access restrictions and
 network connection limits at ingress as well.
 
 Admission runs before creating the connection and uses the same private Redis,
-`SHORTS_RATE_KEY` and API client-IP resolution as HTTP admission. Counts are
+the derived rate identity key (or optional `SHORTS_RATE_KEY`) and API client-IP resolution as HTTP admission. Counts are
 scoped to network and contract across API instances. Defaults in
 `shorts-socket.service.ts` are:
 
@@ -164,7 +165,7 @@ upload and writing its private manifest. `SHORTS_CONCURRENT_UPLOADS` is the per-
 (default 2, maximum 8); `SHORTS_SHARED_CONCURRENT_UPLOADS` is the deployment-wide
 ceiling (default 4, maximum 64). Every authenticated wallet has one concurrent
 request across replicas. Reservations use deployment-scoped Redis keys; wallet
-identifiers are HMACed with `SHORTS_RATE_KEY`. Existing HTTP request/byte
+identifiers are HMACed with the rate identity key. Existing HTTP request/byte
 budgets apply independently.
 
 A lease lasts 30 seconds and renews every 10 seconds, with a conservative local
