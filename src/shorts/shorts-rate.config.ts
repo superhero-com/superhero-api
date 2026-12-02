@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+import { serviceKeys } from './shorts-service-protocol';
 import { BadRequestException } from '@nestjs/common';
 import { shortsSecretValue } from './shorts-environment';
 import { isIP } from 'node:net';
@@ -37,9 +39,19 @@ export function shortsClientIdentity() {
 
 export async function shortsRateConfig(): Promise<ShortsRateConfig> {
   const client = shortsClientIdentity();
-  const key = Buffer.from(
-    shortsSecretValue(process.env.SHORTS_RATE_KEY, 'SHORTS_RATE_KEY', true),
-    'hex',
-  );
+  const key = shortsRateKey();
   return { key, client, redis: REDIS_CONFIG };
+}
+
+/** One service secret is sufficient; an existing rate key can preserve bucket identities. */
+export function shortsRateKey(env = process.env): Buffer {
+  if (env.SHORTS_RATE_KEY)
+    return Buffer.from(
+      shortsSecretValue(env.SHORTS_RATE_KEY, 'SHORTS_RATE_KEY', true),
+      'hex',
+    );
+  const keys = serviceKeys(env);
+  return createHmac('sha256', Buffer.from(keys.secret, 'hex'))
+    .update('superhero-shorts-api-rate-v1\0' + keys.environment)
+    .digest();
 }

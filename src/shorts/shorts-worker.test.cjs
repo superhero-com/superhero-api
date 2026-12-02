@@ -7,6 +7,7 @@ const {
   ShortsDirectUploads,
   ShortsOriginalContent,
   ShortsWorkerHttp,
+  ShortsApiCoordinator,
   ShortsLifecycle,
   ShortsWorkerBackpressure,
   ShortsUploadBudget,
@@ -51,7 +52,6 @@ const { ShortsHostedUploadsService: ShortsUploadsService } = require('./shorts-h
 const { ShortsHostedUploadsService } = require('./shorts-hosted-uploads.service');
 const { ShortsUploadPolicyService } = require('./shorts-upload-policy.service');
 const { ShortsStoreService } = require('./shorts-store.service');
-const { workerRole } = require('./testing/worker-role.cjs');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 test('worker startup rejects wrong networks, bypasses and unnecessary credentials', {
@@ -104,9 +104,9 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     migrations: [ShortsMetadata, ShortsLifecycle, ShortsUploads, ShortsWorkers, ShortsWorkerAuthority, ShortsStreamingOutbox, ShortsProcessingCapacity, ShortsWorkerBackpressure, ShortsUploadBudget, ShortsMediaAdmission, ShortsDirectUploads, ShortsOriginalContent, ShortsWorkerHttp] };
   const a = new DataSource(options), b = new DataSource(options); await a.initialize(); await b.initialize(); await a.runMigrations({ transaction: 'all' });
   if (cleanupMedia) await require('./testing/private-input-cleanup-media.cjs').migrate(a);
+  await a.transaction(db => new ShortsApiCoordinator().up(db));
   const scope = { network: 'ae_uat', contract: releaseFixture().release.contract }, sourceHash = hash('test-contract');
   const metadata = new ShortsMetadataService(a); await metadata.initialize(scope, sourceHash);
-  const workerIdentity = await workerRole(admin, { url: url.href, schema, scope });
   const bucket = `shorts-worker-${randomUUID()}`, credentials = { accessKeyId: process.env.SHORTS_TEST_S3_ACCESS_KEY, secretAccessKey: process.env.SHORTS_TEST_S3_SECRET_KEY };
   const raw = new S3Client({ endpoint: endpoint.origin, region: 'us-east-1', forcePathStyle: true, credentials, requestChecksumCalculation: 'WHEN_REQUIRED' });
   await raw.send(new CreateBucketCommand({ Bucket: bucket }));
@@ -123,7 +123,6 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   const serviceAuthority = { SHORTS_SERVICE_ENVIRONMENT: 'worker-' + randomUUID(), SHORTS_SERVICE_SECRET: randomBytes(32).toString('hex') };
   Object.assign(process.env, { NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0',
     ...serviceAuthority,
-    SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerIdentity.role, password: new URL(workerIdentity.url).password }),
     SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
     SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_WORKER_LEASE_MS: '1200', SHORTS_TEST_SCHEMA: schema, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' });
   for (const key of ['SHORTS_OPERATOR_KEY_JSON', 'SHORTS_IPFS_TOKEN', 'SHORTS_STREAM_KEY', 'SHORTS_DATA_DIR']) delete process.env[key];
@@ -133,7 +132,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     SHORTS_LOCAL_REDIS_URL: `redis://127.0.0.1:${process.env.SHORTS_TEST_SERVICE_REDIS_PORT || new URL(process.env.SHORTS_TEST_REDIS_URL).port}/1`,
     SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}` };
   for (const key of Object.keys(mediaEnv)) if (/^(DB_|REDIS_)/.test(key) ||
-    ['SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','DATABASE_URL','SHORTS_SERVICE_URL'].includes(key)) delete mediaEnv[key];
+    ['SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON','DATABASE_URL','SHORTS_SERVICE_URL'].includes(key)) delete mediaEnv[key];
   t.after(async () => {
     const pinErrors = [];
     for (const child of children) if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }
@@ -144,7 +143,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
         await response.body?.cancel();
       } catch (error) { pinErrors.push(error); }
     }
-    await a.destroy(); await b.destroy(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await workerIdentity.dispose(); await admin.destroy();
+    await a.destroy(); await b.destroy(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.destroy();
     if (cleanupMedia) {
       // Remove explicit fixture versions; ordinary DELETE only creates a marker.
       for (;;) {

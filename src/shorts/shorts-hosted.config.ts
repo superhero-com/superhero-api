@@ -1,11 +1,7 @@
 import 'dotenv/config';
-import {
-  assertShortsNetwork,
-  shortsSecretValue,
-  shortsServiceOrigin,
-} from './shorts-environment';
+import { assertShortsNetwork, shortsServiceOrigin } from './shorts-environment';
+import { shortsRateKey } from './shorts-rate.config';
 import { serviceKeys } from './shorts-service-protocol';
-import { shortsWorkerCredentials } from './shorts-worker.config';
 
 /** Validate required runtime values before constructing any optional providers. */
 export function shortsHostedConfigured(): boolean {
@@ -16,8 +12,7 @@ export function shortsHostedConfigured(): boolean {
       throw new Error();
     if (!shortsServiceOrigin()) throw new Error();
     serviceKeys();
-    shortsSecretValue(process.env.SHORTS_RATE_KEY, 'SHORTS_RATE_KEY', true);
-    shortsWorkerCredentials();
+    shortsRateKey();
     return true;
   } catch {
     return false;

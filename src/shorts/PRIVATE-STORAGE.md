@@ -60,9 +60,9 @@ and derived encryption key, never a bucket credential or the encryption key ring
 1. Apply API migrations, including durable HTTP operation receipts, and configure
    storage credentials and the encryption ring on the media host. Start its storage
    endpoint, then the API with the same release and shared service secret.
-2. Keep the enrolled worker SQL login on the API server in
-   `SHORTS_WORKER_DB_CREDENTIALS_JSON`. Media workers use `SUPERHERO_API_URL` and
-   never receive database or API Redis credentials.
+2. The coordinator uses the API’s existing database connection. Media workers use
+   `SUPERHERO_API_URL` and the matching `SHORTS_SERVICE_SECRET`; they never receive
+   database or API Redis credentials.
 3. Start the ingest service with scoped local storage and moderation credentials,
    the shared service secret, and media-local Redis for its pending-operation journal.
 4. Check authenticated `/api/shorts/operator/ingestion`: it reports shared queue
@@ -203,61 +203,25 @@ publication policy and never approve a video by themselves. Monitor queue age,
 moderation readiness and failure logs; an ongoing outage pauses preparation and
 requires operator attention. There is no implied maximum queue-retention period.
 
-## Worker database enrollment
+## API database coordination
 
-Apply migration `1791763200001` with the normal trusted migration identity. The
-function has a fixed search path, qualified application relations and no PUBLIC
-execute grant. Its owner must remain a trusted migration identity, never the media
-worker. This follows PostgreSQL's [security-definer guidance](https://www.postgresql.org/docs/16/sql-createfunction.html#SQL-CREATEFUNCTION-SECURITY).
+Apply migration `1796241600000` with the API's normal migration command. The API
+coordinator uses its existing database login and bounded pool; no worker database
+login or credential JSON is needed. Authentication between servers uses the single
+`SHORTS_SERVICE_SECRET` over signed HTTP requests and callbacks.
 
-A DBA then creates a dedicated login and enrolls it for the API's initialized
-network deployment. Substitute the database, schema, network and contract below. Set its
-password through your secret manager or the interactive `psql` `\password` command;
-do not put the password in a SQL file or shell history.
+The invoker SQL function `shorts_api_coordinator(text,jsonb)` runs with the API's
+existing table privileges. It preserves validation of deployment scope, fenced
+leases, prepared media, capacity and idempotent operation receipts. Existing API
+logins need their ordinary SELECT/INSERT/UPDATE/DELETE privileges on
+`shorts_ingestion`, `shorts_content`, `shorts_media_workers`, and
+`shorts_worker_operations`, plus SELECT on `shorts_runtime` and INSERT on
+`shorts_delivery_generations` when using adaptive delivery. A database owner already
+has these permissions. No privilege is granted to the remote media host.
 
-```sql
-CREATE ROLE shorts_media_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
-  NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 8;
-GRANT CONNECT ON DATABASE superhero TO shorts_media_worker;
-
-BEGIN;
-GRANT USAGE ON SCHEMA public TO shorts_media_worker;
-GRANT EXECUTE ON FUNCTION public.shorts_media_worker(text,jsonb)
-  TO shorts_media_worker;
-INSERT INTO public.shorts_worker_principals(role_oid,role_name,network,contract)
-  SELECT oid,rolname,'ae_uat','ct_REPLACE_WITH_DEPLOYMENT'
-  FROM pg_roles WHERE rolname='shorts_media_worker';
-COMMIT;
-```
-
-Keep this login on the API server in `SHORTS_WORKER_DB_CREDENTIALS_JSON`.
-The media worker calls the authenticated HTTP coordinator. Startup refuses superusers,
-role memberships, creation privileges, application-table access and access to
-other application security-definer functions. Inherited PUBLIC grants count too.
-If it fails, have the DBA correct excessive grants; do not relax the check or use
-the API login. Refusing startup does not revoke an accidental grant: the DBA must
-remove it. On older databases, PUBLIC may have schema creation rights that need
-review before removing them. The worker can use temporary scratch relations, but
-they cannot shadow the qualified relations inside the function.
-
-Each login is bound by both PostgreSQL role OID and name to one deployment. Use
-separate logins when independent revocation is needed. To revoke an identity:
-
-```sql
-UPDATE public.shorts_worker_principals SET enabled=false
-  WHERE role_name='shorts_media_worker';
-```
-
-Later worker calls are denied, including heartbeats and completion; another worker
-can recover its jobs after their leases expire. An already executing transaction
-may finish. For an urgent incident, also revoke function execution, terminate that
-login's existing sessions, stop its container and rotate its S3/moderation secrets.
-Recreating a dropped role requires explicit re-enrollment; matching its old name
-alone is insufficient. Stop workers before rolling back this migration. Rolling it
-back preserves content but removes its function, grants and enrollment; reapplying
-requires granting and enrolling worker logins again. These grants do not sandbox
-a compromised worker's S3 access, prevent every database resource-exhaustion attack or validate video safety.
-Keep connection/resource limits, egress restrictions and content approval separate.
+The legacy restricted SQL worker boundary remains unavailable to ordinary roles
+without its prior enrollment. It is not used by the HTTP coordinator. Never give
+its database credentials or the API's database credentials to media containers.
 
 ## Configuration
 
@@ -272,7 +236,7 @@ Keep connection/resource limits, egress restrictions and content approval separa
 | `SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON` | Inline JSON object containing the encryption key ring |
 | `SHORTS_PRIVATE_S3_ALLOW_LOOPBACK` | `1` permits loopback HTTP for local tests only; rejected in production |
 
-Inject both JSON values through the API container runtime environment. Credential
+Inject both JSON values through the media container runtime environment. Credential
 JSON has `accessKeyId`, `secretAccessKey`, and optional `sessionToken`. No ambient
 AWS credential chain is used. The encryption JSON has `activeKeyId` and a `keys`
 object mapping key IDs to independently generated 64-character lowercase hex keys
@@ -288,8 +252,8 @@ not rewrite old objects. Credential rotation likewise requires a restart.
 ## Provider requirements
 
 DevOps supplies the endpoint, region, bucket, addressing mode and runtime credential
-paths. The bucket must deny anonymous access, disable public ACLs/policies, and
-use TLS. Allow each API/worker identity only the required prefix and object read /
+values. The bucket must deny anonymous access, disable public ACLs/policies, and
+use TLS. Allow each media identity only the required prefix and object read /
 conditional-write operations (`s3:GetObject`, `s3:PutObject`). Do not grant bucket
 administration, object deletion or listing to these identities. Use separate
 identities for independently revocable services. Encryption keys also remain
