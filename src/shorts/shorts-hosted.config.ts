@@ -5,7 +5,7 @@ import {
   shortsServiceOrigin,
 } from './shorts-environment';
 import { serviceKeys } from './shorts-service-protocol';
-import { shortsWorkerCredentials } from './shorts-worker.config';
+import { shortsApiCoordinatorCredentials } from './shorts-api-coordinator.config';
 
 /** Validate required runtime values before constructing any optional providers. */
 export function shortsHostedConfigured(): boolean {
@@ -17,7 +17,7 @@ export function shortsHostedConfigured(): boolean {
     if (!shortsServiceOrigin()) throw new Error();
     serviceKeys();
     shortsSecretValue(process.env.SHORTS_RATE_KEY, 'SHORTS_RATE_KEY', true);
-    shortsWorkerCredentials();
+    shortsApiCoordinatorCredentials();
     return true;
   } catch {
     return false;

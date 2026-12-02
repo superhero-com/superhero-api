@@ -171,7 +171,7 @@ test('complete hosted module shares upload, media and publication controls acros
     SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
     SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0', SHORTS_WEB_ORIGIN: `http://127.0.0.1:${webPort || 5180}`,
     SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
-    ...serviceAuthority, SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: new URL(worker.url).username, password: new URL(worker.url).password }),
+    ...serviceAuthority, SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: new URL(worker.url).username, password: new URL(worker.url).password }),
     SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(join(dir, 'policy.json')),
     SHORTS_RATE_KEY: fixtureValue(join(dir, 'rate.key')), SHORTS_SHARED_CONCURRENT_MEDIA: '1', SHORTS_TEST_SCHEMA: schema,
     SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: process.env.SHORTS_TEST_SCRATCH_MAX_USED_PERCENT || '85',
@@ -188,7 +188,7 @@ test('complete hosted module shares upload, media and publication controls acros
     SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue(join(dir, 'keys.json')),
     SHORTS_MODERATION_URL: `http://127.0.0.1:${scanner.address().port}` };
   for (const key of Object.keys(mediaEnv))
-    if (/^(DB_|REDIS_)/.test(key) || ['DATABASE_URL','SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON',
+    if (/^(DB_|REDIS_)/.test(key) || ['DATABASE_URL','SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON',
       'SHORTS_LIKE_SPONSOR_DATABASE_URL','SHORTS_SERVICE_URL','SHORTS_RATE_KEY'].includes(key)) delete mediaEnv[key];
   function child(file, extra, inherit = true) {
     const worker = file === 'media-worker.cjs';

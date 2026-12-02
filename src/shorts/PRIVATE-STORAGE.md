@@ -61,7 +61,7 @@ and derived encryption key, never a bucket credential or the encryption key ring
    storage credentials and the encryption ring on the media host. Start its storage
    endpoint, then the API with the same release and shared service secret.
 2. Keep the enrolled worker SQL login on the API server in
-   `SHORTS_WORKER_DB_CREDENTIALS_JSON`. Media workers use `SUPERHERO_API_URL` and
+   `SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON`. Media workers use `SUPERHERO_API_URL` and
    never receive database or API Redis credentials.
 3. Start the ingest service with scoped local storage and moderation credentials,
    the shared service secret, and media-local Redis for its pending-operation journal.
@@ -230,7 +230,7 @@ INSERT INTO public.shorts_worker_principals(role_oid,role_name,network,contract)
 COMMIT;
 ```
 
-Keep this login on the API server in `SHORTS_WORKER_DB_CREDENTIALS_JSON`.
+The API coordinator uses this login for the API database only. Keep it on the API server in `SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON`.
 The media worker calls the authenticated HTTP coordinator. Startup refuses superusers,
 role memberships, creation privileges, application-table access and access to
 other application security-definer functions. Inherited PUBLIC grants count too.

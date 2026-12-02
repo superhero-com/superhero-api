@@ -39,11 +39,20 @@ manager. Never put them in image build arguments, public client variables or Git
 | `SHORTS_SERVICE_SECRET` | Shared API/media secret: 64 lowercase hexadecimal characters |
 | `SHORTS_SERVICE_ENVIRONMENT` | Matching deployment name on both servers, for example `dev` |
 | `SHORTS_SERVICE_KEY_ID` | Matching key identifier, defaults to `v1` |
-| `SHORTS_WORKER_DB_CREDENTIALS_JSON` | Existing enrolled worker login as JSON with `username` and `password`; API host only |
+| `SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON` | Dedicated enrolled API coordinator login as JSON with `username` and `password`; connects only to the API database |
 | `SHORTS_RATE_KEY` | Dedicated 64-character lowercase hex key, identical across API replicas |
 
-The API owns PostgreSQL and its application Redis. Its worker coordinator uses the
-enrolled worker login in a separate, restricted pool; media processes never receive
+Rename the former `SHORTS_WORKER_DB_CREDENTIALS_JSON` setting to
+`SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON` in the API deployment environment,
+keeping the existing JSON value unchanged. The old name is no longer read.
+For GitHub deployments, add the new environment secret before merging/deploying,
+then remove the old secret after deployment. JSON values are passed directly;
+no credential file or new media-server setting is required.
+This rename does not create or enroll the database login, grant mainnet support,
+or enable publication on the contract.
+
+The API owns PostgreSQL and its application Redis. Its API coordinator uses the
+enrolled restricted login in a separate, restricted pool; media processes never receive
 this login or API Redis credentials. Media services use `SUPERHERO_API_URL` for the
 API HTTPS origin for a single API, or `SHORTS_APIS_JSON` for several APIs sharing one network instance. They keep their own local Redis for queues, durable callback ownership and replay protection.
 The shared secret signs the exact request method, target and body with direction,

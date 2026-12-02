@@ -75,7 +75,7 @@ jobs:
             missing=()
             for key in SHORTS_SERVICE_URL SHORTS_SERVICE_ENVIRONMENT \
               SHORTS_SERVICE_SECRET SHORTS_RATE_KEY \
-              SHORTS_WORKER_DB_CREDENTIALS_JSON; do
+              SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON; do
               grep -q "^${key}=." ".env.api.$ENVIRONMENT" || missing+=("$key")
             done
             if [ "${#missing[@]}" -ne 0 ]; then

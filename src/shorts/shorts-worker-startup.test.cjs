@@ -6,7 +6,7 @@ const { Module, Controller, Get, Logger, UnauthorizedException } = require('@nes
 const { NestFactory } = require('@nestjs/core');
 const { DataSource } = require('typeorm');
 const { ShortsDatabaseService } = require('./shorts-database.service');
-const { ShortsWorkerCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
+const { ShortsApiCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
 const { ShortsServiceTransport } = require('./shorts-service-transport');
 const { loadShortsRelease } = require('./shorts-release');
 const { ShortsAvailabilityService } = require('./shorts-availability.service');
@@ -15,17 +15,21 @@ class ProbeController { probe() { return { ok: true }; } }
 Controller('startup-probe')(ProbeController);
 Get()(ProbeController.prototype, 'probe', Object.getOwnPropertyDescriptor(ProbeController.prototype, 'probe'));
 
-for (const failure of ['missing', 'malformed', 'primary-login', 'connect', 'authority', 'http-schema', 'capacity-schema', null]) {
+for (const failure of ['missing', 'legacy-name', 'malformed', 'primary-login', 'connect', 'authority', 'http-schema', 'capacity-schema', null]) {
   test(`worker startup ${failure || 'success'} preserves API availability and worker authorization`, async t => {
     const saved = { ...process.env };
     t.after(() => { process.env = saved; });
     Object.assign(process.env, {
       NODE_ENV: 'production', AE_NETWORK_ID: 'ae_mainnet',
-      SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: failure === 'primary-login' ? 'api_owner' : 'worker', password: 'private-fixture' }),
+      SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: failure === 'primary-login' ? 'api_owner' : 'worker', password: 'private-fixture' }),
     });
     delete process.env.SHORTS_DEPLOYMENT_JSON;
-    if (failure === 'missing') delete process.env.SHORTS_WORKER_DB_CREDENTIALS_JSON;
-    if (failure === 'malformed') process.env.SHORTS_WORKER_DB_CREDENTIALS_JSON = '{private-fixture';
+    if (failure === 'legacy-name') {
+      process.env.SHORTS_WORKER_DB_CREDENTIALS_JSON = process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
+      delete process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
+    }
+    if (failure === 'missing') delete process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
+    if (failure === 'malformed') process.env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON = '{private-fixture';
     const release = await loadShortsRelease();
     let connects = 0, closes = 0, queries = 0;
     const warnings = [];
@@ -47,10 +51,10 @@ for (const failure of ['missing', 'malformed', 'primary-login', 'connect', 'auth
     });
     const primary = new DataSource({ type: 'postgres', host: '127.0.0.1', username: 'api_owner' });
     const availability = new ShortsAvailabilityService();
-    const coordinator = new ShortsWorkerCoordinator(primary, availability);
+    const coordinator = new ShortsApiCoordinator(primary, availability);
     class TestModule {}
     Module({ controllers: [ProbeController, ShortsWorkerApiController], providers: [
-      { provide: ShortsWorkerCoordinator, useValue: coordinator },
+      { provide: ShortsApiCoordinator, useValue: coordinator },
       { provide: ShortsServiceTransport, useValue: { authenticate: async req => {
         if (req.headers.authorization !== 'fixture-authority') throw new UnauthorizedException();
       } } },
@@ -76,8 +80,9 @@ for (const failure of ['missing', 'malformed', 'primary-login', 'connect', 'auth
         assert.equal((await send({})).status, 503); // No uninitialized scope dereference.
         assert.equal(queries, before); // Failed pools are never used for work.
         assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON/);
         assert.ok(!warnings[0].includes('private-fixture'));
-        const hasPool = !['missing', 'malformed', 'primary-login'].includes(failure);
+        const hasPool = !['missing', 'legacy-name', 'malformed', 'primary-login'].includes(failure);
         assert.equal(connects, hasPool ? 1 : 0);
         assert.equal(closes, hasPool ? 1 : 0);
       } else {
@@ -98,12 +103,12 @@ test('a real missing PostgreSQL worker login leaves the primary database usable'
   t.after(() => { process.env = saved; });
   Object.assign(process.env, {
     NODE_ENV: 'production', AE_NETWORK_ID: 'ae_mainnet',
-    SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'missing_' + randomUUID().replaceAll('-', ''), password: randomUUID() }),
+    SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'missing_' + randomUUID().replaceAll('-', ''), password: randomUUID() }),
   });
   delete process.env.SHORTS_DEPLOYMENT_JSON;
   const primary = await new DataSource({ type: 'postgres', host: url.hostname, port: Number(url.port),
     username: url.username, password: url.password, database: url.pathname.slice(1) }).initialize();
-  const coordinator = new ShortsWorkerCoordinator(primary);
+  const coordinator = new ShortsApiCoordinator(primary);
   t.after(async () => { await coordinator.onModuleDestroy(); await primary.destroy(); });
   const warnings = [];
   t.mock.method(Logger.prototype, 'warn', message => warnings.push(message));

@@ -1,12 +1,13 @@
 import { shortsJsonValue } from './shorts-environment';
 
-export function shortsWorkerCredentials(env = process.env): {
+/** API-only restricted login to its own PostgreSQL; never a media-host credential. */
+export function shortsApiCoordinatorCredentials(env = process.env): {
   username: string;
   password: string;
 } {
   const credentials = shortsJsonValue(
-    env.SHORTS_WORKER_DB_CREDENTIALS_JSON,
-    'SHORTS_WORKER_DB_CREDENTIALS_JSON',
+    env.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON,
+    'SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON',
     4096,
   );
   if (
@@ -17,6 +18,6 @@ export function shortsWorkerCredentials(env = process.env): {
     !credentials.password.trim() ||
     credentials.password.length > 1024
   )
-    throw new Error('Invalid SHORTS_WORKER_DB_CREDENTIALS_JSON');
+    throw new Error('Invalid SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON');
   return credentials;
 }

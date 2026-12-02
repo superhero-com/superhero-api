@@ -123,7 +123,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   const serviceAuthority = { SHORTS_SERVICE_ENVIRONMENT: 'worker-' + randomUUID(), SHORTS_SERVICE_SECRET: randomBytes(32).toString('hex') };
   Object.assign(process.env, { NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0',
     ...serviceAuthority,
-    SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerIdentity.role, password: new URL(workerIdentity.url).password }),
+    SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerIdentity.role, password: new URL(workerIdentity.url).password }),
     SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
     SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_WORKER_LEASE_MS: '1200', SHORTS_TEST_SCHEMA: schema, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' });
   for (const key of ['SHORTS_OPERATOR_KEY_JSON', 'SHORTS_IPFS_TOKEN', 'SHORTS_STREAM_KEY', 'SHORTS_DATA_DIR']) delete process.env[key];
@@ -133,7 +133,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     SHORTS_LOCAL_REDIS_URL: `redis://127.0.0.1:${process.env.SHORTS_TEST_SERVICE_REDIS_PORT || new URL(process.env.SHORTS_TEST_REDIS_URL).port}/1`,
     SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}` };
   for (const key of Object.keys(mediaEnv)) if (/^(DB_|REDIS_)/.test(key) ||
-    ['SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','DATABASE_URL','SHORTS_SERVICE_URL'].includes(key)) delete mediaEnv[key];
+    ['SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON','DATABASE_URL','SHORTS_SERVICE_URL'].includes(key)) delete mediaEnv[key];
   t.after(async () => {
     const pinErrors = [];
     for (const child of children) if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }

@@ -66,25 +66,25 @@ test('worker HTTP receipts atomically preserve claims and completion under retri
   if (process.env.SHORTS_TEST_SERVICE_REDIS_PORT && process.env.SHORTS_TEST_INGEST_ROOT) {
     const { NestFactory } = require('@nestjs/core');
     const { Module, ServiceUnavailableException } = require('@nestjs/common');
-    const { ShortsWorkerCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
+    const { ShortsApiCoordinator, ShortsWorkerApiController } = require('./shorts-worker-api.module');
     const { ShortsServiceTransport } = require('./shorts-service-transport');
     const { releaseFixture } = require('./shorts-release.fixture.cjs');
     const { ShortsWorkerRepositoryService } = require(require('node:path').join(process.env.SHORTS_TEST_INGEST_ROOT, 'dist/shorts/shorts-worker-repository.service'));
     const workerUrl = new URL(identity.url);
     Object.assign(process.env, {
       NODE_ENV: 'test', AE_NETWORK_ID: 'ae_uat',
-      SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerUrl.username, password: workerUrl.password }),
+      SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: workerUrl.username, password: workerUrl.password }),
       SHORTS_DEPLOYMENT_JSON: JSON.stringify(releaseFixture({ ...scope, sourceHash }).release),
     });
     const primary = new DataSource({ type: 'postgres', host: url.hostname, port: Number(url.port), database: url.pathname.slice(1),
       username: url.username, password: url.password, schema, extra: options.extra });
-    const coordinator = new ShortsWorkerCoordinator(primary);
+    const coordinator = new ShortsApiCoordinator(primary);
     const keys = { environment: 'http-' + randomUUID(), id: 'v1', secret: 'ab'.repeat(32) };
     const redis = { host: '127.0.0.1', port: Number(process.env.SHORTS_TEST_SERVICE_REDIS_PORT) };
     const apiTransport = new ShortsServiceTransport({ keys, audience: 'api', origin: 'http://127.0.0.1', redis });
     class WorkerHttpTestModule {}
     Module({ controllers: [ShortsWorkerApiController], providers: [
-      { provide: ShortsWorkerCoordinator, useValue: coordinator },
+      { provide: ShortsApiCoordinator, useValue: coordinator },
       { provide: ShortsServiceTransport, useValue: apiTransport },
     ] })(WorkerHttpTestModule);
     app = await NestFactory.create(WorkerHttpTestModule, { logger: false, rawBody: true });

@@ -21,7 +21,7 @@ import { DataSource } from 'typeorm';
 import { ShortsDatabaseModule } from './shorts-database.module';
 import { ShortsDatabaseService } from './shorts-database.service';
 import { loadShortsRelease, ShortsRelease } from './shorts-release';
-import { shortsWorkerCredentials } from './shorts-worker.config';
+import { shortsApiCoordinatorCredentials } from './shorts-api-coordinator.config';
 import { ShortsServiceModule } from './shorts-service.module';
 import { ShortsServiceTransport } from './shorts-service-transport';
 import { ShortsAvailabilityService } from './shorts-availability.service';
@@ -37,10 +37,10 @@ const actions = new Set([
   'complete',
 ]);
 
-/** The worker login stays on the API host, separate from the API's own authority. */
+/** Handles authenticated media requests using a restricted login to the API's own database. */
 @Injectable()
-export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(ShortsWorkerCoordinator.name);
+export class ShortsApiCoordinator implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ShortsApiCoordinator.name);
   private ready = false;
   private pool?: ShortsDatabaseService;
   private release!: ShortsRelease;
@@ -58,12 +58,12 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
       await this.pool?.onModuleDestroy().catch(() => {});
       this.pool = undefined;
       this.logger.warn(
-        'Shorts disabled: check SHORTS_WORKER_DB_CREDENTIALS_JSON, database login enrollment and worker migrations, then restart. The API will continue; Shorts operations return 503',
+        'Shorts disabled: check SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON, login enrollment in the API database and worker migrations, then restart. The API will continue; Shorts operations return 503',
       );
     }
   }
   private async initialize() {
-    const credentials = shortsWorkerCredentials();
+    const credentials = shortsApiCoordinatorCredentials();
     const options = this.primary.options;
     if (
       options.type !== 'postgres' ||
@@ -72,7 +72,7 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
       credentials.username === options.username
     )
       throw new Error(
-        'Worker API requires a dedicated enrolled database login',
+        'API coordinator requires a dedicated enrolled login in the API database',
       );
     this.release = await loadShortsRelease();
     const pool = new ShortsDatabaseService(
@@ -176,7 +176,7 @@ export class ShortsWorkerCoordinator implements OnModuleInit, OnModuleDestroy {
 @Controller('shorts/internal/worker/v1')
 export class ShortsWorkerApiController {
   constructor(
-    private readonly coordinator: ShortsWorkerCoordinator,
+    private readonly coordinator: ShortsApiCoordinator,
     private readonly transport: ShortsServiceTransport,
   ) {}
   @Post('operations')
@@ -192,7 +192,7 @@ export class ShortsWorkerApiController {
 
 @Module({
   imports: [ShortsDatabaseModule, ShortsServiceModule],
-  providers: [ShortsWorkerCoordinator],
+  providers: [ShortsApiCoordinator],
   controllers: [ShortsWorkerApiController],
 })
 export class ShortsWorkerApiModule {}

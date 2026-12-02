@@ -46,7 +46,7 @@ test('shared spend filter accepts only valid Short targets when enabled', () => 
       ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1',
       SHORTS_SERVICE_URL: 'https://media.example.org', SHORTS_SERVICE_ENVIRONMENT: 'test',
       SHORTS_SERVICE_SECRET: 'ab'.repeat(32), SHORTS_RATE_KEY: 'cd'.repeat(32),
-      SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'worker', password: 'test-only' }),
+      SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({ username: 'worker', password: 'test-only' }),
     });
     assert.equal(plugin.filters()[0].predicate(tx), true);
     assert.equal(plugin.filters()[0].predicate({ ...tx, type: 'ContractCallTx' }), false);

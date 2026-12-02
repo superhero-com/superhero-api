@@ -27,7 +27,7 @@ const configured = {
   SHORTS_SERVICE_KEY_ID: 'development-v1',
   SHORTS_SERVICE_SECRET: 'a'.repeat(64),
   SHORTS_RATE_KEY: 'b'.repeat(64),
-  SHORTS_WORKER_DB_CREDENTIALS_JSON: JSON.stringify({
+  SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON: JSON.stringify({
     username: 'shorts_worker',
     password: 'fixture password with spaces, quotes " and = signs',
   }),
@@ -87,15 +87,18 @@ describe('Shorts deployment environment', () => {
       });
       expect(() => assertShortsNetwork(result.values)).not.toThrow();
       expect(
-        JSON.parse(result.values.SHORTS_WORKER_DB_CREDENTIALS_JSON),
-      ).toEqual(JSON.parse(secrets.SHORTS_WORKER_DB_CREDENTIALS_JSON));
+        JSON.parse(result.values.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON),
+      ).toEqual(JSON.parse(secrets.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON));
       expect(result.stdout + result.stderr).not.toContain(
         secrets.SHORTS_SERVICE_SECRET,
       );
     },
   );
 
-  it.each(['SHORTS_SERVICE_SECRET', 'SHORTS_WORKER_DB_CREDENTIALS_JSON'])(
+  it.each([
+    'SHORTS_SERVICE_SECRET',
+    'SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON',
+  ])(
     'warns about disabled Shorts for missing %s without blocking deployment or printing secrets',
     (key) => {
       const result = generate({ ...configured, [key]: '' });
@@ -107,6 +110,37 @@ describe('Shorts deployment environment', () => {
       );
     },
   );
+
+  it('forwards only the API coordinator credential name and reports the retired name as missing configuration', () => {
+    const oldValue = JSON.stringify({
+      username: 'old_login',
+      password: 'private-retired-fixture',
+    });
+    const result = generate({
+      ...configured,
+      SHORTS_WORKER_DB_CREDENTIALS_JSON: oldValue,
+    });
+    expect(result.values.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON).toBe(
+      configured.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON,
+    );
+    expect(result.values).not.toHaveProperty(
+      'SHORTS_WORKER_DB_CREDENTIALS_JSON',
+    );
+    const legacyOnly = {
+      ...configured,
+      SHORTS_WORKER_DB_CREDENTIALS_JSON: oldValue,
+    };
+    delete legacyOnly.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON;
+    const missing = generate(legacyOnly);
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain(
+      'SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON',
+    );
+    expect(missing.values.SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON).toBe('');
+    expect(missing.stdout + missing.stderr).not.toContain(
+      'private-retired-fixture',
+    );
+  });
 
   it('keeps Shorts disabled without requiring any media credentials', () => {
     const result = generate({});
