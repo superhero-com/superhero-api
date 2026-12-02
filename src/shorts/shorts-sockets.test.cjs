@@ -16,7 +16,25 @@ const { DataSource } = require('typeorm');
 const { ShortsGateway } = require('./shorts.gateway');
 const { ShortsIndexService } = require('./shorts-index.service');
 const { ShortsSocketService, SHORTS_SOCKET_LIMITS, shortsSocketLimits } = require('./shorts-socket.service');
-const { SHORTS_RATE_CONFIG, shortsClientIdentity } = require('./shorts-rate.config');
+const { SHORTS_RATE_CONFIG } = require('./shorts-rate.config');
+
+function identityForApiProxy(value) {
+  // The API resolver reads TRUST_PROXY once at startup. Give each simulated
+  // deployment its own module instance without changing another server's policy.
+  const paths = ['../configs/client-ip', './shorts-rate.config'].map(path => require.resolve(path));
+  const cached = paths.map(path => require.cache[path]);
+  const previous = process.env.TRUST_PROXY;
+  try {
+    process.env.TRUST_PROXY = value;
+    for (const path of paths) delete require.cache[path];
+    return require('./shorts-rate.config').shortsClientIdentity();
+  } finally {
+    if (previous === undefined) delete process.env.TRUST_PROXY; else process.env.TRUST_PROXY = previous;
+    paths.forEach((path, index) => {
+      if (cached[index]) require.cache[path] = cached[index]; else delete require.cache[path];
+    });
+  }
+}
 
 let redisProcess, directory, port, control;
 before(async () => {
@@ -46,9 +64,10 @@ async function fixture(t, options = {}) {
     clientAttempts: 100, globalAttempts: 1000, leaseMs: 5000, renewMs: 1000, ...options.limits };
   const contract = `ct_${randomUUID().replaceAll('-', '')}`;
   const identity = { network: 'ae_uat', contract };
+  const client = identityForApiProxy(options.trust === false ? 'false' : '1');
   const apps = [], clients = [], listeners = [];
   const oldOrigins = process.env.ALLOWED_ORIGINS;
-  process.env.ALLOWED_ORIGINS = 'https://web.example';
+  process.env.ALLOWED_ORIGINS = options.origins ?? 'https://web.example';
   t.after(async () => {
     clients.forEach(client => client.terminate());
     for (const app of apps) await app.close();
@@ -65,8 +84,7 @@ async function fixture(t, options = {}) {
     Module({ providers: [RootGateway, ShortsGateway, ShortsSocketService,
       { provide: DataSource, useValue: db }, { provide: ShortsIndexService, useValue: { identity: () => identity } },
       { provide: SHORTS_SOCKET_LIMITS, useValue: limits },
-      { provide: SHORTS_RATE_CONFIG, useValue: { key: Buffer.alloc(32, 7), redis: { host: '127.0.0.1', port },
-        client: shortsClientIdentity(options.trust === false ? 'false' : '127.0.0.1/32') } },
+      { provide: SHORTS_RATE_CONFIG, useValue: { key: Buffer.alloc(32, 7), redis: { host: '127.0.0.1', port }, client } },
     ] })(FixtureModule);
     const app = await NestFactory.create(FixtureModule, { logger: false }); apps.push(app);
     await app.listen(0, '127.0.0.1');
@@ -116,7 +134,7 @@ test('two actual Nest socket servers share connection capacity before namespace 
   assert.equal((await f.connect(b, '192.0.2.2')).status, 200);
 });
 
-test('IPv6 /64, explicit proxy trust, browser origin and local node bounds are enforced', async t => {
+test('IPv6 /64, API proxy settings, explicit browser origins and local node bounds are enforced', async t => {
   const f = await fixture(t, { limits: { clientConnections: 1, globalConnections: 10, nodeConnections: 2 } });
   const a = await f.origin();
   assert.equal((await f.connect(a, '2001:db8:1:2::1')).status, 200);
@@ -127,6 +145,14 @@ test('IPv6 /64, explicit proxy trust, browser origin and local node bounds are e
   const g = await fixture(t, { trust: false, limits: { clientConnections: 1 } }); const direct = await g.origin();
   assert.equal((await g.connect(direct, '192.0.2.1')).status, 200);
   assert.equal((await g.connect(direct, '192.0.2.2')).status, 400, 'untrusted forwarding headers cannot rotate identity');
+});
+
+test('the default open API origin policy admits different websites within shared limits', async t => {
+  const f = await fixture(t, { origins: '' }); const a = await f.origin(), b = await f.origin();
+  for (const [server, origin] of [[a, 'https://one.example'], [b, 'https://two.example']])
+    assert.equal((await f.connect(server, '192.0.2.1', { headers: { Origin: origin } })).status, 200);
+  assert.equal((await f.connect(b, '192.0.2.1', { headers: { Origin: 'https://third.example' } })).status, 400,
+    'changing website origin cannot multiply connection capacity');
 });
 
 test('shared handshake budget applies after disconnect and preserves no raw IP in Redis', async t => {

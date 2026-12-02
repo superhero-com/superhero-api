@@ -75,7 +75,7 @@ test('hosted content actions stay responsive and durable across two HTTP runtime
     }));
     await metadata.change(scope, id, short => { short.moderation = 'approved'; short.publication = 'published'; });
   }
-  const rateConfig = { key: randomBytes(32), client: shortsClientIdentity('127.0.0.1/32'),
+  const rateConfig = { key: randomBytes(32), client: shortsClientIdentity(),
     redis: { host: redisUrl.hostname, port: Number(redisUrl.port) } };
   async function runtime() {
     const db = new ShortsDatabaseService(owner); await db.onModuleInit();
@@ -97,6 +97,8 @@ test('hosted content actions stay responsive and durable across two HTTP runtime
       { provide: ShortsAuthService, useValue: auth }, { provide: ShortsUploadsService, useValue: {} },
       { provide: ShortsRateService, useValue: rates },
     ] }, { logger: false });
+    // Match the API's proxy configuration so forwarded fixture clients stay distinct.
+    app.getHttpAdapter().getInstance().set('trust proxy', 1);
     let closed = false;
     const result = { app, records, async close() {
       if (closed) return; closed = true; await app.close(); await queue.onModuleDestroy(); await db.onModuleDestroy();
