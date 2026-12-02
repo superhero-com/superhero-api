@@ -1,3 +1,7 @@
+import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
 import { shortsRuntimeScope } from './shorts-runtime-scope';
 import { assertShortsEnvironment } from './shorts-environment';
 import {
@@ -62,23 +66,26 @@ export class ShortsChainService
     @Optional() private readonly receipts?: ShortsReceiptsService,
     @Optional()
     private readonly nodeAccess: ShortsNodeAccessService = new ShortsNodeAccessService(),
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
   get sharedReceipts() {
     return this.receipts?.shared === true;
   }
   async onApplicationBootstrap() {
-    if (!this.sharedReceipts) {
-      if (process.env.NODE_ENV === 'production')
-        throw new Error('Hosted Shorts require shared transaction history');
-      return;
-    }
-    if (!this.state.contract)
-      throw new ServiceUnavailableException(
-        'Shorts deployment is not initialized',
-      );
-    const scope = shortsRuntimeScope(this);
-    await this.receipts!.initialize(scope, this.state.sourceHash!);
-    this.receiptScope = scope;
+    await shortsStartup(this.availability, 'ShortsChainService', async () => {
+      if (!this.sharedReceipts) {
+        if (process.env.NODE_ENV === 'production')
+          throw new Error('Hosted Shorts require shared transaction history');
+        return;
+      }
+      if (!this.state.contract)
+        throw new ServiceUnavailableException(
+          'Shorts deployment is not initialized',
+        );
+      const scope = shortsRuntimeScope(this);
+      await this.receipts!.initialize(scope, this.state.sourceHash!);
+      this.receiptScope = scope;
+    });
   }
   private readyReceiptScope() {
     if (!this.receiptScope)
@@ -112,68 +119,70 @@ export class ShortsChainService
     return this.state.receipts.filter((r) => r.actor === actor).slice(0, 15);
   }
   async onModuleInit() {
-    assertShortsEnvironment();
-    const { SHORTS_OPERATOR_KEY_JSON } = process.env;
-    if (this.sharedReceipts && SHORTS_OPERATOR_KEY_JSON)
-      throw new Error(
-        'Provide the operator key only to the isolated publisher',
-      );
-    if (process.env.NODE_ENV === 'production' && !this.sharedReceipts)
-      throw new Error('Hosted Shorts require shared publishing');
-    if (!this.sharedReceipts && !SHORTS_OPERATOR_KEY_JSON)
-      throw new Error('Missing local testnet operator key');
-    const deployment = await loadShortsRelease();
-    if (deployment.network === 'ae_mainnet' && !this.sharedReceipts)
-      throw new Error(
-        'Mainnet requires hosted Shorts with an isolated publisher',
-      );
-    this.artifact = await loadShortsArtifact(deployment);
-    this.release = deployment;
-    const localAccount = this.sharedReceipts
-      ? undefined
-      : new AccountMemory(
-          shortsJsonValue(
-            SHORTS_OPERATOR_KEY_JSON,
-            'SHORTS_OPERATOR_KEY_JSON',
-            4096,
-          ).secretKey,
+    await shortsStartup(this.availability, 'ShortsChainService', async () => {
+      assertShortsEnvironment();
+      const { SHORTS_OPERATOR_KEY_JSON } = process.env;
+      if (this.sharedReceipts && SHORTS_OPERATOR_KEY_JSON)
+        throw new Error(
+          'Provide the operator key only to the isolated publisher',
         );
-    this.operator = localAccount || { address: deployment.operator };
-    if (deployment.operator !== this.operator.address)
-      throw new Error('Deployment identity mismatch');
-    this.sdk = new AeSdk({
-      accounts: localAccount ? [localAccount] : [],
-      nodes: [
-        {
-          name: deployment.network,
-          instance: this.nodeAccess.createNode(
-            deployment.node,
-            !this.sharedReceipts,
-          ),
-        },
-      ],
-      interval: 1500,
+      if (process.env.NODE_ENV === 'production' && !this.sharedReceipts)
+        throw new Error('Hosted Shorts require shared publishing');
+      if (!this.sharedReceipts && !SHORTS_OPERATOR_KEY_JSON)
+        throw new Error('Missing local testnet operator key');
+      const deployment = await loadShortsRelease();
+      if (deployment.network === 'ae_mainnet' && !this.sharedReceipts)
+        throw new Error(
+          'Mainnet requires hosted Shorts with an isolated publisher',
+        );
+      this.artifact = await loadShortsArtifact(deployment);
+      this.release = deployment;
+      const localAccount = this.sharedReceipts
+        ? undefined
+        : new AccountMemory(
+            shortsJsonValue(
+              SHORTS_OPERATOR_KEY_JSON,
+              'SHORTS_OPERATOR_KEY_JSON',
+              4096,
+            ).secretKey,
+          );
+      this.operator = localAccount || { address: deployment.operator };
+      if (deployment.operator !== this.operator.address)
+        throw new Error('Deployment identity mismatch');
+      this.sdk = new AeSdk({
+        accounts: localAccount ? [localAccount] : [],
+        nodes: [
+          {
+            name: deployment.network,
+            instance: this.nodeAccess.createNode(
+              deployment.node,
+              !this.sharedReceipts,
+            ),
+          },
+        ],
+        interval: 1500,
+      });
+      await this.assertTestnet();
+      const code = await this.sdk.api.getContractCode(deployment.contract);
+      if (
+        createHash('sha256').update(code.bytecode).digest('hex') !==
+        this.artifact.bytecodeHash
+      )
+        throw new Error('On-chain bytecode mismatch');
+      this.contract = await Contract.initialize({
+        ...this.sdk.getContext(),
+        aci: this.artifact.aci,
+        address: deployment.contract,
+      });
+      assertActiveShortsContract(await this.read('migration_status'));
+      assertShortsReleaseConfig(deployment, await this.read('get_config'));
+      if (!this.sharedReceipts) this.state = this.store.load() || this.state;
+      if (this.state.contract && this.state.contract !== deployment.contract)
+        throw new Error('State belongs to another deployment');
+      this.state.contract = deployment.contract;
+      this.state.sourceHash = deployment.sourceHash;
+      if (!this.sharedReceipts) await this.save();
     });
-    await this.assertTestnet();
-    const code = await this.sdk.api.getContractCode(deployment.contract);
-    if (
-      createHash('sha256').update(code.bytecode).digest('hex') !==
-      this.artifact.bytecodeHash
-    )
-      throw new Error('On-chain bytecode mismatch');
-    this.contract = await Contract.initialize({
-      ...this.sdk.getContext(),
-      aci: this.artifact.aci,
-      address: deployment.contract,
-    });
-    assertActiveShortsContract(await this.read('migration_status'));
-    assertShortsReleaseConfig(deployment, await this.read('get_config'));
-    if (!this.sharedReceipts) this.state = this.store.load() || this.state;
-    if (this.state.contract && this.state.contract !== deployment.contract)
-      throw new Error('State belongs to another deployment');
-    this.state.contract = deployment.contract;
-    this.state.sourceHash = deployment.sourceHash;
-    if (!this.sharedReceipts) await this.save();
   }
   address(value: string) {
     if (!isAddressValid(value, Encoding.AccountAddress))

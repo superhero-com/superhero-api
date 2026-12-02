@@ -1,3 +1,7 @@
+import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
 import { shortsSecretValue } from './shorts-environment';
 import type { ShortsScope } from './shorts-metadata.service';
 import { pinPackageCid } from './shorts-transfer-protocol';
@@ -92,6 +96,7 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
     private readonly hlsReadback: ShortsHlsReadbackService = new ShortsHlsReadbackService(),
     @Optional()
     private readonly remoteMedia: ShortsMediaTransferClientService = new ShortsMediaTransferClientService(),
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {
     const flag = process.env.SHORTS_IPFS_EXPIRING_WRITES ?? 'false';
     if (!['true', 'false'].includes(flag))
@@ -174,20 +179,24 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
   async onModuleInit() {
-    // Validate storage configuration before accepting uploads.
-    await this.ipfsHeaders();
-    if (this.remoteMedia.enabled && !this.records?.shared)
-      throw new Error('Remote media transfers require shared Shorts metadata');
-    if (this.expiringWrites && (!this.records?.shared || !this.pinTransfers))
-      throw new Error(
-        'Expiring IPFS writes require shared pin transfer metadata',
-      );
-    if (this.records?.shared) {
-      if (!this.privateMedia)
-        throw new Error('Hosted media requires private shared storage');
-      if (!this.admission)
-        throw new Error('Hosted media requires shared transfer admission');
-    }
+    await shortsStartup(this.availability, 'ShortsMediaService', async () => {
+      // Validate storage configuration before accepting uploads.
+      if (!this.remoteMedia.enabled) await this.ipfsHeaders();
+      if (this.remoteMedia.enabled && !this.records?.shared)
+        throw new Error(
+          'Remote media transfers require shared Shorts metadata',
+        );
+      if (this.expiringWrites && (!this.records?.shared || !this.pinTransfers))
+        throw new Error(
+          'Expiring IPFS writes require shared pin transfer metadata',
+        );
+      if (this.records?.shared) {
+        if (!this.privateMedia)
+          throw new Error('Hosted media requires private shared storage');
+        if (!this.admission)
+          throw new Error('Hosted media requires shared transfer admission');
+      }
+    });
   }
   private async ipfsHeaders(): Promise<Headers> {
     if (

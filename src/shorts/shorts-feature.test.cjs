@@ -30,8 +30,8 @@ test('disabled Shorts registers no routes, providers or background services', as
     assert.equal(Object.keys(require.cache).some(path => path.endsWith('/shorts-store.service.ts')), false);
     Object.assign(process.env, configured);
     const feature = ShortsFeatureModule.register();
-    assert.equal(feature.imports.length, 1);
-    assert.equal((await feature.imports[0]).module.name, 'ShortsTestnetModule');
+    assert.equal(feature.imports.length, 2);
+    assert.equal((await feature.imports[1]).module.name, 'ShortsTestnetModule');
   } finally {
     process.env = saved;
   }
@@ -100,6 +100,6 @@ test('incomplete or invalid hosted Shorts settings leave the API listening witho
   for (const network of ['ae_mainnet', 'ae_uat']) {
     Object.assign(process.env, configured, { AE_NETWORK_ID: network, SHORTS_TESTNET_MVP: network === 'ae_uat' ? '1' : '0' });
     const feature = ShortsFeatureModule.register();
-    assert.equal((await feature.imports[0]).module.name, 'ShortsTestnetModule');
+    assert.equal((await feature.imports[1]).module.name, 'ShortsTestnetModule');
   }
 });

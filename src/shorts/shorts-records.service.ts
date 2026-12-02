@@ -1,4 +1,8 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
   shortsStorageScope,
   shortsStorageSourceHash,
 } from './shorts-runtime-scope';
@@ -27,6 +31,7 @@ export class ShortsRecordsService implements OnModuleInit {
   constructor(
     readonly chain: ShortsChainService,
     @Optional() private readonly metadata?: ShortsMetadataService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {}
   get shared() {
     return !!this.metadata;
@@ -42,12 +47,14 @@ export class ShortsRecordsService implements OnModuleInit {
     return createHash('sha256').update(JSON.stringify(value)).digest('hex');
   }
   async onModuleInit() {
-    if (!this.metadata) return;
-    await this.metadata.initialize(
-      this.scope(),
-      shortsStorageSourceHash(this.chain),
-    );
-    await this.metadata.verifyHostedStorage(this.scope());
+    await shortsStartup(this.availability, 'ShortsRecordsService', async () => {
+      if (!this.metadata) return;
+      await this.metadata.initialize(
+        this.scope(),
+        shortsStorageSourceHash(this.chain),
+      );
+      await this.metadata.verifyHostedStorage(this.scope());
+    });
   }
   async read(id: string): Promise<StoredShort> {
     if (this.metadata) return this.metadata.get(this.scope(), id);

@@ -1,5 +1,10 @@
+import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
 import { shortsRuntimeScope } from './shorts-runtime-scope';
 import {
+  Optional,
   HttpException,
   Inject,
   Injectable,
@@ -69,6 +74,7 @@ export class ShortsRateService
   constructor(
     @Inject(SHORTS_RATE_CONFIG) readonly config: ShortsRateConfig,
     private readonly chain: ShortsChainService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
   ) {
     this.redis = new Redis({
       ...config.redis,
@@ -92,13 +98,15 @@ export class ShortsRateService
     });
   }
   async onApplicationBootstrap() {
-    try {
-      await this.redis.connect();
-      await this.redis.ping();
-    } catch {
-      this.redis.disconnect();
-      throw new Error('Shared Shorts request limits are unavailable');
-    }
+    await shortsStartup(this.availability, 'ShortsRateService', async () => {
+      try {
+        await this.redis.connect();
+        await this.redis.ping();
+      } catch {
+        this.redis.disconnect();
+        throw new Error('Shared Shorts request limits are unavailable');
+      }
+    });
   }
   private prefix() {
     const { contract, network } = shortsRuntimeScope(this.chain);

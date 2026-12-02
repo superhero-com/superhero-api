@@ -1,3 +1,4 @@
+import { ShortsAvailabilityService } from './shorts-availability.service';
 import {
   Inject,
   Injectable,
@@ -36,6 +37,7 @@ export class ShortsMediaAdmissionService extends ShortsTransferAdmissionService 
     @Optional()
     @Inject(SHORTS_MEDIA_ADMISSION_LIMITS)
     limits?: ShortsAdmissionLimits,
+    @Optional() availability?: ShortsAvailabilityService,
   ) {
     super(
       config,
@@ -46,6 +48,7 @@ export class ShortsMediaAdmissionService extends ShortsTransferAdmissionService 
         renewMs: 10000,
       },
       'media',
+      availability,
     );
   }
   override async acquire(actor: string, parent?: AbortSignal) {

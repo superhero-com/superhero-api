@@ -1,3 +1,4 @@
+import { ShortsAvailabilityService } from './shorts-availability.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { SHORTS_RATE_CONFIG, ShortsRateConfig } from './shorts-rate.config';
 import { ShortsChainService } from './shorts-chain.service';
@@ -23,6 +24,7 @@ export class ShortsUploadAdmissionService extends ShortsTransferAdmissionService
     @Optional()
     @Inject(SHORTS_UPLOAD_ADMISSION_LIMITS)
     limits?: ShortsAdmissionLimits,
+    @Optional() availability?: ShortsAvailabilityService,
   ) {
     super(
       config,
@@ -33,6 +35,7 @@ export class ShortsUploadAdmissionService extends ShortsTransferAdmissionService
         renewMs: 10000,
       },
       'upload',
+      availability,
     );
   }
 }

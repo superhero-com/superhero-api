@@ -1,4 +1,9 @@
 import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
+import {
+  Optional,
   BadRequestException,
   Injectable,
   OnModuleInit,
@@ -24,33 +29,44 @@ export class ShortsRemoteObjectsService implements OnModuleInit {
     keyIds: string[];
     directUploads: boolean;
   };
-  constructor(private readonly transport: ShortsServiceTransport) {}
+  constructor(
+    private readonly transport: ShortsServiceTransport,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {}
   async onModuleInit() {
-    for (const name of [
-      'SHORTS_PRIVATE_S3_CREDENTIALS_JSON',
-      'SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON',
-    ])
-      if (process.env[name])
-        throw new Error('Media storage credentials belong on the media host');
-    this.release = await loadShortsRelease();
-    const value = await this.call(
-      { network: this.release.network, contract: this.release.contract },
-      'capabilities',
-      [],
+    await shortsStartup(
+      this.availability,
+      'ShortsRemoteObjectsService',
+      async () => {
+        for (const name of [
+          'SHORTS_PRIVATE_S3_CREDENTIALS_JSON',
+          'SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON',
+        ])
+          if (process.env[name])
+            throw new Error(
+              'Media storage credentials belong on the media host',
+            );
+        this.release = await loadShortsRelease();
+        const value = await this.call(
+          { network: this.release.network, contract: this.release.contract },
+          'capabilities',
+          [],
+        );
+        if (
+          value?.version !== 1 ||
+          value.network !== this.release.network ||
+          value.contract !== this.release.contract ||
+          value.sourceHash !== this.release.sourceHash ||
+          !/^[a-zA-Z0-9_-]{1,80}$/.test(value.prefix) ||
+          !Array.isArray(value.keyIds) ||
+          value.keyIds.length > 64 ||
+          !value.keyIds.includes(value.activeKeyId) ||
+          value.keyIds.some((id: string) => !/^[a-zA-Z0-9_-]{1,32}$/.test(id))
+        )
+          throw new Error('Media storage deployment does not match the API');
+        this.capabilities = value;
+      },
     );
-    if (
-      value?.version !== 1 ||
-      value.network !== this.release.network ||
-      value.contract !== this.release.contract ||
-      value.sourceHash !== this.release.sourceHash ||
-      !/^[a-zA-Z0-9_-]{1,80}$/.test(value.prefix) ||
-      !Array.isArray(value.keyIds) ||
-      value.keyIds.length > 64 ||
-      !value.keyIds.includes(value.activeKeyId) ||
-      value.keyIds.some((id: string) => !/^[a-zA-Z0-9_-]{1,32}$/.test(id))
-    )
-      throw new Error('Media storage deployment does not match the API');
-    this.capabilities = value;
   }
   private allowed(scope: ShortsScope) {
     return (

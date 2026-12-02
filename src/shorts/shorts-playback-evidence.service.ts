@@ -1,6 +1,11 @@
+import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
 import { serviceProofKey } from './shorts-service-protocol';
 import { shortsStorageScope } from './shorts-runtime-scope';
 import {
+  Optional,
   BadRequestException,
   Injectable,
   OnModuleInit,
@@ -22,17 +27,26 @@ import { sourceKey } from './hls-protocol/hls-package';
 @Injectable()
 export class ShortsPlaybackEvidenceService implements OnModuleInit {
   private key?: Buffer;
-  constructor(private readonly chain: ShortsChainService) {}
+  constructor(
+    private readonly chain: ShortsChainService,
+    @Optional() private readonly availability?: ShortsAvailabilityService,
+  ) {}
 
   async onModuleInit() {
-    const value = process.env.SHORTS_SERVICE_URL
-      ? serviceProofKey('stream')
-      : process.env.SHORTS_STREAM_KEY;
-    if (!value) return;
-    const key = shortsSecretValue(value, 'SHORTS_STREAM_KEY', true);
-    if (!/^[a-f0-9]{64}$/.test(key))
-      throw new Error('Invalid playback evidence credential');
-    this.key = Buffer.from(key, 'hex');
+    await shortsStartup(
+      this.availability,
+      'ShortsPlaybackEvidenceService',
+      async () => {
+        const value = process.env.SHORTS_SERVICE_URL
+          ? serviceProofKey('stream')
+          : process.env.SHORTS_STREAM_KEY;
+        if (!value) return;
+        const key = shortsSecretValue(value, 'SHORTS_STREAM_KEY', true);
+        if (!/^[a-f0-9]{64}$/.test(key))
+          throw new Error('Invalid playback evidence credential');
+        this.key = Buffer.from(key, 'hex');
+      },
+    );
   }
 
   validate(

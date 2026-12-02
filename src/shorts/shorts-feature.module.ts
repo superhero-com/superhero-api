@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { DynamicModule, Logger, Module } from '@nestjs/common';
 import { shortsHostedConfigured } from './shorts-hosted.config';
+import { ShortsOptionalStartupModule } from './shorts-optional-startup.module';
 
 // Keep imports lazy: disabled API instances must not load SQLite, signing keys,
 // upload storage, chain clients, or Shorts reconciliation timers.
@@ -16,6 +17,7 @@ export class ShortsFeatureModule {
       module: ShortsFeatureModule,
       imports: configured
         ? [
+            ShortsOptionalStartupModule,
             import('./shorts.module').then((m) =>
               m.ShortsTestnetModule.register(true),
             ),

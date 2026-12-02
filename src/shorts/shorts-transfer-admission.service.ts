@@ -1,3 +1,7 @@
+import {
+  ShortsAvailabilityService,
+  shortsStartup,
+} from './shorts-availability.service';
 import { shortsRuntimeScope } from './shorts-runtime-scope';
 import {
   BeforeApplicationShutdown,
@@ -81,6 +85,7 @@ export class ShortsTransferAdmissionService
     private readonly chain: ShortsChainService,
     limits: ShortsAdmissionLimits,
     private readonly kind: 'upload' | 'media',
+    private readonly availability?: ShortsAvailabilityService,
   ) {
     this.limits = limits;
     if (
@@ -123,13 +128,19 @@ export class ShortsTransferAdmissionService
     });
   }
   async onApplicationBootstrap() {
-    try {
-      await this.redis.connect();
-      await this.redis.ping();
-    } catch {
-      this.redis.disconnect();
-      throw new Error(`Shared ${this.kind} admission unavailable`);
-    }
+    await shortsStartup(
+      this.availability,
+      'ShortsTransferAdmissionService',
+      async () => {
+        try {
+          await this.redis.connect();
+          await this.redis.ping();
+        } catch {
+          this.redis.disconnect();
+          throw new Error(`Shared ${this.kind} admission unavailable`);
+        }
+      },
+    );
   }
   private keys(actor: string) {
     const { contract, network } = shortsRuntimeScope(this.chain);
