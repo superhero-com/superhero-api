@@ -237,6 +237,8 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
     return headers;
   }
   private async ipfsFetch(path: string, init: RequestInit) {
+    if (this.remoteMedia.enabled)
+      throw new Error('IPFS operations require the configured media service');
     const signal = this.signal(init.signal ?? undefined);
     signal.throwIfAborted();
     return new Promise<Response>((resolve, reject) => {

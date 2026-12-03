@@ -59,6 +59,8 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network} readiness uses 
   assert.equal(new ShortsHlsReadbackService().enabled, true, 'Remote storage always uses streaming readback');
   process.env.SHORTS_STREAM_VERIFY_HLS = 'false';
   assert.equal(new ShortsHlsReadbackService().enabled, true, 'A legacy flag cannot restore direct IPFS access');
+  await assert.rejects(media.pins(), /configured media service/);
+  await assert.rejects(media.reclamationStorage(new AbortController().signal), /configured media service/);
   t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('Media offline'); });
   assert.equal(await media.health(), false);
   t.mock.method(globalThis, 'fetch', () => assert.fail('Shutdown must not make another request'));

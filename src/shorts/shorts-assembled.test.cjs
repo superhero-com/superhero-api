@@ -128,6 +128,19 @@ test('complete hosted module shares upload, media and publication controls acros
   const credentials = { accessKeyId: process.env.SHORTS_TEST_S3_ACCESS_KEY || 'test', secretAccessKey: process.env.SHORTS_TEST_S3_SECRET_KEY || 'test' };
   raw = new S3Client({ endpoint: endpoints.S3_ENDPOINT.origin, region: 'us-east-1', forcePathStyle: true, credentials, requestChecksumCalculation: 'WHEN_REQUIRED' });
   bucket = `shorts-assembled-${randomUUID()}`; await raw.send(new CreateBucketCommand({ Bucket: bucket }));
+  // Restaging has its own temporary, bucket-scoped writer on the media process.
+  const { STSClient, AssumeRoleCommand } = require('@aws-sdk/nested-clients/sts');
+  const sts = new STSClient({ endpoint: endpoints.S3_ENDPOINT.origin, region: 'us-east-1', credentials, maxAttempts: 1 });
+  let restagingCredentials;
+  try {
+    const { Credentials: issued } = await sts.send(new AssumeRoleCommand({
+      RoleArn: 'arn:aws:iam::123456789012:role/shorts-restaging', RoleSessionName: 'restaging-' + randomUUID(), DurationSeconds: 900,
+      Policy: JSON.stringify({ Version: '2012-10-17', Statement: [
+        { Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject'], Resource: [`arn:aws:s3:::${bucket}/*`] },
+      ] }),
+    }));
+    restagingCredentials = { accessKeyId: issued.AccessKeyId, secretAccessKey: issued.SecretAccessKey, sessionToken: issued.SessionToken };
+  } finally { sts.destroy(); }
   for (const [name, value] of Object.entries({
     'chain.json': JSON.stringify({ shorts: {}, height: 100 }),
     'deployment.json': JSON.stringify(deployment.release), 'artifact.json': JSON.stringify(deployment.artifact), 'sponsor.json': JSON.stringify(sponsor?.policyFile || {}), 'policy.json': JSON.stringify(policy),
@@ -194,6 +207,7 @@ test('complete hosted module shares upload, media and publication controls acros
     SHORTS_LOCAL_REDIS_URL: mediaRedis.href, SHORTS_PRIVATE_S3_ENDPOINT: endpoints.S3_ENDPOINT.origin,
     SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: mediaOrigin,
     SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue(join(dir, 's3.json')),
+    SHORTS_RESTAGING_S3_CREDENTIALS_JSON: JSON.stringify(restagingCredentials),
     SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue(join(dir, 'keys.json')),
     SHORTS_MODERATION_URL: `http://127.0.0.1:${scanner.address().port}` };
   for (const key of Object.keys(mediaEnv))
@@ -358,6 +372,7 @@ test('complete hosted module shares upload, media and publication controls acros
     async startDeliveryOperations(enabled = true) {
       assert.ok(operationsRole);
       const next = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: operationsRole.url,
+        SHORTS_MEDIA_TRANSFER_RESTAGING: 'true',
         SHORTS_TEST_DELIVERY_OPERATIONS: '1', SHORTS_DELIVERY_SELECTION_ENABLED: String(enabled) });
       await next.wait('ready'); return next;
     },

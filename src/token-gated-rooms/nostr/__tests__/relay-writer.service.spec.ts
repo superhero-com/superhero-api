@@ -262,8 +262,12 @@ describe('RelayWriterService against a NIP-42 relay', () => {
           (writer as any).relay = replacement;
         }
         finish(relayInfo(writer.pubkey));
+        // Shutdown may close the pending subscription before verification settles.
+        // Either ordering must reject publication without emitting readiness.
         await expect(pending).rejects.toThrow(
-          'relay disconnected during admin verification',
+          change === 'shutdown'
+            ? /relay disconnected during admin verification|relay connection closed by us/
+            : 'relay disconnected during admin verification',
         );
         expect(writer.isHealthy()).toBe(false);
         expect(getTgrMetricsSnapshot().relayWriterConnected).toBe(false);
