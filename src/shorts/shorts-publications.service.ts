@@ -39,9 +39,12 @@ export interface PublicationClaim {
 export class ShortsPublicationsService {
   constructor(@Inject(ShortsDatabaseService) private readonly db: DataSource) {}
   private scope(scope: ShortsScope) {
-    if (scope?.network !== 'ae_uat' || !isAeContractAddress(scope.contract))
+    if (
+      !['ae_uat', 'ae_mainnet'].includes(scope?.network) ||
+      !isAeContractAddress(scope.contract)
+    )
       throw new BadRequestException(
-        'Publication journal requires a testnet contract',
+        'Publication journal requires a supported network and contract',
       );
     return [scope.network, scope.contract];
   }
@@ -73,9 +76,14 @@ export class ShortsPublicationsService {
           'Publisher source does not match the runtime',
         );
       await db.query(
-        `INSERT INTO shorts_publishing_accounts(network,operator,policy) VALUES($1,$2,$3::jsonb)
+        `INSERT INTO shorts_publishing_accounts(network,operator,policy,paused) VALUES($1,$2,$3::jsonb,$4)
         ON CONFLICT DO NOTHING`,
-        [scope.network, operator, JSON.stringify(policy)],
+        [
+          scope.network,
+          operator,
+          JSON.stringify(policy),
+          scope.network === 'ae_mainnet',
+        ],
       );
       const [account] = await db.query(
         'SELECT policy FROM shorts_publishing_accounts WHERE network=$1 AND operator=$2 FOR UPDATE',

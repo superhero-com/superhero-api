@@ -59,7 +59,7 @@ const { Global, Module } = require('@nestjs/common');
           const { transaction, callInfo } = await chainState(); assert.equal(transaction.hash, hash); return { callInfo };
         },
         getGenerationByHeight: async height => ({ keyBlock: { height, hash: (await chainState()).keyHash }, microBlocks: (await chainState()).microBlocks?.[height] ?? [] }),
-        getStatus: async () => ({ networkId: 'ae_uat' }),
+        getStatus: async () => ({ networkId: manifest.network }),
       } },
       readNode: async callback => callback(),
       async read(method, args) {

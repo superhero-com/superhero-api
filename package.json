@@ -33,6 +33,7 @@
     "start:shorts:testnet": "node --env-file=.env.shorts-testnet -r ts-node/register -r tsconfig-paths/register src/shorts/local-main.ts",
     "shorts:review": "node --env-file=.env.shorts-testnet -r ts-node/register -r tsconfig-paths/register src/shorts/shorts-operator.client.ts",
     "start:shorts:publisher": "node dist/shorts/publisher-main",
+    "shorts:publisher:check": "node dist/shorts/publisher-check-main",
     "shorts:publisher:setup": "node dist/shorts/publisher-setup-main",
     "shorts:retention": "node dist/shorts/retention-main",
     "shorts:storage-inventory": "node dist/shorts/storage-inventory-main",

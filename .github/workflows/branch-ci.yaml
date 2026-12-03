@@ -190,6 +190,9 @@ jobs:
           test "$ready" = true
           NODE_OPTIONS="--test-reporter=spec --test-reporter=junit --test-reporter-destination=stdout --test-reporter-destination=$RUNNER_TEMP/shorts.xml" npm run test:shorts
           python3 .github/check-shorts-journey.py "$RUNNER_TEMP/shorts.xml"
+          SHORTS_TEST_ASSEMBLED_NETWORK=ae_mainnet node \
+            -r ts-node/register/transpile-only -r tsconfig-paths/register \
+            --test --test-concurrency=1 src/shorts/shorts-assembled.test.cjs
 
   # The DB_HOST-gated integration specs skip in the job above.
   db-integration:

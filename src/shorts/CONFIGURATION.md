@@ -29,7 +29,7 @@ separately reviewed release or custom limits, provide complete JSON objects in
 `SHORTS_DEPLOYMENT_JSON`, `SHORTS_CONTRACT_ARTIFACT_JSON` and
 `SHORTS_PUBLISHING_POLICY_JSON`. Invalid overrides disable the optional Shorts
 feature in the API and fail startup in standalone workers. Selecting a
-bundled mainnet release enables hosted indexing against that contract; it does not enable a paused contract or the isolated publisher. Set `ENABLE_SHORTS=true` and `AE_NETWORK_ID=ae_mainnet`, and remove `SHORTS_TESTNET_MVP=1` and demo settings. Testnet keeps `AE_NETWORK_ID=ae_uat` with `SHORTS_TESTNET_MVP=1`.
+bundled mainnet release enables hosted indexing against that contract; it does not enable a paused contract or start the isolated publisher. See [publisher setup](PUBLISHER.md) for mainnet preparation and its read-only check. Set `ENABLE_SHORTS=true` and `AE_NETWORK_ID=ae_mainnet`, and remove `SHORTS_TESTNET_MVP=1` and demo settings. Testnet keeps `AE_NETWORK_ID=ae_uat` with `SHORTS_TESTNET_MVP=1`.
 
 Inject credentials through the container runtime environment or deployment secret
 manager. Never put them in image build arguments, public client variables or Git.

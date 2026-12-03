@@ -45,9 +45,11 @@ test('complete hosted module shares upload, media and publication controls acros
   const endpoints = Object.fromEntries(['PG_URL','REDIS_URL','S3_ENDPOINT','KUBO_API'].map(name => [name, new URL(process.env[`SHORTS_TEST_${name}`])]));
   for (const endpoint of Object.values(endpoints)) assert.equal(endpoint.hostname, '127.0.0.1');
   const schema = `shorts_assembled_${randomUUID().replaceAll('-', '')}`, dir = await mkdtemp(join(tmpdir(), 'shorts-assembled-'));
-  const scope = { network: 'ae_uat', contract: encode(randomBytes(32), Encoding.ContractAddress) }, sourceHash = hash('owned offline contract');
+  const network = process.env.SHORTS_TEST_ASSEMBLED_NETWORK || 'ae_uat';
+  assert.ok(['ae_uat','ae_mainnet'].includes(network));
+  const scope = { network, contract: encode(randomBytes(32), Encoding.ContractAddress) }, sourceHash = hash('owned offline contract');
   const creator = AccountMemory.generate(), operator = AccountMemory.generate();
-  const deployment = freeReleaseFixture({ ...scope, sourceHash, operator: operator.address }, { sourceHash });
+  const deployment = freeReleaseFixture({ ...scope, sourceHash, operator: operator.address, node: network === 'ae_mainnet' ? 'https://mainnet.aeternity.io' : 'https://testnet.aeternity.io', middleware: network === 'ae_mainnet' ? 'https://mainnet.aeternity.io/mdw' : 'https://testnet.aeternity.io/mdw' }, { sourceHash });
   const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 2,
     maxCreatorPending: 1, leaseMs: 3000, maxTtlBlocks: 20, confirmations: 3 };
   const admin = await new DataSource({ type: 'postgres', url: endpoints.PG_URL.href }).initialize();
@@ -65,7 +67,7 @@ test('complete hosted module shares upload, media and publication controls acros
       await response.body?.cancel();
     }
     if (redis) {
-      const scopeHash = hash(`ae_uat:${scope.contract}`).slice(0, 32);
+      const scopeHash = hash(`${scope.network}:${scope.contract}`).slice(0, 32);
       for (const kind of ['rate','upload','media','ws']) { const keys = await redis.keys(`shorts:${kind}:v1:{${scopeHash}}:*`); if (keys.length) await redis.del(...keys); }
       redis.disconnect();
     }
@@ -92,13 +94,21 @@ test('complete hosted module shares upload, media and publication controls acros
   });
   // The indexer owner binds first; read-only API roles only validate persisted ownership.
   await require('./testing/index-network.cjs').indexNetworkFixture(owner, { release: { ...scope }, state: { contract: scope.contract } });
-  const social = await require('./testing/assembled-social.cjs').socialFixture(owner, dir);
+  const social = await require('./testing/assembled-social.cjs').socialFixture(owner, dir, scope.network);
   const meta = new ShortsMetadataService(owner); await meta.initialize(scope, sourceHash);
   await new ShortsPublicationsService(owner).initialize(scope, sourceHash, operator.address, policy);
-  const sponsor = await require('./testing/assembled-like.cjs').enrollSponsor({ owner, admin, schema, roles, deployment, url: endpoints.PG_URL.href });
+  // Activation is simulated only inside this isolated database fixture.
+  await owner.query('UPDATE shorts_publishing_accounts SET paused=false');
+  const sponsor = scope.network === 'ae_uat' ? await require('./testing/assembled-like.cjs').enrollSponsor({ owner, admin, schema, roles, deployment, url: endpoints.PG_URL.href }) : undefined;
   const apiRole = await publisherRole(admin, { url: endpoints.PG_URL.href, schema, scope, kind: 'api' }); roles.push(apiRole);
   const operationsRole = await publisherRole(admin, { url: endpoints.PG_URL.href, schema, scope, kind: 'api' });
   if (operationsRole) roles.push(operationsRole);
+  // Hosted APIs use ordinary local table authority, not signer enrollment.
+  for (const role of [apiRole, operationsRole].filter(Boolean)) {
+    await owner.query('DELETE FROM shorts_publisher_principals WHERE role_name=$1', [role.role]);
+    await owner.query(`REVOKE EXECUTE ON FUNCTION shorts_publication(text,jsonb) FROM ${role.role}`);
+    await owner.query(`GRANT SELECT,INSERT,UPDATE,DELETE ON shorts_publishing_accounts,shorts_publishing_contracts,shorts_publication_jobs TO ${role.role}`);
+  }
   const writeTables = ['shorts_content','shorts_runtime','shorts_auth_scopes','shorts_auth_challenges','shorts_auth_sessions',
     'shorts_media_workers','shorts_worker_operations','shorts_upload_sessions','shorts_upload_parts','shorts_upload_admission','shorts_ingestion','shorts_measurement_settings',
     'shorts_measurement_viewers','shorts_measurement_plays','shorts_measurement_totals','shorts_stream_jobs','shorts_lifecycle_jobs'];
@@ -120,7 +130,7 @@ test('complete hosted module shares upload, media and publication controls acros
   bucket = `shorts-assembled-${randomUUID()}`; await raw.send(new CreateBucketCommand({ Bucket: bucket }));
   for (const [name, value] of Object.entries({
     'chain.json': JSON.stringify({ shorts: {}, height: 100 }),
-    'deployment.json': JSON.stringify(deployment.release), 'artifact.json': JSON.stringify(deployment.artifact), 'sponsor.json': JSON.stringify(sponsor.policyFile), 'policy.json': JSON.stringify(policy),
+    'deployment.json': JSON.stringify(deployment.release), 'artifact.json': JSON.stringify(deployment.artifact), 'sponsor.json': JSON.stringify(sponsor?.policyFile || {}), 'policy.json': JSON.stringify(policy),
     's3.json': JSON.stringify(credentials), 'keys.json': JSON.stringify({ activeKeyId: 'key1', keys: { key1: randomBytes(32).toString('hex') } }),
     'rate.key': randomBytes(32).toString('hex'), 'scanner.key': randomBytes(32).toString('hex'),
   })) await writeFile(join(dir, name), value, { mode: 0o600 });
@@ -165,7 +175,7 @@ test('complete hosted module shares upload, media and publication controls acros
   });
   const env = { ...process.env, DOTENV_CONFIG_PATH: '/dev/null' };
   for (const key of Object.keys(env)) if (/^(SHORTS_|AWS_|REDIS_)/.test(key)) delete env[key];
-  Object.assign(env, { ...(social?.env || {}), NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1',
+  Object.assign(env, { ...(social?.env || {}), NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: scope.network, SHORTS_TESTNET_MVP: scope.network === 'ae_uat' ? '1' : '0',
     SHORTS_TEST_COMPILED: compiled ? '1' : '0', SHORTS_TEST_FIXTURE_DIR: dir,
     SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
     SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0', SHORTS_WEB_ORIGIN: `http://127.0.0.1:${webPort || 5180}`,
@@ -177,8 +187,8 @@ test('complete hosted module shares upload, media and publication controls acros
     SHORTS_IPFS_API: endpoints.KUBO_API.href, SHORTS_MODERATION_TOKEN: fixtureValue(join(dir, 'scanner.key')),
     REDIS_HOST: endpoints.REDIS_URL.hostname, REDIS_PORT: endpoints.REDIS_URL.port, TRUST_PROXY: 'false',
   });
-  const sponsorEnv = { SHORTS_LIKE_SPONSOR_ENABLED: 'true', SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
-    SHORTS_LIKE_SPONSOR_DATABASE_URL: sponsor.apiUrl, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) };
+  const sponsorEnv = sponsor ? { SHORTS_LIKE_SPONSOR_ENABLED: 'true', SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
+    SHORTS_LIKE_SPONSOR_DATABASE_URL: sponsor.apiUrl, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) } : { SHORTS_LIKE_SPONSOR_ENABLED: 'false' };
   const mediaEnv = { ...env, SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}`,
     SHORTS_TEST_INGEST_ROOT: process.env.SHORTS_TEST_INGEST_ROOT,
     SHORTS_LOCAL_REDIS_URL: mediaRedis.href, SHORTS_PRIVATE_S3_ENDPOINT: endpoints.S3_ENDPOINT.origin,
@@ -255,9 +265,9 @@ test('complete hosted module shares upload, media and publication controls acros
       assert.equal(config.status, 200);
       assert.equal(config.body.network, scope.network);
       assert.equal(config.body.contract, scope.contract);
-      assert.equal(config.body.mode, 'testnet');
+      assert.equal(config.body.mode, scope.network === 'ae_uat' ? 'testnet' : 'mainnet');
       assert.equal(config.body.likeMode, 'free');
-      assert.equal(config.body.likeSponsorship.enabled, true);
+      assert.equal(config.body.likeSponsorship.enabled, !!sponsor);
       assert.equal(config.body.likeFee, '0');
       assert.equal(config.body.creatorShare, 0);
       assert.equal(config.body.treasuryShare, 0);
@@ -303,8 +313,8 @@ test('complete hosted module shares upload, media and publication controls acros
   a.process.kill('SIGKILL'); await once(a.process, 'exit'); await pending;
   scannerMode = 'busy'; heldResponse?.destroy();
   redis = new Redis(endpoints.REDIS_URL.href);
-  await until(async () => await redis.zcard(`shorts:media:v1:{${hash(`ae_uat:${scope.contract}`).slice(0,32)}}:active`) === 0 ||
-    (await redis.zrangebyscore(`shorts:media:v1:{${hash(`ae_uat:${scope.contract}`).slice(0,32)}}:active`, Date.now(), '+inf')).length === 0);
+  await until(async () => await redis.zcard(`shorts:media:v1:{${hash(`${scope.network}:${scope.contract}`).slice(0,32)}}:active`) === 0 ||
+    (await redis.zrangebyscore(`shorts:media:v1:{${hash(`${scope.network}:${scope.contract}`).slice(0,32)}}:active`, Date.now(), '+inf')).length === 0);
   await owner.query('UPDATE shorts_lifecycle_jobs SET next_at=clock_timestamp(),lease_until=NULL');
   await b.command('reconcile');
   await t.test('scanner backpressure stays durable and a replacement process recovers the same upload', async () => {

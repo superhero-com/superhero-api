@@ -1,11 +1,9 @@
+import { ShortsApiPublicationBoundaryService } from './shorts-api-publication-boundary.service';
 import { observePublication } from './shorts-publication-observation';
 import type { PublicationIntent } from './shorts-publication-transaction';
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ShortsChainService } from './shorts-chain.service';
-import {
-  ShortsPublicationBoundaryService,
-  PublishingDeployment,
-} from './shorts-publication-boundary.service';
+import { PublishingDeployment } from './shorts-publication-boundary.service';
 import { publishingDeployment } from './shorts-publisher.config';
 import { receiptHash } from './shorts-receipts.service';
 
@@ -15,7 +13,7 @@ export class ShortsApiPublicationService {
   private deployment?: PublishingDeployment;
   constructor(
     private readonly chain: ShortsChainService,
-    private readonly boundary: ShortsPublicationBoundaryService,
+    private readonly boundary: ShortsApiPublicationBoundaryService,
   ) {}
   async initialize() {
     const deployment = await publishingDeployment();
@@ -26,6 +24,7 @@ export class ShortsApiPublicationService {
       this.chain.operator.address !== deployment.operator
     )
       throw new Error('Hosted publication binding mismatch');
+    await this.boundary.initialize(deployment);
     await this.boundary.verify(deployment, 'api');
     this.deployment = deployment;
   }
