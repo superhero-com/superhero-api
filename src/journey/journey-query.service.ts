@@ -8,6 +8,17 @@ import {
   JourneyFunnel,
 } from './journey.constants';
 import { JourneyRange } from './journey-range';
+import {
+  buildPathGraph,
+  buildPathSql,
+  ENTRY_PAGES_LIMIT,
+  ENTRY_PAGES_SQL,
+  EntryPageRow,
+  PATH_PAGES_PER_STEP,
+  PathGraph,
+  PathRow,
+  summarizeEntries,
+} from './journey-paths';
 
 export type FunnelStepReport = {
   index: number;
@@ -295,6 +306,59 @@ export class JourneyQueryService {
       eventsInRange,
       steps,
       topDropOffs,
+    };
+  }
+
+  async getPaths(
+    range: JourneyRange,
+    depth: number,
+    entry: string | null,
+    skipOnePage = false,
+  ): Promise<
+    PathGraph & {
+      range: { start_date: string; end_date: string };
+      allVisits: number;
+      onePageVisits: number;
+      pctOnePage: number;
+    }
+  > {
+    const gap = JOURNEY_LIMITS.VISIT_GAP_MINUTES;
+    const [rows, entries] = await Promise.all([
+      this.dataSource.query(buildPathSql(depth), [
+        range.from,
+        range.to,
+        gap,
+        depth,
+        entry,
+        PATH_PAGES_PER_STEP,
+        skipOnePage,
+      ]),
+      this.dataSource.query(ENTRY_PAGES_SQL, [range.from, range.to, gap]),
+    ]);
+    const pathRows: PathRow[] = (rows as any[]).map((row) => ({
+      pages: Array.from({ length: depth }, (_, i) => row[`p${i + 1}`] ?? null),
+      continued: row.continued === true || row.continued === 't',
+      visits: Number(row.visits),
+    }));
+    const entryRows: EntryPageRow[] = (entries as any[]).map((e) => ({
+      page: e.page,
+      visits: Number(e.visits),
+      wentOn: Number(e.went_on),
+    }));
+    // With one-page visits hidden, the picker counts only visits that went on.
+    const picker = entryRows
+      .map((e) => ({ page: e.page, visits: skipOnePage ? e.wentOn : e.visits }))
+      .filter((e) => e.visits > 0)
+      .sort((a, b) => b.visits - a.visits || a.page.localeCompare(b.page))
+      .slice(0, ENTRY_PAGES_LIMIT);
+    const graph = buildPathGraph(pathRows, depth, entry, picker, skipOnePage);
+    const scoped = entry
+      ? entryRows.filter((e) => e.page === entry)
+      : entryRows;
+    return {
+      range: { start_date: range.start_date, end_date: range.end_date },
+      ...summarizeEntries(scoped),
+      ...graph,
     };
   }
 

@@ -506,6 +506,134 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
     });
   });
 
+  describe('entry paths', () => {
+    const range = resolveJourneyRange(
+      '2026-10-01',
+      '2026-10-30',
+      new Date('2026-10-30T12:00:00Z'),
+    );
+
+    it('splits visits on a 30 minute gap, folds reloads and follows each entry', async () => {
+      await insert([
+        // A visit 1: / -> / (reload) -> /trends -> /trends/tokens/:tokenName
+        [A, 'page_view', '/', '2026-10-10T10:00:00Z'],
+        [A, 'page_view', '/', '2026-10-10T10:00:05Z'],
+        [A, 'page_view', '/trends', '2026-10-10T10:01:00Z'],
+        [A, 'page_view', '/trends/tokens/:tokenName', '2026-10-10T10:02:00Z'],
+        // Not a page view: never part of a path.
+        [A, 'token_view', '/trends/tokens/:tokenName', '2026-10-10T10:02:00Z'],
+        // A visit 2 after a 2 h gap: /users/:address, ends.
+        [A, 'page_view', '/users/:address', '2026-10-10T12:05:00Z'],
+        // B: / -> /trends -> ends
+        [B, 'page_view', '/', '2026-10-11T09:00:00Z'],
+        [B, 'page_view', '/trends', '2026-10-11T09:03:00Z'],
+        // C: / only
+        [C, 'page_view', '/', '2026-10-11T11:00:00Z'],
+        // D: outside the range
+        [D, 'page_view', '/', '2026-10-31T01:00:00Z'],
+      ]);
+
+      const all = await queries.getPaths(range, 3, null);
+      expect(all.visits).toBe(4);
+      expect(all.entries).toEqual([
+        { page: '/', visits: 3 },
+        { page: '/users/:address', visits: 1 },
+      ]);
+      const node = (id: string) => all.nodes.find((n) => n.id === id);
+      expect(node('1:/')).toMatchObject({ visits: 3, ended: 1 });
+      expect(node('2:/trends')).toMatchObject({ visits: 2, ended: 1 });
+      expect(node('3:/trends/tokens/:tokenName')).toMatchObject({
+        visits: 1,
+        ended: 1,
+      });
+      expect(node('1:/users/:address')).toMatchObject({ visits: 1, ended: 1 });
+      expect(all.links).toEqual([
+        { source: '1:/', target: '2:/trends', visits: 2 },
+        {
+          source: '2:/trends',
+          target: '3:/trends/tokens/:tokenName',
+          visits: 1,
+        },
+      ]);
+
+      // Two steps: A's visit went on past step 2, so it did not end there.
+      const short = await queries.getPaths(range, 2, null);
+      expect(short.nodes.find((n) => n.id === '2:/trends')).toMatchObject({
+        visits: 2,
+        ended: 1,
+      });
+
+      const fromProfile = await queries.getPaths(range, 3, '/users/:address');
+      expect(fromProfile.visits).toBe(1);
+      expect(fromProfile.nodes.map((n) => n.id)).toEqual(['1:/users/:address']);
+      // The entry list still covers every entry page.
+      expect(fromProfile.entries).toHaveLength(2);
+      expect(fromProfile).toMatchObject({
+        allVisits: 1,
+        onePageVisits: 1,
+        pctOnePage: 100,
+      });
+
+      // One-page visits: C (/ only) and A's /users/:address visit. A's first
+      // visit reloads / and goes on, so it is not a one-page visit.
+      expect(all).toMatchObject({
+        skipOnePage: false,
+        allVisits: 4,
+        onePageVisits: 2,
+        pctOnePage: 50,
+      });
+      const skipped = await queries.getPaths(range, 3, null, true);
+      expect(skipped).toMatchObject({
+        skipOnePage: true,
+        visits: 2,
+        allVisits: 4,
+        onePageVisits: 2,
+      });
+      expect(skipped.nodes.find((n) => n.id === '1:/')).toMatchObject({
+        visits: 2,
+        ended: 0,
+      });
+      expect(skipped.nodes.some((n) => n.page === '/users/:address')).toBe(
+        false,
+      );
+      // The picker counts only visits that went on, and drops pages with none.
+      expect(skipped.entries).toEqual([{ page: '/', visits: 2 }]);
+    });
+
+    it('counts a visit that only reloads its entry page as one page', async () => {
+      await insert([
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:00Z'],
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:10Z'],
+        [B, 'page_view', '/post/:slug', '2026-10-10T11:00:00Z'],
+        [B, 'page_view', '/', '2026-10-10T11:01:00Z'],
+      ]);
+      const report = await queries.getPaths(range, 2, null, true);
+      expect(report).toMatchObject({
+        visits: 1,
+        allVisits: 2,
+        onePageVisits: 1,
+      });
+    });
+
+    it('groups pages past the top ones per step as Other pages', async () => {
+      const rows: [string, string, string, string][] = [];
+      const pages = ['/a', '/b', '/c', '/d', '/e', '/f', '/g', '/h'];
+      pages.forEach((page, i) => {
+        // /a gets 8 visits, /h gets 1.
+        for (let n = 0; n < pages.length - i; n++) {
+          const id = `${String(i + 1).repeat(8)}-${String(n).padStart(4, '0')}-4000-8000-000000000000`;
+          rows.push([id, 'page_view', page, '2026-10-12T10:00:00Z']);
+        }
+      });
+      await insert(rows);
+      const report = await queries.getPaths(range, 2, null);
+      const step1 = report.nodes.filter((n) => n.step === 1);
+      expect(step1).toHaveLength(7);
+      expect(step1[6]).toMatchObject({ page: 'Other pages', visits: 3 });
+      expect(report.visits).toBe(36);
+    });
+  });
+
   describe('retention', () => {
     it('deletes rows older than 180 days and keeps the rest', async () => {
       const old = new Date(Date.now() - 181 * 24 * 3600 * 1000).toISOString();
@@ -531,6 +659,7 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
     it.each([
       '/api/analytics/journey/funnel',
       '/api/analytics/journey/pages',
+      '/api/analytics/journey/paths',
       '/api/analytics/journey/preview',
     ])('answers a signed-out fetch to %s with 401', async (path) => {
       await request(server()).get(path).set(FETCH).expect(401);
@@ -582,12 +711,43 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
         end_date: '2026-10-30',
       });
 
+      const paths = await request(server())
+        .get('/api/analytics/journey/paths?depth=3&entry=/trends')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(paths.body).toMatchObject({
+        depth: 3,
+        entry: '/trends',
+        visits: 0,
+      });
+
+      await request(server())
+        .get('/api/analytics/journey/paths?depth=9')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(400);
+
+      await request(server())
+        .get('/api/analytics/journey/paths?skip_one_page=maybe')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(400);
+
+      const skipped = await request(server())
+        .get('/api/analytics/journey/paths?skip_one_page=true')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(skipped.body).toMatchObject({ skipOnePage: true, visits: 0 });
+
       const page = await request(server())
         .get('/api/analytics/journey/preview')
         .set(NAVIGATE)
         .set('Cookie', cookie)
         .expect(200);
       expect(page.text).toContain('Biggest drop-offs');
+      expect(page.text).toContain('Journey from entry');
       expect(page.text).toContain('No journey events in this range yet.');
       expect(page.text).toContain('href="/api/analytics/journey/preview"');
     });
