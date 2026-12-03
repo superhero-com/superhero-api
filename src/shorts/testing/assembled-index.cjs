@@ -88,7 +88,7 @@ exports.assembledIndex = async (t, f) => {
   const published = publication(95);
   let like;
 
-  await t.test('wallet-signed free Like refreshes both sockets, viewer membership and public counts with zero creator rewards', async () => {
+  await t.test('isolated publication is confirmed, indexed and readable by both API processes', async () => {
     await require('./assembled-publication.cjs').publishFixture({ signerDb: f.signerDb, deployment: f.publisherDeployment,
       operator: f.operator, state, save, published, record });
     const [job] = await owner.query('SELECT status,tx_hash,broadcast_attempts FROM shorts_publication_jobs WHERE id=$1', [id]);
@@ -98,6 +98,10 @@ exports.assembledIndex = async (t, f) => {
     assert.equal(publication.status, 200, JSON.stringify(publication));
     assert.equal(publication.body.publicationStatus, 'published');
     await notified(() => ingest(published));
+    const playback = await request(b, `/playback/${id}`); assert.equal(playback.status, 200); assert.equal(playback.body.cid, record.cid);
+  });
+
+  await t.test('wallet-signed free Like refreshes both sockets, viewer membership and public counts with zero creator rewards', { skip: !f.sponsor }, async () => {
     like = await require('./assembled-like.cjs').submitFreeLike(f, state, save, codec, log);
     await notified(() => ingest(like.row));
     const [event] = await owner.query('SELECT actor,beneficiary,amount,short_id FROM shorts_chain_events WHERE tx_hash=$1 AND action=$2', [like.row.hash, 'Liked']);
@@ -115,7 +119,7 @@ exports.assembledIndex = async (t, f) => {
     assert.equal((await owner.getRepository(Tx).findOneBy({ hash: like.row.hash })).data.other_plugin.untouched, true);
   });
 
-  await t.test('sponsored Like retries and canonical replay count once and reorg removes the indexed event', async () => {
+  await t.test('sponsored Like retries and canonical replay count once and reorg removes the indexed event', { skip: !f.sponsor }, async () => {
     state.height = 103; await save();
     await owner.query("UPDATE sync_state SET tip_height=103,updated_at=now() WHERE id='global'");
     await notified(() => plugin.catchUpToHeight(103));

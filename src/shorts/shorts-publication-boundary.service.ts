@@ -34,9 +34,10 @@ export interface SignedPublicationClaim extends PublicationClaim {
   broadcastBlocked?: boolean;
 }
 
-/** Both roles use only this scoped function; neither receives journal table grants. */
+/** Scoped publication adapter; the signer uses its restricted SQL function. */
 @Injectable()
 export class ShortsPublicationBoundaryService {
+  protected readonly functionName: string = 'shorts_publication';
   constructor(@Inject(ShortsDatabaseService) private readonly db: DataSource) {}
   private async call(
     deployment: PublishingDeployment,
@@ -44,7 +45,7 @@ export class ShortsPublicationBoundaryService {
     data: object = {},
   ) {
     if (
-      deployment?.scope?.network !== 'ae_uat' ||
+      !['ae_uat', 'ae_mainnet'].includes(deployment?.scope?.network) ||
       !isAeContractAddress(deployment.scope.contract) ||
       !isAeAccountAddress(deployment.operator) ||
       !/^[a-f0-9]{64}$/.test(deployment.sourceHash)
@@ -56,7 +57,7 @@ export class ShortsPublicationBoundaryService {
           "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'",
         );
         const [{ result }] = await db.query(
-          'SELECT shorts_publication($1,$2::jsonb) AS result',
+          `SELECT ${this.functionName}($1,$2::jsonb) AS result`,
           [
             action,
             JSON.stringify({
@@ -98,6 +99,8 @@ export class ShortsPublicationBoundaryService {
     const actual = publishingPolicy(binding.policy);
     if (
       binding.kind !== kind ||
+      (deployment.scope.network === 'ae_mainnet' &&
+        binding.mainnetPublishingVersion !== 1) ||
       binding.operator !== deployment.operator ||
       binding.preparationCapacityVersion !== 1 ||
       JSON.stringify(actual) !== JSON.stringify(expected)
@@ -105,6 +108,7 @@ export class ShortsPublicationBoundaryService {
       throw new ForbiddenException(
         'Publisher identity or configured limits changed',
       );
+    return binding;
   }
   async enqueue(deployment: PublishingDeployment, id: string, creator: string) {
     if (!isAeAccountAddress(creator))

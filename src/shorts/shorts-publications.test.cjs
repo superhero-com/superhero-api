@@ -92,7 +92,7 @@ test('durable publisher journal serializes account authority and preserves uncer
     await assert.rejects(a.initialize(f.scope, 'b'.repeat(64), f.account.address, policy), { status: 409 });
     await assert.rejects(a.initialize(f.scope, sourceHash, AccountMemory.generate().address, policy), { status: 409 });
     await assert.rejects(a.initialize(f.scope, sourceHash, f.account.address, { ...policy, maxPending: 9 }), { status: 409 });
-    await assert.rejects(a.initialize({ ...f.scope, network: 'ae_mainnet' }, sourceHash, f.account.address, policy), { status: 400 });
+    await assert.rejects(a.initialize({ ...f.scope, network: 'ae_mainnet' }, sourceHash, f.account.address, policy), { status: 409 });
     await assert.rejects(a.initialize(f.scope, sourceHash, f.account.address, { ...policy, maxTransactionCost: '1e3' }), { status: 400 });
     await assert.rejects(a.claim({ ...f.scope, contract: contract() }), { status: 503 });
   });

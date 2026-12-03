@@ -7,7 +7,7 @@ const { readFile, writeFile, rename } = require('node:fs/promises');
 const { join, isAbsolute } = require('node:path');
 const { encode, Encoding } = require('@aeternity/aepp-sdk');
 
-exports.socialFixture = async (db, dir) => {
+exports.socialFixture = async (db, dir, network = 'ae_uat') => {
   const buildPath = process.env.SHORTS_TEST_SOCIAL_BUILD;
   if (!buildPath) return undefined;
   assert.ok(isAbsolute(buildPath));
@@ -16,7 +16,7 @@ exports.socialFixture = async (db, dir) => {
   assert.equal(createHash('sha256').update(build.bytecode).digest('hex'), expected.bytecodeSha256);
   const { SocialGraphProjection1718900000035 } = runtimeRequire('../../migrations/1718900000035-SocialGraphProjection');
   await new SocialGraphProjection1718900000035().up(db);
-  const graph = { network: 'ae_uat', contract: encode(randomBytes(32), Encoding.ContractAddress), generation: '1' };
+  const graph = { network, contract: encode(randomBytes(32), Encoding.ContractAddress), generation: '1' };
   await db.query('INSERT INTO social_graph_projection_scopes(network,contract,generation,state,synced_height) VALUES($1,$2,$3,$4,100)',
     [graph.network, graph.contract, graph.generation, 'ready']);
   const state = { ...graph, bytecode: build.bytecode, edges: [] };

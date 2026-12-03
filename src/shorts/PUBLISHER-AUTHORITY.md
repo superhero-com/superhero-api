@@ -1,33 +1,34 @@
 # Publication database authority
 
-Migration `1791763209001-ShortsPublishingAndCatalog` adds the scoped
-`shorts_publication(text,jsonb)` boundary. It is consumed by
-`ShortsPublicationBoundaryService`. The hosted API and isolated publisher use
-different database logins. Neither receives direct access to publication-journal
-tables or permission to change the configured operator or spending limits.
+The API and isolated publisher have distinct database entrypoints:
 
-The hosted API uses this boundary and holds no signing account. The separate
-[publication worker](PUBLISHER.md) signs, saves and submits approved requests.
-Use the documented coordinated setup when upgrading an existing deployment;
-adding the migration alone does not enroll runtime logins or start the worker.
-The remaining local-state restrictions still limit the full API to one instance.
+- `shorts_api_publication(text,jsonb)` is SECURITY INVOKER and uses the API's
+  existing local database authority. It permits only verify, enqueue, status and
+  capacity operations. It grants no table permissions and cannot elevate a caller.
+- `shorts_publication(text,jsonb)` remains the restricted SECURITY DEFINER signer
+  boundary. Its enrolled publisher login has no direct application-table access.
 
-Apply migrations through `1791763222001-ShortsUploadAdmission` before starting
-the current API or publisher. This extends the existing function with a capacity
-check; startup verifies its capability version. The migration preserves function
-ownership, execution grants, search path and journal contents. Its downgrade leaves
-saved transactions intact but requires a compatible older runtime.
+Apply migrations through `1796328000000-ShortsMainnetPublishing`. Both entrypoints
+preserve the same immutable intent, queue limits, account locks and transaction
+journal. The migration preserves saved bytes, nonces, leases and fee reservations.
+Mainnet enrollment is supported; new mainnet journal accounts start paused.
+
+The API owns application data, including its publication journal. Its database
+login is therefore trusted to maintain that data; SQL entrypoint restrictions do
+not remove privileges already granted to that login. The API holds no signing
+key. The publisher independently validates exact calls, signatures, network,
+contract bytecode and configured policy before signing or sending.
 
 ## Roles
 
-| Enrolled kind | Permitted operations | Excluded authority |
+| Legacy enrolled kind | Permitted operations | Excluded authority |
 |---|---|---|
 | `api` | Verify deployment, check preparation capacity, enqueue a creator's approved video, read that creator's request status | Claim, sign/persist, authorize sending, settle or read raw signed transactions |
 | `publisher` | Verify deployment, claim/recover work, persist signed bytes, authorize sending, renew/release claims, record verified outcomes | Enqueue, approve content, change media identity, alter signer policy or directly access application tables |
 
-The API still authenticates creator ownership before calling the boundary; passing
+The API authenticates creator ownership before calling the boundary; passing
 an address to PostgreSQL is not authentication. The function also checks that the
-address matches the content owner. Both roles are pinned to one network/contract,
+address matches the content owner. The signer login is pinned to one network/contract; both entrypoints check
 the verified source hash, operator and exact spending policy on every call.
 Multiple publisher logins may serve the same contract; lease ownership includes
 the actual login OID, token and fence. One operator remains serialized across
@@ -41,45 +42,25 @@ enqueue repeats the checks under the account lock and rejects a full queue.
 
 ## Enrollment
 
-A trusted migration/setup identity initializes the deployment and policy using
-`ShortsPublicationsService.initialize`. It must not be the runtime API or signer
-login. Then a DBA enrolls dedicated logins in `shorts_publisher_principals` with
-their current PostgreSQL OID **and** name, kind, network and contract. Merely
-recreating a dropped login with the same name does not restore authority.
+The API initializes a missing journal binding after its runtime metadata is bound.
+It preserves existing operator, source, policy and pause values, rejecting conflicts.
+Its local login needs SELECT/UPDATE on runtime and content, and ordinary CRUD on
+publication accounts, bindings and jobs. No extra API login, password or enrollment
+is required. The API entrypoint rejects all signer operations, and the publisher
+cannot call it without unrelated table privileges (which its own boundary rejects).
 
-Each runtime login needs schema USAGE and EXECUTE on this function. The publisher
-needs no application-table privileges. Preserve the API's separately required
-ordinary application grants, while excluding all publication journal, policy and
-principal tables. A shared table-owner/superuser connection is unsuitable.
+Only the isolated publisher needs enrollment in `shorts_publisher_principals`,
+bound to the current login OID and name, network and contract. It receives schema
+USAGE and EXECUTE on `shorts_publication(text,jsonb)`, with no direct application
+table permissions. Recreating a dropped login does not restore its enrollment.
+Use the NestJS setup command documented in [PUBLISHER.md](PUBLISHER.md).
 
-For example, after creating restricted `shorts_api` and `shorts_publisher` logins
-and initializing the verified contract, the DBA can enroll them in the correct
-schema using:
-
-```sql
-GRANT USAGE ON SCHEMA public TO shorts_api, shorts_publisher;
-GRANT EXECUTE ON FUNCTION public.shorts_publication(text,jsonb)
-  TO shorts_api, shorts_publisher;
-
-INSERT INTO public.shorts_publisher_principals
-  (role_oid, role_name, kind, network, contract)
-SELECT r.oid, r.rolname, v.kind, 'ae_uat', 'ct_REPLACE_WITH_VERIFIED_CONTRACT'
-FROM (VALUES ('shorts_api','api'), ('shorts_publisher','publisher')) AS v(name,kind)
-JOIN pg_catalog.pg_roles r ON r.rolname=v.name;
-```
-
-Use the actual application schema and verified address. Manage passwords through
-the deployment's secret system; never put them into this example or source files.
-The NestJS setup entrypoint in [PUBLISHER.md](PUBLISHER.md) performs this enrollment.
-Starting the separate worker and switching the API login remain deployment steps.
-
-Runtime logins must have LOGIN and no superuser, database/role creation,
+The publisher must have LOGIN and no superuser, database/role creation,
 replication, RLS bypass, role membership or schema/database CREATE authority.
-The boundary rejects accidental table/column grants, ownership, access through
-dependent views, and access to other user-defined security-definer functions.
-The API may retain ordinary non-journal application access; the publisher may not.
-Review existing default grants before enrollment. Excessive-grant detection fails
-function calls; it cannot revoke privileges that a DBA grants directly.
+The signer boundary rejects accidental table/column grants, ownership, access
+through dependent views and other user-defined security-definer functions.
+Existing explicitly enrolled legacy API clients retain their restricted function
+behavior; the hosted API uses its invoker entrypoint instead.
 
 ## Verification and recovery
 
@@ -92,11 +73,12 @@ parse and verify Ed25519 transactions or query the node: the isolated runner mus
 independently verify canonical chain observations before settlement. Protect its
 database credentials together with its signing key.
 
-The function has a fixed search path, qualifies application relations, and has
-no PUBLIC execution grant. Temporary objects cannot replace its tables. Responses
+Both functions have fixed search paths and qualify application relations. The
+signer function has no PUBLIC execution grant. The API invoker function is callable
+but cannot succeed without the API’s existing table authority. Temporary objects cannot replace its tables. Responses
 to the API contain only request ID, status, transaction hash and confirmation block anchor,
-or the capacity boolean for preparation checks. Raw signed bytes
-remain accessible only to the publisher role and trusted administrative access.
+or the capacity boolean for preparation checks. API responses omit raw signed bytes. The isolated publisher and trusted database
+identities can access the journal; public HTTP clients cannot.
 
 Disabling enrollment immediately rejects further function calls, including a
 current claim. A replacement enrolled publisher can recover that claim after its

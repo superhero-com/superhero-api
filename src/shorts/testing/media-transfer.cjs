@@ -10,7 +10,7 @@ const dist = join(root, 'dist');
   assert.equal(process.env.SHORTS_TEST_PG_URL, undefined);
   const { NestFactory } = media('@nestjs/core');
   const { ShortsTransferModule } = media('./dist/shorts/shorts-transfer.module');
-  const app = await NestFactory.create(ShortsTransferModule, { logger: false, rawBody: true, bodyParser: false });
+  const app = await NestFactory.create(ShortsTransferModule, { logger: false, rawBody: true, bodyParser: false, abortOnError: false });
   app.useBodyParser('json', { limit: '2mb', inflate: false });
   app.enableShutdownHooks();
   await app.listen(Number(process.env.SHORTS_MEDIA_TRANSFER_PORT), '127.0.0.1');

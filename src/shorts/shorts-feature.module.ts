@@ -11,7 +11,7 @@ export class ShortsFeatureModule {
     const configured = shortsHostedConfigured();
     if (process.env.ENABLE_SHORTS === 'true' && !configured)
       new Logger(ShortsFeatureModule.name).warn(
-        'Shorts disabled: required network, media service, rate key or worker credentials are missing or invalid. Configure the settings in src/shorts/CONFIGURATION.md and restart; the API will continue without Shorts',
+        'Shorts disabled: required network or media service settings are missing or invalid. Configure the settings in src/shorts/CONFIGURATION.md and restart; the API will continue without Shorts',
       );
     return {
       module: ShortsFeatureModule,

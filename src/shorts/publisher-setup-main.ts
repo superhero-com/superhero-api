@@ -10,7 +10,14 @@ async function bootstrap() {
     ShortsPublisherSetupModule,
   );
   try {
-    const budget = await app.get(ShortsPublisherSetupService).setup();
+    const command = process.argv[2] || 'setup';
+    const setup = app.get(ShortsPublisherSetupService);
+    if (command === 'pause' || command === 'resume') {
+      console.log(JSON.stringify(await setup.setPaused(command === 'pause')));
+      return;
+    }
+    if (command !== 'setup') throw new Error('Invalid publisher setup command');
+    const budget = await setup.setup();
     console.log(
       'Publication policy and role enrollment initialized. Runtime privilege checks remain mandatory at startup.',
     );

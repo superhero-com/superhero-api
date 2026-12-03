@@ -1,4 +1,4 @@
-import { shortsJsonValue } from './shorts-environment';
+import { assertShortsNetwork, shortsJsonValue } from './shorts-environment';
 import { publishingPolicy } from './shorts-publication-transaction';
 import { shortsPublicConfig } from './shorts-public-config';
 import type { PublishingDeployment } from './shorts-publication-boundary.service';
@@ -44,18 +44,21 @@ export async function shortsPublisherConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ShortsPublisherConfig> {
   if (
-    env.ENABLE_SHORTS !== 'true' ||
-    env.AE_NETWORK_ID !== 'ae_uat' ||
-    env.SHORTS_TESTNET_MVP !== '1' ||
+    !['ae_uat', 'ae_mainnet'].includes(env.AE_NETWORK_ID || '') ||
     env.SHORTS_DEMO_AUTO_APPROVE === '1' ||
     env.SHORTS_DEMO_CONNECTED_WALLET === '1'
   )
-    throw new Error('Publisher requires reviewed testnet Shorts');
+    throw new Error(
+      'Publisher requires an explicit network without demo settings',
+    );
+  assertShortsNetwork(env);
   if (
     Object.keys(env).some(
       (key) =>
         env[key] &&
-        (/^SHORTS_(S3_|PRIVATE_|IPFS_|STREAM_)/.test(key) ||
+        (/^SHORTS_(S3_|PRIVATE_|IPFS_|STREAM_|SERVICE_)/.test(key) ||
+          key === 'SUPERHERO_API_URL' ||
+          key === 'SHORTS_APIS_JSON' ||
           key === 'SHORTS_DATA_DIR' ||
           key === 'SHORTS_MODERATION_TOKEN' ||
           key.startsWith('AWS_')),

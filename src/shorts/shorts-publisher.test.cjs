@@ -423,7 +423,7 @@ test('hosted chain refuses a signing key and direct write before accessing key m
   } finally { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); }
 });
 
-test('real SDK and bounded HTTP transport build an absolute-TTL signature before any submission', async t => {
+for (const network of ['ae_uat', 'ae_mainnet']) test(`real SDK ${network} preflight stays read-only and signing uses an absolute TTL`, async t => {
   const { createServer } = require('node:http'), { mkdtemp, writeFile, rm } = require('node:fs/promises');
   const { join } = require('node:path'), { tmpdir } = require('node:os'), { createHash } = require('node:crypto');
   const { unpackTx } = require('@aeternity/aepp-sdk'); const { AciContractCallEncoder, ContractByteArrayEncoder, TypeResolver } = require('@aeternity/aepp-calldata');
@@ -436,7 +436,7 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
   const requests = [], submitted = [];
   const policy = { operator: account.address, max_video_bytes: 100000000n, max_comment_chars: 280n, max_comment_bytes: 1120n,
     comment_cooldown: 1n, publishing_enabled: true, likes_enabled: true, comments_enabled: true };
-  let observedNetwork = 'ae_uat', observedCode = bytecode, observedConfig = [policy, 0n];
+  let observedNetwork = network, balance = '100000000000000000000', observedCode = bytecode, observedConfig = [policy, 0n];
   const status = {schema:2n, importing:false, import_started:false, abandoned:false, frozen:false, reserved_source:undefined};
   const server = createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk); const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : undefined;
@@ -445,7 +445,7 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
     else if (req.url === '/v3/key-blocks/current') result = { hash: keyHash, height: 100 };
     else if (req.url === '/v3/key-blocks/current/height') result = { height: 100 };
     else if (req.url === '/v3/recent-gas-prices') result = [{ min_gas_price: 1000000000, utilization: 0, minutes: 1 }];
-    else if (req.url.startsWith('/v3/accounts/')) result = { id: req.url.split('/')[3], balance: '100000000000000000000', nonce: 0, kind: 'basic' };
+    else if (req.url.startsWith('/v3/accounts/')) result = { id: req.url.split('/')[3], balance, nonce: 0, kind: 'basic' };
     else if (req.url === `/v3/contracts/${contract}`) result = { id: contract, active: true, owner_id: account.address, vm_version: 8, abi_version: 3, referrer_ids: [] };
     else if (req.url === `/v3/contracts/${contract}/code`) result = { bytecode: observedCode };
     else if (req.url === '/v3/dry-run') result = { results: body.txs.map(item => {
@@ -459,16 +459,33 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { server.closeAllConnections(); server.close(); await rm(dir, { recursive: true, force: true }); });
   const keyJson = join(dir, 'operator.json'); await writeFile(keyJson, JSON.stringify({ secretKey: account.secretKey }), { mode: 0o600 });
-  const config = { scope: { network: 'ae_uat', contract }, operator: account.address, keyJson: fixtureValue(keyJson), nodeUrl: `http://127.0.0.1:${server.address().port}`,
+  const config = { scope: { network, contract }, operator: account.address, keyJson: fixtureValue(keyJson), nodeUrl: `http://127.0.0.1:${server.address().port}`,
     artifact: { aci, bytecodeHash: createHash('sha256').update(bytecode).digest('hex') }, policy: { maxTransactionCost: '2000000000000000', maxTtlBlocks: 20, confirmations: 3 } };
-  config.release = releaseFixture({ contract, operator: account.address, treasury: account.address, node: config.nodeUrl }, { aci, bytecode, bytecodeHash: digest(bytecode) }).release;
+  config.release = releaseFixture({ network, middleware: network === 'ae_mainnet' ? 'https://mainnet.aeternity.io/mdw' : 'https://testnet.aeternity.io/mdw', contract, operator: account.address, treasury: account.address, node: config.nodeUrl }, { aci, bytecode, bytecodeHash: digest(bytecode) }).release;
   const service = new ShortsPublisherNodeService(config); await service.onModuleInit();
+  const { ShortsPublisherCheckNodeService, ShortsPublisherCheckService } = require('./shorts-publisher-check.module');
+  const checkNode = new ShortsPublisherCheckNodeService(config);
+  observedConfig = [{ ...policy, publishing_enabled: false }, 0n]; balance = '0';
+  await checkNode.onModuleInit();
+  const noSigning = t.mock.method(AccountMemory.prototype, 'signTransaction', () => assert.fail('Preflight attempted signing'));
+  let paused = true;
+  const check = new ShortsPublisherCheckService(config, { verify: async () => ({ paused }) }, checkNode);
+  const initial = await check.check();
+  assert.equal(initial.contractPublishingEnabled, false); assert.equal(initial.funded, false);
+  assert.equal(initial.journalPaused, true); assert.equal(initial.ready, false);
+  await assert.rejects(service.verify(), /no longer authorized/);
+  await assert.rejects(new ShortsPublisherNodeService(config).onModuleInit(), /no longer authorized/);
+  balance = '100000000000000000000'; observedConfig = [policy, 0n];
+  assert.equal((await check.check()).ready, false);
+  paused = false; assert.equal((await check.check()).ready, true);
+  assert.equal(submitted.length, 0); noSigning.mock.restore();
+
   const saved = { ...process.env };
   t.after(() => { for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved); });
   const deploymentPath = join(dir, 'release.json'), artifactPath = join(dir, 'artifact.json');
   const artifact = { ...config.artifact, compiler: config.release.compiler, sourceHash: config.release.sourceHash, bytecode };
   await writeFile(deploymentPath, JSON.stringify(config.release)); await writeFile(artifactPath, JSON.stringify(artifact));
-  Object.assign(process.env, { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', NODE_ENV: 'test', SHORTS_DEPLOYMENT_JSON: fixtureValue(deploymentPath), SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(artifactPath) });
+  Object.assign(process.env, { ENABLE_SHORTS: 'true', AE_NETWORK_ID: network, SHORTS_TESTNET_MVP: network === 'ae_uat' ? '1' : '0', NODE_ENV: 'test', SHORTS_DEPLOYMENT_JSON: fixtureValue(deploymentPath), SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(artifactPath) });
   delete process.env.SHORTS_OPERATOR_KEY_JSON;
   const createChain = () => new ShortsChainService({ save() { assert.fail('Hosted startup cannot save local state'); } }, {}, { shared: true });
   const chain = createChain(); await chain.onModuleInit(); assert.deepEqual(chain.release, config.release);
@@ -477,14 +494,14 @@ test('real SDK and bounded HTTP transport build an absolute-TTL signature before
   let signatures = 0; const sign = service.account.signTransaction.bind(service.account);
   service.account.signTransaction = (...args) => { signatures++; return sign(...args); };
   for (const mismatch of ['network', 'bytecode', 'configuration', 'importing', 'import_started', 'frozen']) {
-    if (mismatch === 'network') observedNetwork = 'ae_mainnet';
+    if (mismatch === 'network') observedNetwork = network === 'ae_mainnet' ? 'ae_uat' : 'ae_mainnet';
     else if (mismatch === 'bytecode') observedCode = encode(randomBytes(32), Encoding.ContractBytearray);
     else if (mismatch === 'configuration') observedConfig = [{ ...policy, max_video_bytes: 0n }, 0n];
     else status[mismatch] = true;
     await assert.rejects(service.prepare(intent), /network|bytecode|limits|active/);
     await assert.rejects(createChain().onModuleInit(), /network|bytecode|limits|active/);
     assert.equal(signatures, 0); assert.equal(submitted.length, 0);
-    observedNetwork = 'ae_uat'; observedCode = bytecode; observedConfig = [policy, 0n];
+    observedNetwork = network; observedCode = bytecode; observedConfig = [policy, 0n];
     if (Object.hasOwn(status, mismatch)) status[mismatch] = false;
   }
   const prepared = await service.prepare(intent); const checked = publicationTransaction(prepared.rawTransaction, intent, contract, account.address, 0, 100, config.policy, config.scope.network);

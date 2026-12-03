@@ -14,68 +14,68 @@ video delivery starts only after confirmation and the current content policy all
 The browser follows the same request after interruptions; a retry cannot create a
 second signed transaction for that request.
 
-The signing runtime currently accepts **testnet only**. Public setup and hosted
-indexing also accept the bundled mainnet deployment; this does not activate the
-signer or unpause the contract. The local, loopback demo retains
-its existing inline signer. The full API still requires one instance while its
-distributed ingress and capacity validation remain incomplete.
+The signing runtime accepts the bundled mainnet and testnet releases. It verifies
+network, bytecode, contract identity, operator and policy before signing, and refuses
+paused contracts. New mainnet journal accounts also start paused. Neither API
+startup nor repeated setup unpauses an existing account.
 
 ## Configure and start
 
-1. Apply the API migrations with the migration owner. Create two dedicated database
-   logins: the API login and `shorts_publisher`. Neither may own or have direct access
-   to the publication journal, accounts, deployment bindings or principals. The
-   publisher needs no access to any other application table. See
-   [the database boundary](PUBLISHER-AUTHORITY.md) for required grants and checks.
-2. Use the publishing policy bundled for `AE_NETWORK_ID`, or override
-   `SHORTS_PUBLISHING_POLICY_JSON` with reviewed custom limits. The API, setup
-   command and publisher must select the **same policy**. Amounts are integer
-   aettos (1 AE = 10^18 aettos); the bundled defaults and
-   [publisher-policy.example.json](publisher-policy.example.json) permit
-   at most 0.002 AE per transaction and reserve up to 0.01 AE over 24 hours.
-   Reservations include the maximum declared gas and unresolved older transactions.
-   Select the same [versioned release](README.md#contract-release-identity)
-   in setup, the API and publisher. Legacy
-   deployment receipts need the additional fields; they are not inferred from
-   live chain responses or accepted with missing ABI/treasury commitments.
-3. With the migration login, run the setup command once using an explicit env file.
-   It needs `ENABLE_SHORTS=true`, `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`,
-   `DB_*`, plus `SHORTS_PUBLISHER_API_ROLE` and `SHORTS_PUBLISHER_DB_ROLE`.
-   For public mainnet setup, use `AE_NETWORK_ID=ae_mainnet` and omit
-   `SHORTS_TESTNET_MVP`; signing remains disabled.
-   Public release, artifact and policy JSON overrides are optional. Do **not** provide
-   `SHORTS_OPERATOR_KEY_JSON` to setup. The command initializes immutable bindings
-   and enrolls the pre-created logins; it does not create passwords or transfer AE.
-   Apply `1791763222001-ShortsUploadAdmission` first. Setup grants the API read access
-   to the shared [retained upload budget](UPLOAD-BUDGET.md). Set both
-   `SHORTS_MAX_RETAINED_UPLOADS` and `SHORTS_MAX_RETAINED_SOURCE_BYTES` in this
-   setup environment only when explicitly changing that budget; omitting them
-   preserves the current limits. The command prints the effective budget and usage. Do not grant the runtime API permission to
-   alter the counters or limits.
+1. Apply all API migrations, including `1796328000000-ShortsMainnetPublishing`.
+   The API uses its existing local database connection. Only the isolated publisher
+   needs a separate least-privilege database login. Both processes run on the API
+   host; the media host receives neither database credentials nor signing keys.
+2. Select `ENABLE_SHORTS=true` and `AE_NETWORK_ID=ae_mainnet`. For testnet use
+   `AE_NETWORK_ID=ae_uat` with `SHORTS_TESTNET_MVP=1`. Omit demo settings on both.
+   Public release, artifact and policy ship in the image; no configuration mounts
+   are required. Optional JSON overrides must match across setup, API and publisher.
+   The bundled limits are 0.002 AE per transaction and 0.01 AE over 24 hours,
+   including maximum gas reservations and unresolved older transactions.
+3. Run `npm run shorts:publisher:setup` with the migration login's normal `DB_*`
+   values and `SHORTS_PUBLISHER_DB_ROLE=shorts_publisher`. Supply
+   `SHORTS_PUBLISHER_DB_PASSWORD` as 64–128 lowercase hexadecimal characters only
+   when creating that login. Existing login passwords are never changed by setup.
+   Alternatively pre-create the restricted login and omit the password here.
+   Do not supply a signing key to setup. No extra API publication login is needed;
+   `SHORTS_PUBLISHER_API_ROLE` is retained only for explicitly enrolled legacy clients.
+   Setup initializes immutable deployment bindings and enrolls the publisher.
+   On PostgreSQL installations with public schema creation enabled, revoke
+   `CREATE ON SCHEMA public FROM PUBLIC` before enrollment; preserve required
+   application-specific grants. The publisher check rejects excessive authority.
+4. Set explicit retained upload limits with `SHORTS_MAX_RETAINED_UPLOADS` and
+   `SHORTS_MAX_RETAINED_SOURCE_BYTES` in the setup environment when changing the
+   [retained upload budget](UPLOAD-BUDGET.md). Omission preserves existing limits.
+5. Prepare the isolated publisher environment from [publisher.env.example](publisher.env.example).
+   `DB_*` points to its restricted login in the API database. Inject
+   `SHORTS_OPERATOR_KEY_JSON={"secretKey":"..."}` only into that process at runtime.
+   Never put the owner/deployer key, service secret, storage or media credentials in it.
+   The operator account must be dedicated to this publisher.
+6. Run `npm run shorts:publisher:check` using that isolated environment. It checks
+   key identity, database enrollment, exact policy, node/contract identity, contract
+   pause, journal pause and operator balance without signing or submitting a
+   transaction. Its output contains only public identities and readiness values.
+   Exit 0 means ready; exit 2 means valid but paused or insufficiently funded;
+   exit 1 means a failed configuration, identity or dependency check.
+7. After reviewing activation, fund the operator and enable publishing on the
+   existing contract through its owner's reviewed administration flow. Separately
+   run `npm run shorts:publisher:setup -- resume` with the setup environment to
+   unpause the exact initialized journal account. This command does not change
+   contract settings, keys or spending policy. Repeat the check and start the
+   publisher with `npm run start:shorts:publisher`.
 
-   ```sh
-   npm run build
-   node --env-file=/secure/publisher-setup.env dist/shorts/publisher-setup-main
-   ```
+[The publisher Compose file](../../docker-compose.shorts-publisher.yml) runs on the
+API host's existing database container network with no published ports. Set
+`SHORTS_API_IMAGE` to the reviewed API image digest and `SHORTS_API_DOCKER_NETWORK`
+to that network. Its environment explicitly includes only network selection,
+publisher database credentials and the publisher key. It uses bundled public
+configuration. Run the `publisher-check` service with the `check` profile first;
+start the `publisher` profile only after readiness passes. Runtime values are
+injected by the deployment system; no environment value points at a secret file.
 
-4. On the hosted API, omit `SHORTS_OPERATOR_KEY_JSON`. Select
-   the same network and public configuration as setup, and use the enrolled API
-   database login. Excessive grants or a mismatched policy
-   stop startup. No runtime service should use the migration-owner login.
-5. Copy [publisher.env.example](publisher.env.example) into a private deployment
-   environment. Use the separate publisher database login. Its operator key JSON
-   (`{"secretKey":"..."}`) is the value of `SHORTS_OPERATOR_KEY_JSON`, injected
-   only into the isolated publisher container at runtime.
-   The operator must be dedicated to this publisher: do not send unrelated wallet
-   transactions from that account. Never share its key with media or API services.
-
-   ```sh
-   node --env-file=/secure/publisher.env dist/shorts/publisher-main
-   ```
-
-   Start the publisher before opening uploads. Its network dependencies are PostgreSQL
-   and the manifest's node origin. Set egress policy for those destinations. An optional
-   `SHORTS_PUBLISHER_NODE_URL` override must equal the manifest origin.
+To stop new admissions, use `npm run shorts:publisher:setup -- pause`. Already
+signed transactions still require reconciliation. Preserve journal rows and exact
+signed bytes; never clear them to restart publication. Keep the publisher's
+90-second shutdown grace period.
 
 Set a log rotation budget for the publisher process in your deployment. Export required operational logs to your controlled
 logging system before they rotate. This log cap does not bound PostgreSQL/WAL,
@@ -123,7 +123,7 @@ publication journal rows or backup generations to relieve pressure automatically
   Measure queue age and chain confirmation time before opening admission further;
   adding replicas or shortening polling cannot remove that limit.
 - Pause through the protected account policy using the administrative process.
-  Runtime logins cannot modify policy or enrollment. Policy changes require a
+  The isolated signer login cannot modify policy or enrollment. Policy changes require a
   coordinated update of the runtime policy JSON and protected database binding.
 - Back up the journal with its deployment bindings and role enrollment. Restore and
   reconcile before restarting signing; restoring an older database without checking

@@ -127,8 +127,8 @@ export class ShortsTestnetModule implements NestModule {
         await import('./shorts-hosted-uploads.service');
       const { ShortsHostedAnalyticsService } =
         await import('./shorts-hosted-analytics.service');
-      const { ShortsPublicationBoundaryModule } =
-        await import('./shorts-publication-boundary.module');
+      const { ShortsApiPublicationBoundaryModule } =
+        await import('./shorts-api-publication-boundary.module');
       const { ShortsApiPublicationService } =
         await import('./shorts-api-publication.service');
       const { ShortsHostedHostingService } =
@@ -156,7 +156,7 @@ export class ShortsTestnetModule implements NestModule {
           ShortsRateModule,
           ShortsMetadataModule,
           ShortsSharedUploadsModule,
-          ShortsPublicationBoundaryModule,
+          ShortsApiPublicationBoundaryModule,
         ],
         providers: [
           ShortsServiceGuard,

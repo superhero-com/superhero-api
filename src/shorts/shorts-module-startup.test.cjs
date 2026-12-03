@@ -134,3 +134,25 @@ test('disabled contract initialization does not stop the shared indexer startup'
   await assert.rejects(strict.onApplicationBootstrap(), /does not match/);
   network.onModuleDestroy(); strict.onModuleDestroy(); plugin.onModuleDestroy();
 });
+
+for (const failure of ['publication', 'uploads', 'analytics', 'streaming', 'hosting']) {
+  test(`hosted ${failure} failure identifies the blocked component without exposing its error`, async t => {
+    const availability = new ShortsAvailabilityService(true), initialized = [], started = [], warnings = [];
+    t.mock.method(Logger.prototype, 'warn', message => warnings.push(message));
+    const names = ['publication', 'uploads', 'analytics', 'streaming', 'hosting'];
+    const services = names.map(name => ({
+      initialize: async () => { initialized.push(name); if (name === failure) throw new Error('private-connection-secret'); },
+      start: () => started.push(name),
+    }));
+    const bootstrap = new ShortsHostedBootstrapService(...services, availability);
+    await bootstrap.onApplicationBootstrap();
+    assert.equal(availability.available, false);
+    assert.deepEqual(initialized, names.slice(0, names.indexOf(failure) + 1));
+    assert.deepEqual(started, []);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(`${failure} readiness failed`));
+    assert.ok(!warnings[0].includes('private-connection-secret'));
+    await bootstrap.onApplicationBootstrap();
+    assert.equal(warnings.length, 1);
+  });
+}

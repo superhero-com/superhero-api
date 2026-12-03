@@ -2,9 +2,10 @@
 
 `ShortsPublicationsModule` provides PostgreSQL persistence for an isolated
 publisher. It has no key, node client, media decoder or local store dependency.
-The hosted API and [publication worker](PUBLISHER.md) use the restricted
-[database boundary](PUBLISHER-AUTHORITY.md). This unrestricted repository remains
-reserved for trusted setup and migrations. The full API's remaining local state
+The hosted API uses its local database authority, while the isolated
+[publication worker](PUBLISHER.md) uses the restricted signer
+[database boundary](PUBLISHER-AUTHORITY.md). The API uses this repository only to initialize its journal binding; publication
+operations go through its scoped invoker function. The full API's remaining local state
 still requires one instance.
 
 ## Runtime integration
@@ -23,18 +24,17 @@ block membership, confirmations and the resulting publication. It must also
 reconcile already-published IDs before building a new transaction. No browser or
 ordinary API request may supply a trusted settlement observation.
 
-The [restricted database boundary](PUBLISHER-AUTHORITY.md) supplies separate API
-and publisher roles through a scoped function. Finish the isolated runner,
-deployment/artifact verification and API cutover before enabling this integration. Do not
-grant the API or media-worker login write access to signer policies, raw signed
-transactions or settlement state. This library by itself does not enforce SQL
-privileges against a caller with broad database access. Runtime callers must use
-the restricted boundary rather than this administrative repository directly.
+The [database boundary](PUBLISHER-AUTHORITY.md) provides an API invoker function
+using the API's existing table authority and a restricted signer function for the
+isolated publisher. The API database login is trusted to maintain journal data;
+public HTTP clients cannot supply settlement observations or read signed bytes.
+The media service has no database access. The isolated publisher has no direct
+table authority and independently validates transactions before signing or sending.
 
 ## Journal guarantees
 
 - Network, contract, operator and source hash must match the initialized runtime.
-  This implementation permits testnet only. Account policy changes and operator
+  Mainnet and testnet are supported. Account policy changes and operator
   rebinding require explicit reconciliation.
 - Only the video's creator can enqueue it. Publication identity is immutable:
   ID, creator, CID and byte count cannot be replaced. Admission is bounded per
@@ -43,7 +43,7 @@ the restricted boundary rather than this administrative repository directly.
   replacement contracts. Database-time leases and increasing fences reject stale
   workers. A pause stops new admission and broadcasting, while outcome
   reconciliation remains possible.
-- Signed payloads must have one valid operator signature for testnet and exactly
+- Signed payloads must have one valid operator signature for the selected network and exactly
   the allowed nonpayable `publish(id, creator, cid, size)` call. Value is zero;
   nonce, bounded TTL, fee and worst-case gas cost are validated before persistence.
   Nested payment/authorization transactions and other contract methods are denied.

@@ -1,3 +1,4 @@
+import { publishingPolicy } from './shorts-publication-transaction';
 import { assertShortsNetwork } from './shorts-environment';
 import { ShortsDatabaseService } from './shorts-database.service';
 import { Inject, Injectable } from '@nestjs/common';
@@ -15,6 +16,41 @@ export class ShortsPublisherSetupService {
     private readonly metadata: ShortsMetadataService,
     private readonly journal: ShortsPublicationsService,
   ) {}
+  async setPaused(paused: boolean, env: NodeJS.ProcessEnv = process.env) {
+    assertShortsNetwork(env);
+    if (env.SHORTS_OPERATOR_KEY_JSON)
+      throw new Error(
+        'Pause control requires public configuration without a signing key',
+      );
+    const deployment = await publishingDeployment(env);
+    return this.db.transaction(async (db) => {
+      await db.query(
+        "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'",
+      );
+      const [account] = await db.query(
+        `SELECT a.policy,c.source_hash,c.operator FROM shorts_publishing_accounts a
+        JOIN shorts_publishing_contracts c ON (a.network,a.operator)=(c.network,c.operator)
+        JOIN shorts_runtime r ON (r.network,r.contract,r.source_hash)=(c.network,c.contract,c.source_hash)
+        WHERE c.network=$1 AND c.contract=$2 FOR UPDATE OF a`,
+        [deployment.scope.network, deployment.scope.contract],
+      );
+      if (
+        !account ||
+        account.source_hash !== deployment.sourceHash ||
+        account.operator !== deployment.operator ||
+        JSON.stringify(publishingPolicy(account.policy)) !==
+          JSON.stringify(deployment.policy)
+      )
+        throw new Error(
+          'Publication pause control requires the exact initialized deployment and policy',
+        );
+      await db.query(
+        'UPDATE shorts_publishing_accounts SET paused=$3 WHERE network=$1 AND operator=$2',
+        [deployment.scope.network, deployment.operator, paused],
+      );
+      return { ...deployment.scope, operator: deployment.operator, paused };
+    });
+  }
   async setup(env: NodeJS.ProcessEnv = process.env) {
     const uploadBudget = shortsUploadBudgetConfig(env);
     assertShortsNetwork(env);
@@ -22,16 +58,25 @@ export class ShortsPublisherSetupService {
       throw new Error(
         'Setup requires public configuration, without a signing key',
       );
+    const password = env.SHORTS_PUBLISHER_DB_PASSWORD;
+    if (password !== undefined && !/^[a-f0-9]{64,128}$/.test(password))
+      throw new Error(
+        'Publisher login creation requires a 256-bit or longer lowercase hex password',
+      );
     const deployment = await publishingDeployment(env);
     const roles = [
-      [env.SHORTS_PUBLISHER_API_ROLE, 'api'],
+      ...(env.SHORTS_PUBLISHER_API_ROLE
+        ? [[env.SHORTS_PUBLISHER_API_ROLE, 'api']]
+        : []),
       [env.SHORTS_PUBLISHER_DB_ROLE, 'publisher'],
     ];
     if (
       roles.some(([name]) => !name || !/^[a-z_][a-z0-9_]{0,62}$/.test(name)) ||
-      roles[0][0] === roles[1][0]
+      new Set(roles.map(([name]) => name)).size !== roles.length
     )
-      throw new Error('Provide two distinct pre-created database login roles');
+      throw new Error(
+        'Provide a dedicated publisher login; an optional legacy API login must be distinct',
+      );
     await this.metadata.initialize(deployment.scope, deployment.sourceHash);
     await this.journal.initialize(
       deployment.scope,
@@ -46,11 +91,21 @@ export class ShortsPublisherSetupService {
       const [{ schema }] = await db.query('SELECT current_schema() AS schema');
       const namespace = '"' + String(schema).replaceAll('"', '""') + '"';
       for (const [name, kind] of roles) {
-        const [role] = await db.query(
+        let [role] = await db.query(
           `SELECT oid,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,
           EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid) AS inherited FROM pg_roles r WHERE rolname=$1`,
           [name],
         );
+        if (!role && kind === 'publisher' && password) {
+          // DDL cannot bind these values. Both have restrictive ASCII allowlists.
+          await db.query(
+            `CREATE ROLE "${name}" LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`,
+          );
+          [role] = await db.query(
+            'SELECT oid,rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,false AS inherited FROM pg_roles WHERE rolname=$1',
+            [name],
+          );
+        }
         if (
           !role?.rolcanlogin ||
           role.rolsuper ||

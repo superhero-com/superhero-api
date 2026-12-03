@@ -117,27 +117,11 @@ The bundled nonpayable release keeps `treasury` as an operator-address alias for
 wire compatibility, with both economics fields zero; the contract has no treasury
 or rewards mechanism.
 
-The website independently pins the **normalized** manifest using
-`VITE_SHORTS_RELEASE_HASH`. After building the API, calculate the public value
-from the selected bundle or explicit override (with `AE_NETWORK_ID` set):
-
-```sh
-node <<'NODE'
-const { shortsConfigJson, shortsRelease, releaseHash } = require('./dist/shorts/shorts-release');
-const { shortsPublicConfigFile } = require('./dist/shorts/shorts-public-config');
-(async () => {
-  const release = shortsRelease(await shortsConfigJson(shortsPublicConfigFile('deployment')));
-  console.log('VITE_SHORTS_RELEASE_HASH=' + releaseHash(JSON.stringify(release)));
-})().catch(() => { console.error('Invalid release manifest'); process.exitCode = 1; });
-NODE
-```
-
-This only reads public configuration; it does not connect to a node or sign. Copy
-the value to the matching web build configuration and rebuild. Do not hash the
-raw file: normalization removes receipt metadata and orders fields consistently.
-The API exposes the same normalized identity in `/api/shorts/config` for comparison;
-the browser never accepts an API-supplied hash as its trust source. Public browsing
-can continue without a web pin, but wallet actions fail closed.
+The API exposes this normalized identity and its contract interfaces through
+`/api/shorts/config`. The website uses its configured API as the release source;
+no frontend release-hash environment variable is required. It checks the release
+against its selected network, node and middleware, verifies interface hashes, and
+checks deployed bytecode and current policy before wallet actions.
 
 The free-Like release requires a deployment of the new contract and its matching
 manifest. Editing an old paid-contract receipt cannot remove its charge.

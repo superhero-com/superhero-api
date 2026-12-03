@@ -1,0 +1,50 @@
+# Standalone publisher on the API host. Supply values through the deployment
+# secret manager or shell environment; no API/media environment file is imported.
+x-publisher: &publisher
+  image: ${SHORTS_API_IMAGE:?Set the API image containing the publisher release}
+  user: node
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 90s
+  mem_limit: 512m
+  cpus: 1
+  pids_limit: 128
+  tmpfs: [/tmp:size=16m,noexec,nosuid,nodev]
+  networks: [api]
+  environment:
+    NODE_ENV: production
+    DOTENV_CONFIG_PATH: /dev/null
+    ENABLE_SHORTS: 'true'
+    AE_NETWORK_ID: ${AE_NETWORK_ID:-ae_mainnet}
+    SHORTS_TESTNET_MVP: ${SHORTS_TESTNET_MVP:-0}
+    DB_TYPE: postgres
+    DB_HOST: ${DB_HOST:?Set the database hostname on the API container network}
+    DB_PORT: ${DB_PORT:-5432}
+    DB_DATABASE: ${DB_DATABASE:?Set the API database name}
+    DB_USER: ${SHORTS_PUBLISHER_DB_ROLE:-shorts_publisher}
+    DB_PASSWORD: ${SHORTS_PUBLISHER_DB_PASSWORD:?Set the isolated publisher database password}
+    DB_SYNC: 'false'
+    SHORTS_DB_CONCURRENCY: 2
+    SHORTS_OPERATOR_KEY_JSON: ${SHORTS_OPERATOR_KEY_JSON:?Set the dedicated publisher key JSON value}
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: '3'}
+
+services:
+  publisher:
+    <<: *publisher
+    profiles: [publisher]
+    restart: unless-stopped
+    command: [node, dist/shorts/publisher-main]
+  publisher-check:
+    <<: *publisher
+    profiles: [check]
+    restart: 'no'
+    command: [node, dist/shorts/publisher-check-main]
+
+networks:
+  api:
+    external: true
+    name: ${SHORTS_API_DOCKER_NETWORK:?Set the existing API database container network}

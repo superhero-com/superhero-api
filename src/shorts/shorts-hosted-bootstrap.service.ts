@@ -29,21 +29,26 @@ export class ShortsHostedBootstrapService implements OnApplicationBootstrap {
   ) {}
   async onApplicationBootstrap() {
     if (!this.availability.available) return;
+    let component = 'publication';
     try {
       await this.publication.initialize();
       if (!this.availability.available) return;
+      component = 'uploads';
       await this.uploads.initialize();
       if (!this.availability.available) return;
+      component = 'analytics';
       await this.analytics.initialize();
       if (!this.availability.available) return;
+      component = 'streaming';
       await this.streaming.initialize();
       if (!this.availability.available) return;
+      component = 'hosting';
       await this.hosting.initialize();
       if (!this.availability.available) return;
     } catch {
       this.availability.disable();
       this.logger.warn(
-        'Shorts disabled: hosted readiness failed. Check publication, upload, analytics and delivery configuration, then restart. The API will continue; Shorts operations return 503',
+        `Shorts disabled: ${component} readiness failed. Check its configuration and migrations, then restart. The API will continue; Shorts operations return 503`,
       );
       return;
     }

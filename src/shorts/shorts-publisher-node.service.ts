@@ -104,6 +104,10 @@ export class ShortsPublisherNodeService implements OnModuleInit {
     private readonly config: ShortsPublisherConfig,
   ) {}
   async onModuleInit() {
+    await this.initializeClient();
+    await this.verify();
+  }
+  protected async initializeClient() {
     const key = shortsJsonValue(
       this.config.keyJson,
       'SHORTS_OPERATOR_KEY_JSON',
@@ -128,9 +132,8 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       aci: this.config.artifact.aci,
       address: this.config.scope.contract as `ct_${string}`,
     });
-    await this.verify();
   }
-  async verify() {
+  private async verifyIdentity() {
     if ((await this.node.getStatus()).networkId !== this.config.release.network)
       throw new Error('Publisher network changed');
     const code = await this.node.getContractCode(this.config.scope.contract);
@@ -144,7 +147,7 @@ export class ShortsPublisherNodeService implements OnModuleInit {
     });
     assertShortsReleaseConfig(this.config.release, cfg);
     const policy = shortsContractPolicy(cfg, this.config.release.schemaVersion);
-    if (policy.operator !== this.config.operator || !policy.publishingEnabled)
+    if (policy.operator !== this.config.operator)
       throw new Error('Publisher is no longer authorized by the contract');
     const { decodedResult: status } = await this.contract.$call(
       'migration_status',
@@ -152,6 +155,41 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       { callStatic: true },
     );
     assertActiveShortsContract(status);
+    return policy;
+  }
+  async verify() {
+    const policy = await this.verifyIdentity();
+    if (!policy.publishingEnabled)
+      throw new Error('Publisher is no longer authorized by the contract');
+  }
+  /** Read-only preflight. Does not prepare, sign or submit a transaction. */
+  async readiness() {
+    const policy = await this.verifyIdentity();
+    let balance: bigint;
+    try {
+      balance = BigInt(
+        (await this.node.getAccountByPubkey(this.config.operator)).balance,
+      );
+    } catch (error) {
+      if (
+        !error ||
+        typeof error !== 'object' ||
+        !('statusCode' in error) ||
+        error.statusCode !== 404
+      )
+        throw error;
+      balance = 0n;
+    }
+    return {
+      network: this.config.scope.network,
+      contract: this.config.scope.contract,
+      operator: this.config.operator,
+      contractPublishingEnabled: policy.publishingEnabled,
+      balanceAettos: balance.toString(),
+      funded: balance >= BigInt(this.config.policy.maxTransactionCost),
+      maxTransactionCost: this.config.policy.maxTransactionCost,
+      rollingCostLimit: this.config.policy.rollingCostLimit,
+    };
   }
   private head() {
     return publicationHead(this.node, this.config.release.network);
