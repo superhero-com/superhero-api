@@ -122,12 +122,26 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     storage: endpoint.origin, transfer: `http://127.0.0.1:${transferPort}` });
   const serviceAuthority = { SHORTS_SERVICE_ENVIRONMENT: 'worker-' + randomUUID(), SHORTS_SERVICE_SECRET: randomBytes(32).toString('hex') };
   Object.assign(process.env, { NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0',
-    ...serviceAuthority,
+    ...serviceAuthority, SHORTS_MEDIA_TRANSFER_RESCAN: 'true', SHORTS_MEDIA_TRANSFER_PREVIEW: 'true',
     SHORTS_SERVICE_URL: mediaOrigin, SHORTS_PRIVATE_S3_ALLOW_LOOPBACK: '1', SHORTS_PRIVATE_S3_REGION: 'us-east-1', SHORTS_PRIVATE_S3_BUCKET: bucket,
     SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_WORKER_LEASE_MS: '1200', SHORTS_TEST_SCHEMA: schema, SHORTS_WORKER_TMP_DIR: dir, SHORTS_WORKER_MAX_USED_PERCENT: '99' });
-  for (const key of ['SHORTS_OPERATOR_KEY_JSON', 'SHORTS_IPFS_TOKEN', 'SHORTS_STREAM_KEY', 'SHORTS_DATA_DIR']) delete process.env[key];
+  for (const key of ['SHORTS_OPERATOR_KEY_JSON', 'SHORTS_IPFS_API', 'SHORTS_IPFS_TOKEN', 'SHORTS_STREAM_KEY', 'SHORTS_DATA_DIR']) delete process.env[key];
   const apps = [], children = [], ownedPins = new Set();
+  const scannerToken = randomBytes(32).toString('hex');
+  const scanner = require('node:http').createServer(async (req, res) => {
+    assert.equal(req.url, '/inspect'); assert.equal(req.headers.authorization, 'Bearer ' + scannerToken);
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const sha256 = hash(Buffer.concat(chunks)), labels = [{ topic: 'Art', score: 0.9 }];
+    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ sourceSha256: sha256, status: 'no_flags',
+      policy: 'visual-review-v1', evidenceHash: hash('owned evidence'), duration: 2.2, reason: 'Owned fixture response', sampling: 'owned fixture',
+      frameCount: 5, maxNsfwScore: 0, labels, humanReviewRequired: true,
+      models: { safety: { repository: 'fixture', revision: 'a'.repeat(40) }, topics: { repository: 'fixture', revision: 'b'.repeat(40) } },
+      frames: [0,0.5,1,1.5,2].map(at => ({ at, sha256, nsfwScore: 0, labels })) }));
+  });
+  scanner.listen(0, '127.0.0.1'); await once(scanner, 'listening');
+  t.after(async () => { scanner.closeAllConnections(); await new Promise(resolve => scanner.close(resolve)); });
   const mediaEnv = { ...process.env, SHORTS_IPFS_API: process.env.SHORTS_TEST_KUBO_API, SHORTS_PRIVATE_S3_ENDPOINT: endpoint.origin, SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: mediaOrigin,
+    SHORTS_MODERATION_URL: `http://127.0.0.1:${scanner.address().port}`, SHORTS_MODERATION_TOKEN: scannerToken,
     SHORTS_PRIVATE_S3_CREDENTIALS_JSON: fixtureValue(join(dir, 's3.json')), SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON: fixtureValue(join(dir, 'keys.json')),
     SHORTS_LOCAL_REDIS_URL: `redis://127.0.0.1:${process.env.SHORTS_TEST_SERVICE_REDIS_PORT || new URL(process.env.SHORTS_TEST_REDIS_URL).port}/1`,
     SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}` };
@@ -250,11 +264,17 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   assert.equal((await metadata.get(scope, upload.id)).record.moderation, 'pending');
   if (process.env.SHORTS_TEST_KUBO_API) {
     for (const cid of [stored.cid, stored.derivatives?.cid, stored.derivatives?.assetsCid]) if (cid) ownedPins.add(cid);
-    process.env.SHORTS_IPFS_API = process.env.SHORTS_TEST_KUBO_API;
     const { ShortsMediaService } = require('./shorts-media.service');
-    const media = new ShortsMediaService({ scan: async original => ({ status: 'no_flags', sourceSha256: hash(Buffer.isBuffer(original) ? original : await readFile(original.path)) }) }, privateMedia, apiB.records, { acquire: async () => ({ signal: new AbortController().signal, release: async () => {} }) }, apiB.app.get(require('./shorts-scratch.service').ShortsScratchService));
+    const media = new ShortsMediaService(undefined, privateMedia, apiB.records, { acquire: async () => ({ signal: new AbortController().signal, release: async () => {} }) }, apiB.app.get(require('./shorts-scratch.service').ShortsScratchService));
     t.after(() => media.onModuleDestroy());
-    assert.deepEqual(await media.preview(stored), await privateMedia.file(scope, stored, 'video.mp4'));
+    const preview = async record => {
+      const location = await media.previewRedirect(record, new AbortController().signal);
+      assert.match(location, /^\/_shorts_review_preview\/primary\/[a-f0-9]{64}$/);
+      const response = await fetch(mediaOrigin + '/internal/media/review-previews/' + location.split('/').at(-1));
+      assert.equal(response.status, 200); return Buffer.from(await response.arrayBuffer());
+    };
+    const previewBytes = await privateMedia.file(scope, stored, 'video.mp4');
+    assert.deepEqual(await preview(stored), previewBytes);
     assert.equal((await media.rescan(stored)).sourceSha256, hash(video));
     await metadata.change(scope, upload.id, current => { current.moderation = 'approved'; });
     let publication, job; let admissions = 0;
@@ -277,7 +297,8 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     job.status = 'confirmed';
     const published = await approvedPublisher.publication('ak_creator', upload.id);
     assert.equal(published.status, 'active'); assert.equal(published.privateMedia, undefined);
-    assert.deepEqual(await media.retrieve(stored, 'video.mp4'), await media.preview(stored));
+    await assert.rejects(media.retrieve(stored, 'video.mp4'), /configured media service/);
+    assert.deepEqual(await preview(stored), previewBytes);
     await approvedPublisher.publish('ak_creator', upload.id); assert.equal(admissions, 1);
     {
       const response = await fetch(`${process.env.SHORTS_TEST_KUBO_API}/cat?arg=${stored.cid}`, { method: 'POST' });
@@ -287,7 +308,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
       assert.equal(publishedRecord.publication, 'published');
       media.privateMedia = undefined;
       assert.equal((await media.rescan(publishedRecord)).sourceSha256, hash(video));
-      assert.deepEqual(await media.preview(publishedRecord), await media.retrieve(publishedRecord, 'video.mp4'));
+      assert.deepEqual(await preview(publishedRecord), previewBytes);
       if (cleanupMedia) await require('./testing/private-input-cleanup-media.cjs').exercise({
         t, owner: a, scope, sourceHash, schema, dir, raw, bucket, credentials, endpoint: endpoint.origin,
         api: apiB.app, shorts: approvedPublisher, media, record: publishedRecord, video, ownedPins, startWorker: jobId => child(false, jobId),
