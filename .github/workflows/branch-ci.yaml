@@ -96,7 +96,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: superhero-com/superhero-shorts
-          ref: 3d6634623afaea1e42460633eca1219b45d0c353
+          ref: 02a5d9ccabe701e50d792867cfc65fb0dcdf9022
           path: shorts-services
           ssh-key: ${{ secrets.SHORTS_MEDIA_READ_KEY }}
           persist-credentials: false

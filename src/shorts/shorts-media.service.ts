@@ -897,6 +897,12 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
   }
   async health() {
     try {
+      if (this.remoteMedia.enabled)
+        return await this.remoteMedia.storageHealth(
+          this.scope(),
+          shortsStorageSourceHash(this.records!.chain),
+          this.shutdown.signal,
+        );
       const response = await this.ipfsFetch('id', {
         method: 'POST',
         signal: AbortSignal.timeout(3000),

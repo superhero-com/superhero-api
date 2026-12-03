@@ -331,6 +331,20 @@ export class ShortsMediaTransferClientService {
       throw new Error('Review preview acknowledgement mismatch');
     return '/_shorts_review_preview/' + receipt.node + '/' + receipt.ticket;
   }
+  async storageHealth(
+    scope: ShortsScope,
+    sourceHash: string,
+    signal: AbortSignal,
+  ) {
+    const { result } = await this.post(
+      'storage-health',
+      sourceHash,
+      { scope },
+      Date.now() + 4000,
+      signal,
+    );
+    return result?.version === 1 && result.ready === true;
+  }
   async inspectionHealth(
     scope: ShortsScope,
     sourceHash: string,
@@ -396,6 +410,7 @@ export class ShortsMediaTransferClientService {
       | 'pin'
       | 'inspect'
       | 'inspection-health'
+      | 'storage-health'
       | 'review-preview'
       | 'restage-plan'
       | 'restage-write',
