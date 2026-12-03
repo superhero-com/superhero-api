@@ -32,11 +32,12 @@ test('bundled release identities bind the shared free artifact for both explicit
   assert.equal(contracts.size, 2, 'Mainnet and testnet must not share a contract address');
 });
 
-test('API, setup and publisher use the same testnet identity and policy without file variables', async () => {
-  const release = await loadShortsRelease(testnet);
-  const deployment = await publishingDeployment(testnet);
-  const publisher = await shortsPublisherConfig({...testnet, SHORTS_OPERATOR_KEY_JSON: JSON.stringify({secretKey:'only-loaded-by-isolated-signer'})});
-  assert.deepEqual(deployment.scope, {network: 'ae_uat', contract: release.contract});
+for (const network of ['ae_uat', 'ae_mainnet']) test(`API, setup and publisher use the same ${network} identity and policy without file variables`, async () => {
+  const env = {...testnet, AE_NETWORK_ID: network, SHORTS_TESTNET_MVP: network === 'ae_uat' ? '1' : '0'};
+  const release = await loadShortsRelease(env);
+  const deployment = await publishingDeployment(env);
+  const publisher = await shortsPublisherConfig({...env, SHORTS_OPERATOR_KEY_JSON: JSON.stringify({secretKey:'only-loaded-by-isolated-signer'})});
+  assert.deepEqual(deployment.scope, {network, contract: release.contract});
   assert.deepEqual(publisher.policy, deployment.policy);
   assert.deepEqual(publisher.release, release);
   assert.equal(publisher.operator, release.operator);
@@ -44,14 +45,14 @@ test('API, setup and publisher use the same testnet identity and policy without 
   assert.deepEqual(deployment.policy, require('./publisher-policy.example.json'));
 });
 
-test('bundled selection requires an explicit supported network and preserves the isolated mainnet publisher guard', async () => {
+test('bundled selection requires an explicit supported network and rejects mixed testnet/mainnet settings', async () => {
   for (const network of [undefined, '', 'ae_dev', '../mainnet', 'toString', '__proto__']) {
     for (const kind of ['deployment', 'artifact', 'publishingPolicy'])
       await assert.rejects(shortsPublicConfig(kind, {AE_NETWORK_ID: network}), /AE_NETWORK_ID/);
   }
   assert.equal((await loadShortsRelease({AE_NETWORK_ID: 'ae_mainnet'})).network, 'ae_mainnet');
   assert.equal((await publishingDeployment({AE_NETWORK_ID: 'ae_mainnet'})).scope.network, 'ae_mainnet');
-  await assert.rejects(shortsPublisherConfig({...testnet, AE_NETWORK_ID: 'ae_mainnet'}), /testnet/);
+  await assert.rejects(shortsPublisherConfig({...testnet, AE_NETWORK_ID: 'ae_mainnet'}), /Testnet and demo settings cannot run on mainnet/);
 });
 
 test('explicit JSON overrides remain authoritative and never fall back after an error', async t => {
