@@ -1,4 +1,5 @@
 import { serviceHeaders } from './shorts-service-protocol';
+import { shortsServiceOrigin } from './shorts-environment';
 import { Injectable } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { HlsPackage, sourceKey } from './hls-protocol/hls-package';
@@ -14,10 +15,11 @@ export class ShortsHlsReadbackService {
   private readonly connection: ReturnType<typeof shortsStreamConnection>;
 
   constructor() {
-    const flag = process.env.SHORTS_STREAM_VERIFY_HLS ?? 'false';
+    const remote = !!shortsServiceOrigin();
+    const flag = process.env.SHORTS_STREAM_VERIFY_HLS ?? String(remote);
     if (flag !== 'true' && flag !== 'false')
       throw new Error('Invalid SHORTS_STREAM_VERIFY_HLS');
-    if (flag === 'true') {
+    if (remote || flag === 'true') {
       this.connection = shortsStreamConnection();
       if (!this.connection)
         throw new Error('HLS readback requires a private streaming endpoint');

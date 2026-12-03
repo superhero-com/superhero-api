@@ -237,6 +237,8 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
     return headers;
   }
   private async ipfsFetch(path: string, init: RequestInit) {
+    if (this.remoteMedia.enabled)
+      throw new Error('IPFS operations require the configured media service');
     const signal = this.signal(init.signal ?? undefined);
     signal.throwIfAborted();
     return new Promise<Response>((resolve, reject) => {
@@ -897,6 +899,12 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
   }
   async health() {
     try {
+      if (this.remoteMedia.enabled)
+        return await this.remoteMedia.storageHealth(
+          this.scope(),
+          shortsStorageSourceHash(this.records!.chain),
+          this.shutdown.signal,
+        );
       const response = await this.ipfsFetch('id', {
         method: 'POST',
         signal: AbortSignal.timeout(3000),
@@ -992,6 +1000,17 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
   /** Inspect one recursive pin; an unavailable node is never interpreted as absence. */
   async pinned(cid: string, parent?: AbortSignal) {
     if (!/^[a-zA-Z0-9]{1,120}$/.test(cid)) throw new Error('Invalid IPFS CID');
+    if (this.remoteMedia.enabled) {
+      const pinned = await this.remoteMedia.storagePin(
+        this.scope(),
+        shortsStorageSourceHash(this.records!.chain),
+        cid,
+        this.signal(parent),
+      );
+      if (pinned) this.rememberPin(cid);
+      else this.pinnedCids.delete(cid);
+      return pinned;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     const signal = this.signal(

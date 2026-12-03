@@ -22,8 +22,8 @@ Apply all API migrations, including `1791763200001-ShortsMediaIngestion` and
 `shorts_stream_jobs`, in addition to its existing content/runtime permissions.
 Publication also writes this table through a security-invoker trigger, so a trusted
 content-import or repair identity needs the corresponding outbox permissions.
-The restricted media-worker login continues to use only its existing function;
-do not give it direct table grants.
+The media worker communicates through signed API requests; it receives no API
+database login or table grants.
 
 - `SHORTS_SERVICE_URL`: unified media-service origin. HTTPS is
   required outside loopback development; the ingress routes authenticated internal
@@ -33,11 +33,11 @@ do not give it direct table grants.
   the streaming receiver rejects replayed or expired requests.
 
 
-Enable `SHORTS_STREAM_VERIFY_HLS=true` after deploying the streaming origin's
-prepared-file verification endpoint. The API authenticates a fresh readback
+Configuring `SHORTS_SERVICE_URL` enables the streaming origin's prepared-file
+verification endpoint for HLS readback. The API authenticates a fresh readback
 receipt for the exact delivery generation and file index before recording the
 acknowledgement. A failed verification leaves the job eligible for retry.
-With this option unset, the API performs its existing IPFS readback.
+Only local configurations without a media origin use direct IPFS readback.
 
 An unset preparation endpoint leaves jobs pending without sending requests.
 Hosted startup still verifies the deployment identity and shared table. The

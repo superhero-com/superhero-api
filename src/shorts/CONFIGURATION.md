@@ -62,7 +62,14 @@ environment, timestamp and nonce. Both receivers reject replayed requests.
 
 The media host owns S3 access, historical encryption keys, scanner and IPFS tokens.
 When `SHORTS_SERVICE_URL` is configured, the API does not require
-`SHORTS_IPFS_API` or `SHORTS_IPFS_TOKEN` for media transfers.
+`SHORTS_IPFS_API` or `SHORTS_IPFS_TOKEN` for media transfers or readiness checks.
+The API checks storage through the authenticated `/internal/media/storage-health`
+endpoint, bound to the selected network, contract and source hash. Deploy the media
+service with this endpoint before deploying the API. A storage outage reports
+unavailable playback and `ipfs: false` without terminating the API.
+Recursive pin checks use the signed `/internal/media/storage-pin` endpoint. A
+configured media origin also enables authenticated HLS readback through streaming,
+even when an old `SHORTS_STREAM_VERIFY_HLS=false` value remains in the environment.
 Move `SHORTS_PRIVATE_S3_CREDENTIALS_JSON` and
 `SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON` to that host. The API requests scoped storage
 operations over HTTPS and must not receive either value. Existing object references,
