@@ -67,6 +67,9 @@ The API checks storage through the authenticated `/internal/media/storage-health
 endpoint, bound to the selected network, contract and source hash. Deploy the media
 service with this endpoint before deploying the API. A storage outage reports
 unavailable playback and `ipfs: false` without terminating the API.
+Recursive pin checks use the signed `/internal/media/storage-pin` endpoint. A
+configured media origin also enables authenticated HLS readback through streaming,
+even when an old `SHORTS_STREAM_VERIFY_HLS=false` value remains in the environment.
 Move `SHORTS_PRIVATE_S3_CREDENTIALS_JSON` and
 `SHORTS_PRIVATE_ENCRYPTION_KEYS_JSON` to that host. The API requests scoped storage
 operations over HTTPS and must not receive either value. Existing object references,

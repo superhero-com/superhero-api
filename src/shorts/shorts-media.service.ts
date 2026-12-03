@@ -998,6 +998,17 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
   /** Inspect one recursive pin; an unavailable node is never interpreted as absence. */
   async pinned(cid: string, parent?: AbortSignal) {
     if (!/^[a-zA-Z0-9]{1,120}$/.test(cid)) throw new Error('Invalid IPFS CID');
+    if (this.remoteMedia.enabled) {
+      const pinned = await this.remoteMedia.storagePin(
+        this.scope(),
+        shortsStorageSourceHash(this.records!.chain),
+        cid,
+        this.signal(parent),
+      );
+      if (pinned) this.rememberPin(cid);
+      else this.pinnedCids.delete(cid);
+      return pinned;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     const signal = this.signal(

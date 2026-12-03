@@ -23,12 +23,12 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network} readiness uses 
   const media = new ShortsMediaService(null, {}, { shared: true, chain }, {}, undefined, undefined, undefined, client);
   const service = new ShortsService(chain, media, { since: 0 }, {});
   t.after(() => media.onModuleDestroy());
-  let response = { version: 1, ready: true }, status = 200;
+  let response = { version: 1, ready: true }, status = 200, target = '/internal/media/storage-health';
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://media.example.org/internal/media/storage-health');
+    assert.equal(url, 'https://media.example.org' + target);
     assert.equal(options.redirect, 'error');
     assert.ok(options.signal);
-    verifyServiceRequest(serviceKeys(), 'media', 'POST', '/internal/media/storage-health', Buffer.from(options.body), options.headers);
+    verifyServiceRequest(serviceKeys(), 'media', 'POST', target, Buffer.from(options.body), options.headers);
     const request = JSON.parse(options.body);
     assert.deepEqual(request.scope, { network, contract: release.contract });
     assert.equal(request.sourceHash, release.sourceHash);
@@ -45,6 +45,20 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network} readiness uses 
   assert.equal(await media.health(), false);
   status = 401;
   assert.equal(await media.health(), false);
+  target = '/internal/media/storage-pin'; status = 200;
+  const cid = 'b' + 'a'.repeat(58);
+  response = { version: 1, cid, pinned: true };
+  assert.equal(await media.pinned(cid), true); assert.equal(media.hasPin(cid), true);
+  status = 503;
+  await assert.rejects(media.pinned(cid)); assert.equal(media.hasPin(cid), true, 'Outages preserve known pins');
+  status = 200; response = { version: 1, cid: 'other', pinned: true };
+  await assert.rejects(media.pinned(cid));
+  response = { version: 1, cid, pinned: false };
+  assert.equal(await media.pinned(cid), false); assert.equal(media.hasPin(cid), false);
+  const { ShortsHlsReadbackService } = require('./shorts-hls-readback.service');
+  assert.equal(new ShortsHlsReadbackService().enabled, true, 'Remote storage always uses streaming readback');
+  process.env.SHORTS_STREAM_VERIFY_HLS = 'false';
+  assert.equal(new ShortsHlsReadbackService().enabled, true, 'A legacy flag cannot restore direct IPFS access');
   t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('Media offline'); });
   assert.equal(await media.health(), false);
   t.mock.method(globalThis, 'fetch', () => assert.fail('Shutdown must not make another request'));

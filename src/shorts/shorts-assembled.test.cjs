@@ -199,6 +199,9 @@ test('complete hosted module shares upload, media and publication controls acros
   for (const key of Object.keys(mediaEnv))
     if (/^(DB_|REDIS_)/.test(key) || ['DATABASE_URL','SHORTS_TEST_PG_URL','SHORTS_WORKER_DB_CREDENTIALS_JSON','SHORTS_API_COORDINATOR_DB_CREDENTIALS_JSON',
       'SHORTS_LIKE_SPONSOR_DATABASE_URL','SHORTS_SERVICE_URL','SHORTS_RATE_KEY'].includes(key)) delete mediaEnv[key];
+  // Hosted APIs have no IPFS endpoint or token; all storage checks go through media.
+  delete env.SHORTS_IPFS_API;
+  delete env.SHORTS_IPFS_TOKEN;
   function child(file, extra, inherit = true) {
     const worker = file === 'media-worker.cjs';
     const externalMedia = worker || file === 'media-transfer.cjs';
