@@ -10,6 +10,7 @@ import {
   SocialGraphPrecheckDto,
   SocialGraphConfigDto,
   SocialGraphConnectionsPageDto,
+  SocialGraphMutualPageDto,
 } from './dto/social-graph.dto';
 import { ApiTags, ApiOperation, ApiQuery, ApiResponse } from '@nestjs/swagger';
 import { ProfileReadService } from '@/profile/services/profile-read.service';
@@ -193,31 +194,79 @@ export class SocialGraphController {
       cursor,
       search,
     );
-    const profiles = await this.profiles.getProfilesByAddresses(page.addresses);
+    return { ...page, items: await this.withProfiles(page.addresses) };
+  }
+
+  @Get('mutual')
+  @ApiOperation({
+    operationId: 'listSocialGraphMutual',
+    summary:
+      'Mutual follows of an address, with the Nostr key each one linked.',
+    description:
+      'Indexer copy of public on-chain data. Before encrypting to a key, ' +
+      'verify both follows on the social-graph contract and the key on the ' +
+      'address-links contract.',
+  })
+  @ApiQuery({ name: 'address', required: true })
+  @ApiQuery({
+    name: 'cursor',
+    required: false,
+    description: 'Opaque continuation from the previous page.',
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    type: Number,
+    description: '1–100, default 20.',
+  })
+  @ApiResponse({ status: 200, type: SocialGraphMutualPageDto })
+  async mutual(
+    @Query('address') address: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    const reader = this.graph.getReader();
+    await reader.verifyIdentity();
+    const { network, contract } = reader.identity;
+    const page = await this.queries.mutual(
+      await this.queries.ready(network, contract),
+      address,
+      limit,
+      cursor,
+    );
+    const items = await this.withProfiles(page.friends.map((f) => f.address));
+    return {
+      items: items.map((item, i) => ({
+        ...item,
+        nostr_pubkey: page.friends[i].nostr_pubkey,
+      })),
+      next_cursor: page.next_cursor,
+    };
+  }
+
+  private async withProfiles(addresses: string[]) {
+    const profiles = await this.profiles.getProfilesByAddresses(addresses);
     const byAddress = new Map(
       profiles.map((profile) => [profile.address, profile]),
     );
-    return {
-      ...page,
-      items: page.addresses.map(
-        (address) =>
-          byAddress.get(address) ?? {
-            address,
-            public_name: address,
-            profile: {
-              fullname: '',
-              bio: '',
-              site: null,
-              avatarurl: '',
-              username: null,
-              prefered_aens_name: null,
-              x_username: null,
-              chain_name: null,
-              chain_expires_at: null,
-            },
+    return addresses.map(
+      (address) =>
+        byAddress.get(address) ?? {
+          address,
+          public_name: address,
+          profile: {
+            fullname: '',
+            bio: '',
+            site: null,
+            avatarurl: '',
+            username: null,
+            prefered_aens_name: null,
+            x_username: null,
+            chain_name: null,
+            chain_expires_at: null,
           },
-      ),
-    };
+        },
+    );
   }
 
   @Get('relationship')

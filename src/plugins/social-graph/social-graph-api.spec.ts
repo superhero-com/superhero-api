@@ -174,6 +174,80 @@ describe('Social graph API', () => {
       await app.close();
     }
   });
+  it('serves mutual follows as profiles with their Nostr keys', async () => {
+    const scope = { network: 'ae_dev', contract: 'ct_test', generation: '1' };
+    const mutual = jest.fn().mockResolvedValue({
+      friends: [
+        { address: 'ak_a', nostr_pubkey: null },
+        { address: 'ak_b', nostr_pubkey: 'ab'.repeat(32) },
+      ],
+      next_cursor: 'next',
+    });
+    const m = await Test.createTestingModule({
+      controllers: [SocialGraphController],
+      providers: [
+        {
+          provide: SocialGraphService,
+          useValue: {
+            getReader: () => ({
+              identity: scope,
+              verifyIdentity: async () => {},
+            }),
+          },
+        },
+        {
+          provide: SocialGraphQueryService,
+          useValue: { ready: async () => scope, mutual },
+        },
+        {
+          provide: ProfileReadService,
+          useValue: {
+            getProfilesByAddresses: async () => [
+              { address: 'ak_b', public_name: 'B', profile: { fullname: 'B' } },
+            ],
+          },
+        },
+      ],
+    }).compile();
+    const app = m.createNestApplication();
+    try {
+      const doc = SwaggerModule.createDocument(
+        app,
+        new DocumentBuilder().setTitle('test').build(),
+      );
+      const route: any = doc.paths['/social-graph/mutual'].get;
+      expect(
+        route.responses['200'].content['application/json'].schema.$ref,
+      ).toMatch(/SocialGraphMutualPageDto/);
+      expect(
+        (doc.components!.schemas!.SocialGraphMutualAccountDto as any)
+          .properties,
+      ).toHaveProperty('nostr_pubkey');
+      await app.init();
+      const response = await request(app.getHttpServer())
+        .get('/social-graph/mutual?address=ak_c&limit=50&cursor=prev')
+        .expect(200);
+      expect(mutual).toHaveBeenCalledWith(scope, 'ak_c', 50, 'prev');
+      expect(response.body).toEqual({
+        items: [
+          expect.objectContaining({
+            address: 'ak_a',
+            public_name: 'ak_a',
+            nostr_pubkey: null,
+          }),
+          {
+            address: 'ak_b',
+            public_name: 'B',
+            profile: { fullname: 'B' },
+            nostr_pubkey: 'ab'.repeat(32),
+          },
+        ],
+        next_cursor: 'next',
+      });
+    } finally {
+      await app.close();
+    }
+  });
   it('simulates without caller funding, pins nonce/policy/state and returns actionable aborts', async () => {
     const top = 'mh_abc';
     const dry = jest.fn().mockResolvedValue({
