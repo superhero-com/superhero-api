@@ -205,6 +205,9 @@ npm install
 # Setup environment variables
 cp .env.example .env
 
+# Build or update the database schema
+npm run migration:run
+
 # Start the development server
 npm run start:dev
 ```
@@ -221,7 +224,7 @@ DB_PORT=5432
 DB_USER=postgres
 DB_PASSWORD=postgres     # Change in production
 DB_DATABASE=bcl_api
-DB_SYNC=true            # Set to false in production
+DB_SYNC=false           # Schema comes from migrations; see Database Management
 
 # Redis Configuration
 REDIS_HOST=localhost    # Use 'redis' if running with Docker
@@ -335,7 +338,7 @@ The stack uses `AE_NETWORK_ID=ae_uat`, separate volumes (`postgres_testnet2_data
 
 ### 🗄️ Database Management
 
-The database automatically syncs schema changes in development (`DB_SYNC=true`). For production, you should manage database migrations manually.
+The schema comes from migrations: run `npm run migration:run` after pulling changes. The Docker image runs them on start. `DB_SYNC=true` (ignored when `NODE_ENV=production`) only applies what the entities declare. It can't create the triggers and SQL functions some migrations add, so a database it built still needs the migrations.
 
 ## 🚀 Production Deployment
 

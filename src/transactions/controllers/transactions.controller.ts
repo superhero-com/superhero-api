@@ -22,6 +22,7 @@ import { Pagination, paginate } from 'nestjs-typeorm-paginate';
 import { Repository } from 'typeorm';
 import { TransactionDto } from '../dto/transaction.dto';
 import { Transaction } from '../entities/transaction.entity';
+import { toTransactionResponseRow } from '../utils/transaction-prices';
 import {
   AeTransactionHashPipe,
   OptionalAeAccountAddressPipe,
@@ -179,6 +180,6 @@ export class TransactionsController {
     if (!transaction) {
       throw new NotFoundException(`Transaction with hash ${tx_hash} not found`);
     }
-    return transaction;
+    return toTransactionResponseRow(transaction);
   }
 }

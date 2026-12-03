@@ -1,3 +1,8 @@
+import {
+  priceColumnsSql,
+  priceJsonSql,
+} from '@/transactions/utils/transaction-prices';
+
 // Per-token price stats for `token_performance`. Output matches the materialized
 // view it replaced (migration 1718900000027) row for row.
 
@@ -16,7 +21,7 @@ type PointKind = 'first' | 'latest' | 'high' | 'low';
 const ORDER_BY: Record<PointKind, string> = {
   first: 'x.created_at ASC',
   latest: 'x.created_at DESC',
-  high: `(x.buy_price->>'ae')::numeric DESC, x.created_at ASC`,
+  high: 'x.buy_price_ae DESC, x.created_at ASC',
   low: 'x.created_at ASC',
 };
 
@@ -25,7 +30,7 @@ function tradesOf(alias: string, interval?: string): string {
     ? `AND ${alias}.created_at > NOW() - INTERVAL '${interval}'`
     : '';
   return `${alias}.sale_address = a.sale_address ${since}
-    AND ${alias}.buy_price->>'ae' IS NOT NULL AND ${alias}.buy_price->>'ae' != 'NaN'`;
+    AND ${alias}.buy_price_ae IS NOT NULL AND ${alias}.buy_price_ae <> 'NaN'`;
 }
 
 // One index probe per token instead of a sort over every trade. `low` matches
@@ -33,16 +38,21 @@ function tradesOf(alias: string, interval?: string): string {
 function pricePoint(pick: PointKind, interval?: string): string {
   const lowest =
     pick === 'low'
-      ? `AND (x.buy_price->>'ae')::numeric = (
-          SELECT MIN((y.buy_price->>'ae')::numeric) FROM transactions y
+      ? `AND x.buy_price_ae = (
+          SELECT MIN(y.buy_price_ae) FROM transactions y
           WHERE ${tradesOf('y', interval)})`
       : '';
+  // The json is built outside the LIMIT: a sort under it would build one per
+  // candidate trade.
   return `(
-    SELECT json_build_object('buy_price', x.buy_price, 'created_at', x.created_at)
-    FROM transactions x
-    WHERE ${tradesOf('x', interval)} ${lowest}
-    ORDER BY ${ORDER_BY[pick]}
-    LIMIT 1
+    SELECT json_build_object('buy_price', ${priceJsonSql('p', 'buy_price')}, 'created_at', p.created_at)
+    FROM (
+      SELECT x.created_at, ${priceColumnsSql('x', 'buy_price')}
+      FROM transactions x
+      WHERE ${tradesOf('x', interval)} ${lowest}
+      ORDER BY ${ORDER_BY[pick]}
+      LIMIT 1
+    ) p
   )`;
 }
 
