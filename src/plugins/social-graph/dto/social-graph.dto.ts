@@ -102,6 +102,32 @@ export class SocialGraphConnectionsPageDto {
   next_cursor: string | null;
 }
 
+export class SocialGraphMutualAccountDto extends SocialGraphAccountDto {
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      'Nostr key linked to the address, as 64 lowercase hex characters; ' +
+      '`null` when none is linked. Verify it on the address-links contract ' +
+      'before use.',
+  })
+  nostr_pubkey: string | null;
+}
+
+export class SocialGraphMutualPageDto {
+  @ApiProperty({ type: [SocialGraphMutualAccountDto] })
+  items: SocialGraphMutualAccountDto[];
+
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    description:
+      'Opaque cursor for the next page; pass back as `cursor`. `null` on the ' +
+      'last page.',
+  })
+  next_cursor: string | null;
+}
+
 export class SocialGraphPrecheckDto {
   @ApiProperty({
     enum: SOCIAL_GRAPH_ACTIONS,

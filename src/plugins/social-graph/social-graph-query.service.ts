@@ -3,7 +3,8 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
+import { normalizePubkey } from '@/token-gated-rooms/nostr/pubkey';
 import { ProjectionScope } from './social-graph-projection.service';
 import { decimal } from './social-graph-reader';
 
@@ -107,35 +108,15 @@ export class SocialGraphQueryService {
     if (search != null && (typeof search !== 'string' || search.length > 100))
       throw new BadRequestException('Search must be at most 100 characters');
     const normalizedSearch = search?.trim() ?? '';
-    let before: string | undefined;
-    if (token) {
-      try {
-        if (token.length > 2048) throw new Error();
-        const c = JSON.parse(Buffer.from(token, 'base64url').toString());
-        if (
-          c.network !== scope.network ||
-          c.contract !== scope.contract ||
-          c.generation !== scope.generation ||
-          c.account !== address ||
-          c.direction !== direction ||
-          (c.search ?? '') !== normalizedSearch
-        )
-          throw new Error();
-        before = decimal(c.before);
-        if (BigInt(before) > 9223372036854775807n) throw new Error();
-      } catch {
-        throw new BadRequestException('Invalid projection cursor');
-      }
-    }
+    const before = this.decodeCursor(
+      scope,
+      address,
+      direction,
+      normalizedSearch,
+      token,
+    );
     return this.db.transaction('REPEATABLE READ', async (m) => {
-      const state = await m.query(
-        'SELECT state,synced_height::text AS completed_height,synced_hash AS completed_hash,sync_last_height::text AS pending_height,sync_last_position::text AS pending_position,(sync_end_height IS NOT NULL) AS catching_up FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3 AND NOT EXISTS(SELECT 1 FROM social_graph_projection_scopes newer WHERE newer.network=s.network AND newer.contract=s.contract AND newer.generation>s.generation)',
-        [scope.network, scope.contract, scope.generation],
-      );
-      if (state[0]?.state !== 'ready')
-        throw new ServiceUnavailableException(
-          'Social graph projection is not ready',
-        );
+      const state = await this.readyState(m, scope);
       const owner = direction === 'followers' ? 'to_address' : 'from_address';
       const other = direction === 'followers' ? 'from_address' : 'to_address';
       const rows = await m.query(
@@ -171,24 +152,141 @@ export class SocialGraphQueryService {
       return {
         ...scope,
         account: address,
-        completed_height: state[0].completed_height,
-        completed_hash: state[0].completed_hash,
-        pending_height: state[0].pending_height,
-        pending_position: state[0].pending_position,
-        catching_up: state[0].catching_up,
+        ...state,
         addresses,
         next_cursor: more
-          ? Buffer.from(
-              JSON.stringify({
-                ...scope,
-                account: address,
-                direction,
-                search: normalizedSearch,
-                before: items[items.length - 1].id,
-              }),
-            ).toString('base64url')
+          ? this.encodeCursor(
+              scope,
+              address,
+              direction,
+              normalizedSearch,
+              items[items.length - 1].id,
+            )
           : null,
       };
     });
   }
+
+  /**
+   * Accounts that `address` follows and that follow it back, with the Nostr
+   * key each one linked. The key is the indexer's copy: clients must verify it
+   * on-chain before encrypting to it.
+   */
+  async mutual(
+    scope: ProjectionScope,
+    address: string,
+    limit: number,
+    token?: string,
+  ) {
+    this.account(address);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new BadRequestException('Invalid page request');
+    const before = this.decodeCursor(scope, address, 'mutual', '', token);
+    return this.db.transaction('REPEATABLE READ', async (m) => {
+      await this.readyState(m, scope);
+      // Driven by the caller's capped following list; keys are read after the
+      // LIMIT so a page never scans accounts. Blocking unfollows both ways
+      // on-chain, so the block checks only guard the projection.
+      const rows: { id: string; address: string; nostr: string | null }[] =
+        await m.query(
+          `SELECT p.id::text,p.address,(SELECT a.links->>'nostr' FROM accounts a WHERE a.address=p.address) AS nostr
+          FROM (SELECT f.id,f.to_address AS address FROM social_graph_projection_edges f
+            WHERE f.network=$1 AND f.contract=$2 AND f.generation=$3 AND f.from_address=$4 AND f.kind='follow'
+            AND EXISTS(SELECT 1 FROM social_graph_projection_edges r WHERE r.network=f.network AND r.contract=f.contract
+              AND r.generation=f.generation AND r.from_address=f.to_address AND r.to_address=f.from_address AND r.kind='follow')
+            AND NOT EXISTS(SELECT 1 FROM social_graph_projection_edges b WHERE b.network=f.network AND b.contract=f.contract
+              AND b.generation=f.generation AND b.from_address=f.from_address AND b.to_address=f.to_address AND b.kind='block')
+            AND NOT EXISTS(SELECT 1 FROM social_graph_projection_edges b WHERE b.network=f.network AND b.contract=f.contract
+              AND b.generation=f.generation AND b.from_address=f.to_address AND b.to_address=f.from_address AND b.kind='block')
+            ${before ? 'AND f.id<$6' : ''} ORDER BY f.id DESC LIMIT $5) p
+          ORDER BY p.id DESC`,
+          [
+            scope.network,
+            scope.contract,
+            scope.generation,
+            address,
+            limit + 1,
+            ...(before ? [before] : []),
+          ],
+        );
+      const more = rows.length > limit,
+        items = rows.slice(0, limit);
+      return {
+        friends: items.map((row) => ({
+          address: row.address,
+          nostr_pubkey: normalizePubkey(row.nostr) ?? null,
+        })),
+        next_cursor: more
+          ? this.encodeCursor(
+              scope,
+              address,
+              'mutual',
+              '',
+              items[items.length - 1].id,
+            )
+          : null,
+      };
+    });
+  }
+
+  private decodeCursor(
+    scope: ProjectionScope,
+    address: string,
+    direction: CursorDirection,
+    search: string,
+    token?: string,
+  ): string | undefined {
+    if (!token) return undefined;
+    try {
+      if (token.length > 2048) throw new Error();
+      const c = JSON.parse(Buffer.from(token, 'base64url').toString());
+      if (
+        c.network !== scope.network ||
+        c.contract !== scope.contract ||
+        c.generation !== scope.generation ||
+        c.account !== address ||
+        c.direction !== direction ||
+        (c.search ?? '') !== search
+      )
+        throw new Error();
+      const before = decimal(c.before);
+      if (BigInt(before) > 9223372036854775807n) throw new Error();
+      return before;
+    } catch {
+      throw new BadRequestException('Invalid projection cursor');
+    }
+  }
+
+  private encodeCursor(
+    scope: ProjectionScope,
+    address: string,
+    direction: CursorDirection,
+    search: string,
+    before: string,
+  ) {
+    return Buffer.from(
+      JSON.stringify({ ...scope, account: address, direction, search, before }),
+    ).toString('base64url');
+  }
+
+  private async readyState(m: EntityManager, scope: ProjectionScope) {
+    const rows = await m.query(
+      'SELECT state,synced_height::text AS completed_height,synced_hash AS completed_hash,sync_last_height::text AS pending_height,sync_last_position::text AS pending_position,(sync_end_height IS NOT NULL) AS catching_up FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3 AND NOT EXISTS(SELECT 1 FROM social_graph_projection_scopes newer WHERE newer.network=s.network AND newer.contract=s.contract AND newer.generation>s.generation)',
+      [scope.network, scope.contract, scope.generation],
+    );
+    if (rows[0]?.state !== 'ready')
+      throw new ServiceUnavailableException(
+        'Social graph projection is not ready',
+      );
+    const [row] = rows;
+    return {
+      completed_height: row.completed_height as string | null,
+      completed_hash: row.completed_hash as string | null,
+      pending_height: row.pending_height as string | null,
+      pending_position: row.pending_position as string | null,
+      catching_up: row.catching_up as boolean,
+    };
+  }
 }
+
+type CursorDirection = 'followers' | 'following' | 'mutual';

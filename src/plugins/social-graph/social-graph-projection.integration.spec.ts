@@ -539,6 +539,75 @@ const bin = findPostgresBinDir();
       await service.invalidateAfterReorg(scope);
       await expect(queries.counts(ready, 'ak_b')).rejects.toThrow('not ready');
     });
+    it('pages only unblocked mutual follows with their linked Nostr keys', async () => {
+      const hex = 'ab'.repeat(32);
+      await db.query(
+        "CREATE TABLE accounts(address text PRIMARY KEY, links jsonb NOT NULL DEFAULT '{}')",
+      );
+      try {
+        await db.query(
+          `INSERT INTO accounts(address,links) VALUES
+          ('ak_b',$1),('ak_d','{"nostr":"not-a-key"}')`,
+          [{ nostr: hex.toUpperCase() }],
+        );
+        const follow = (from: string, to: string) => ({
+          ...edge,
+          from,
+          to,
+        });
+        await service.applyEvent(scope, event('mutual-1'), [
+          ...['ak_b', 'ak_c', 'ak_d', 'ak_e', 'ak_g', 'ak_h'].map((to) =>
+            follow('ak_a', to),
+          ),
+          ...['ak_b', 'ak_c', 'ak_d', 'ak_f', 'ak_g', 'ak_h'].map((from) =>
+            follow(from, 'ak_a'),
+          ),
+          { ...follow('ak_g', 'ak_a'), kind: 'block' as const },
+          { ...follow('ak_a', 'ak_h'), kind: 'block' as const },
+        ]);
+        await service.applyEvent(scope, event('mutual-2'), [
+          { ...follow('ak_c', 'ak_a'), present: false },
+        ]);
+        await service.applyEvent(
+          { ...scope, contract: 'ct_destination' },
+          event('mutual-3'),
+          [follow('ak_a', 'ak_e'), follow('ak_e', 'ak_a')],
+        );
+        const queries = new SocialGraphQueryService(db);
+        const ready = await queries.ready(scope.network, scope.contract);
+        const first = await queries.mutual(ready, 'ak_a', 1);
+        expect(first.friends).toEqual([
+          { address: 'ak_d', nostr_pubkey: null },
+        ]);
+        const last = await queries.mutual(ready, 'ak_a', 1, first.next_cursor!);
+        expect(last.friends).toEqual([{ address: 'ak_b', nostr_pubkey: hex }]);
+        expect(last.next_cursor).toBeNull();
+        expect((await queries.mutual(ready, 'ak_b', 10)).friends).toEqual([
+          { address: 'ak_a', nostr_pubkey: null },
+        ]);
+        const followers = await queries.connections(
+          ready,
+          'ak_a',
+          'followers',
+          1,
+        );
+        for (const [account, cursor] of [
+          ['ak_b', first.next_cursor!],
+          ['ak_a', followers.next_cursor!],
+        ])
+          await expect(
+            queries.mutual(ready, account, 1, cursor),
+          ).rejects.toThrow('cursor');
+        await expect(queries.mutual(ready, 'ak_a', 101)).rejects.toThrow(
+          'Invalid page request',
+        );
+        await expect(queries.mutual(ready, 'ak_a OR 1=1', 1)).rejects.toThrow(
+          'Invalid account',
+        );
+      } finally {
+        await db.query('DROP TABLE accounts');
+      }
+    });
     it('resumes ordered catch-up and exposes only completed key-block windows', async () => {
       await db.query(
         "UPDATE social_graph_projection_scopes SET snapshot_height=100,snapshot_hash='kh_start'",
