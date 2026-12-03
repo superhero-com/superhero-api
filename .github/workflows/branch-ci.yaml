@@ -141,7 +141,18 @@ jobs:
           GOMEMLIMIT: 768MiB
           GOFLAGS: -p=2
           CGO_ENABLED: '0'
-        run: go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
+        run: |
+          # Module and checksum services can fail transiently while populating Go's cache.
+          for attempt in 1 2 3; do
+            if go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Storage fixture build failed; retrying (attempt $((attempt + 1))/3)."
+            sleep "$((attempt * 5))"
+          done
 
       - name: Install offline IPFS and multipart storage fixtures
         working-directory: ${{ runner.temp }}
