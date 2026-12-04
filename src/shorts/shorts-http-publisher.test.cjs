@@ -43,11 +43,11 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret 
   await owner.transaction(async manager => {
     for (const name of ['ShortsMetadata', 'ShortsUploads', 'ShortsPublications', 'ShortsPublisherAuthority',
       'ShortsLifecycle', 'ShortsPublicationAdmission', 'ShortsUploadBudget', 'ShortsPublicationExpiry',
-      'ShortsMainnetPublishing', 'ShortsHttpPublisher']) await new migrations[name]().up(manager);
+      'ShortsMainnetPublishing', 'ShortsHttpPublisher', 'ShortsPublicationTransactionCosts']) await new migrations[name]().up(manager);
   });
   const account = AccountMemory.generate(), creator = AccountMemory.generate().address;
   const scope = { network, contract: encode(randomBytes(32), Encoding.ContractAddress) };
-  const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000',
+  const policy = {
     maxPending: 8, maxCreatorPending: 4, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
   const deployment = { scope, sourceHash: 'a'.repeat(64), operator: account.address, policy };
   await new ShortsMetadataService(owner).initialize(scope, deployment.sourceHash);
@@ -120,7 +120,7 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret 
   claim = await rpc('claim', { id: b.id });
   const raw = await account.signTransaction(buildTx({ tag: Tag.ContractCallTx, callerId: account.address,
     contractId: scope.contract, abiVersion: 3, amount: 0, callData: publicationCalldata(claim.intent),
-    nonce: 1, ttl: 110, gasLimit: 100000, gasPrice: 1000000000, fee: '1000000000000000' }), { networkId: network });
+    nonce: 1, ttl: 110, gasLimit: 100000, gasPrice: 1000000000, fee: '20000000000000000' }), { networkId: network });
   const payload = { ...identity(), intent: claim.intent, rawTransaction: raw, accountNonce: 0, height: 100 };
   assert.equal((await send(request('persist', { ...payload, intent: { ...claim.intent, bytes: 801 } }))).status, 400);
   assert.equal((await rpc('persist', payload)).transactionHash, buildTxHash(raw));
@@ -142,12 +142,14 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret 
   const c = await content(); claim = await rpc('claim', { id: c.id });
   const expiring = await account.signTransaction(buildTx({ tag: Tag.ContractCallTx, callerId: account.address,
     contractId: scope.contract, abiVersion: 3, amount: 0, callData: publicationCalldata(claim.intent),
-    nonce: 2, ttl: 110, gasLimit: 100000, gasPrice: 1000000000, fee: '1000000000000000' }), { networkId: network });
+    nonce: 2, ttl: 110, gasLimit: 100000, gasPrice: 1000000000, fee: '20000000000000000' }), { networkId: network });
   await rpc('persist', { ...identity(), intent: claim.intent, rawTransaction: expiring, accountNonce: 1, height: 100 });
   const expiry = { ...identity(), transactionHash: buildTxHash(expiring), accountNonce: 1,
     blockHash: encode(randomBytes(32), Encoding.KeyBlockHash), height: 111, tipHeight: 114 };
   assert.equal((await send(request('expire', { ...expiry, height: 110 }))).status, 409);
   await rpc('expire', expiry);
+  const [{ cost }] = await owner.query('SELECT sum(reserved_cost)::text AS cost FROM shorts_publication_jobs WHERE operator=$1', [account.address]);
+  assert.equal(cost, '40200000000000000');
   assert.equal((await rpc('status', { id: c.id, creator })).expiryHeight, 111);
   const d = await content(); claim = await rpc('claim', { id: d.id });
   await rpc('reconcile', { ...identity(), intent: claim.intent,

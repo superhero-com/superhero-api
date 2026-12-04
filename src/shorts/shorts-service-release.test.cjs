@@ -26,7 +26,7 @@ async function fixture(t) {
     SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_JSON: fixtureValue(file) };
   const files = { 's3.json': { accessKeyId: 'fixture', secretAccessKey: 'fixture-only' },
     'keys.json': { activeKeyId: 'key1', keys: { key1: 'a'.repeat(64) } },
-    'policy.json': { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000',
+    'policy.json': {
       maxPending: 2, maxCreatorPending: 1, leaseMs: 3000, maxTtlBlocks: 20, confirmations: 3 },
     'artifact.json': artifact };
   for (const [name, value] of Object.entries(files)) await writeFile(join(dir, name), JSON.stringify(value), { mode: 0o600 });

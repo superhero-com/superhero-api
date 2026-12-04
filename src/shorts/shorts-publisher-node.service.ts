@@ -1,6 +1,14 @@
 import { shortsJsonValue } from './shorts-environment';
 import { Inject, Injectable, OnModuleInit } from '@nestjs/common';
-import { AccountMemory, AeSdk, Contract, Node } from '@aeternity/aepp-sdk';
+import {
+  AccountMemory,
+  AeSdk,
+  Contract,
+  Node,
+  buildTx,
+  unpackTx,
+  Tag,
+} from '@aeternity/aepp-sdk';
 import { shortsContractPolicy, shortsVideo } from './shorts-contract-policy';
 import { createHttpHeaders, HttpClient } from '@azure/core-rest-pipeline';
 import { createHash } from 'node:crypto';
@@ -8,7 +16,10 @@ import {
   SHORTS_PUBLISHER_CONFIG,
   ShortsPublisherConfig,
 } from './shorts-publisher.config';
-import { PublicationIntent } from './shorts-publication-transaction';
+import {
+  PublicationIntent,
+  publicationCalldata,
+} from './shorts-publication-transaction';
 import { SignedPublicationClaim } from './shorts-publication-boundary.service';
 import {
   observePublication,
@@ -186,9 +197,8 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       operator: this.config.operator,
       contractPublishingEnabled: policy.publishingEnabled,
       balanceAettos: balance.toString(),
-      funded: balance >= BigInt(this.config.policy.maxTransactionCost),
-      maxTransactionCost: this.config.policy.maxTransactionCost,
-      rollingCostLimit: this.config.policy.rollingCostLimit,
+      // A concrete publication checks its calculated fee and gas against this balance.
+      funded: balance > 0n,
     };
   }
   private head() {
@@ -248,7 +258,7 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       account.kind !== 'basic' ||
       !Number.isSafeInteger(account.nonce) ||
       account.nonce < 0 ||
-      account.balance < BigInt(this.config.policy.maxTransactionCost)
+      BigInt(account.balance) <= 0n
     )
       throw new Error('Publisher account is unavailable or underfunded');
     // The SDK reads nonce from these options, although its public declaration omits it.
@@ -267,8 +277,37 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       options,
     );
     currentPublisherAttempt();
+    const gasUsed = Number(simulation.result?.gasUsed);
+    if (!Number.isSafeInteger(gasUsed) || gasUsed < 1)
+      throw new Error('Publication simulation did not report gas usage');
+    if (Math.ceil(gasUsed * 1.2) + 1000 > 1000000)
+      throw new Error('Publication simulation exceeds its gas budget');
+    const unsigned = buildTx({
+      ...unpackTx(simulation.rawTx, Tag.ContractCallTx),
+      gasLimit: Math.ceil(gasUsed * 1.2) + 1000,
+      fee: undefined,
+    });
+    const bounded = unpackTx(unsigned, Tag.ContractCallTx) as any;
+    if (
+      bounded.callerId !== this.config.operator ||
+      bounded.contractId !== this.config.scope.contract ||
+      bounded.callData !== publicationCalldata(intent) ||
+      BigInt(bounded.amount) !== 0n ||
+      bounded.nonce !== account.nonce + 1 ||
+      bounded.ttl !== options.ttl ||
+      bounded.abiVersion !== 3
+    )
+      throw new Error('Publication simulation changed the signing intent');
+    if (
+      BigInt(bounded.fee) +
+        BigInt(bounded.gasLimit) * BigInt(bounded.gasPrice) >
+      BigInt(account.balance)
+    )
+      throw new Error(
+        'Publisher balance is below the calculated transaction cost',
+      );
     return {
-      rawTransaction: await this.account.signTransaction(simulation.rawTx, {
+      rawTransaction: await this.account.signTransaction(unsigned, {
         networkId: this.config.release.network,
       }),
       accountNonce: account.nonce,

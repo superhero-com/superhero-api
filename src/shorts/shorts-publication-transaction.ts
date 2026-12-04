@@ -18,8 +18,6 @@ export interface PublicationIntent {
   bytes: number;
 }
 export interface PublishingPolicy {
-  maxTransactionCost: string;
-  rollingCostLimit: string;
   maxPending: number;
   maxCreatorPending: number;
   leaseMs: number;
@@ -28,12 +26,8 @@ export interface PublishingPolicy {
 }
 
 export function publishingPolicy(policy: PublishingPolicy): PublishingPolicy {
-  const amounts = [policy?.maxTransactionCost, policy?.rollingCostLimit];
   if (
-    amounts.some(
-      (v) => typeof v !== 'string' || !/^[1-9][0-9]{0,59}$/.test(v),
-    ) ||
-    BigInt(policy.rollingCostLimit) < BigInt(policy.maxTransactionCost) ||
+    !policy ||
     !Number.isSafeInteger(policy.maxPending) ||
     policy.maxPending < 1 ||
     policy.maxPending > 1000 ||
@@ -52,8 +46,6 @@ export function publishingPolicy(policy: PublishingPolicy): PublishingPolicy {
   )
     throw new BadRequestException('Invalid publication limits');
   return {
-    maxTransactionCost: policy.maxTransactionCost,
-    rollingCostLimit: policy.rollingCostLimit,
     maxPending: policy.maxPending,
     maxCreatorPending: policy.maxCreatorPending,
     leaseMs: policy.leaseMs,
@@ -155,8 +147,7 @@ export function publicationTransaction(
     const fee = BigInt(call.fee),
       gasPrice = BigInt(call.gasPrice);
     const cost = fee + BigInt(call.gasLimit) * gasPrice;
-    if (fee <= 0n || gasPrice <= 0n || cost > BigInt(policy.maxTransactionCost))
-      throw new Error();
+    if (fee <= 0n || gasPrice <= 0n) throw new Error();
     return {
       hash: buildTxHash(raw as `tx_${string}`),
       nonce: call.nonce,
@@ -165,7 +156,7 @@ export function publicationTransaction(
     };
   } catch {
     throw new BadRequestException(
-      'Signed transaction is outside publication authority or budget',
+      'Signed transaction is outside publication authority',
     );
   }
 }

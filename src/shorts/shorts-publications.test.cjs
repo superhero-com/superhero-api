@@ -12,7 +12,7 @@ const { ShortsMetadataService } = require('./shorts-metadata.service');
 const { ShortsPublicationsService } = require('./shorts-publications.service');
 const { publicationCalldata, publicationTransaction } = require('./shorts-publication-transaction');
 
-const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000',
+const policy = {
   maxPending: 8, maxCreatorPending: 4, leaseMs: 1000, maxTtlBlocks: 20, confirmations: 3 };
 const contract = () => encode(randomBytes(32), Encoding.ContractAddress);
 const block = () => encode(randomBytes(32), Encoding.MicroBlockHash);
@@ -46,11 +46,11 @@ test('publication authority validates real offline signatures and an exact zero-
   const wrong = [await sign(account, scope, intent, {}, 'ae_mainnet'), await sign(alien, scope, intent),
     await sign(account, scope, { ...intent, creator: account.address }), await sign(account, scope, { ...intent, bytes: 801 }),
     await sign(account, scope, { ...intent, id: randomUUID() }), await sign(account, scope, { ...intent, cid: 'bafywrong' }),
-    ...await Promise.all([{ contractId: contract() }, { amount: 1 }, { nonce: 2 }, { ttl: 0 }, { ttl: 100 }, { ttl: 121 },
-      { fee: '2000000000000001' }].map(o => sign(account, scope, intent, o))),
+    ...await Promise.all([{ contractId: contract() }, { amount: 1 }, { nonce: 2 }, { ttl: 0 }, { ttl: 100 }, { ttl: 121 }].map(o => sign(account, scope, intent, o))),
     await account.signTransaction(buildTx({ tag: Tag.SpendTx, senderId: account.address, recipientId: alien.address, amount: 0, nonce: 1 }), { networkId: 'ae_uat' }),
     unsigned(account, scope, intent), 'tx_bad', valid.slice(0, -5) + 'aaaaa', 'x'.repeat(33000)];
   for (const raw of wrong) assert.throws(() => check(raw), { status: 400 });
+  assert.equal(check(await sign(account, scope, intent, { fee: '20000000000000000' })).cost, '20100000000000000');
   assert.throws(() => publicationTransaction(valid, intent, scope.contract, account.address, NaN, 100, policy, scope.network), { status: 400 });
 });
 
@@ -93,7 +93,7 @@ test('durable publisher journal serializes account authority and preserves uncer
     await assert.rejects(a.initialize(f.scope, sourceHash, AccountMemory.generate().address, policy), { status: 409 });
     await assert.rejects(a.initialize(f.scope, sourceHash, f.account.address, { ...policy, maxPending: 9 }), { status: 409 });
     await assert.rejects(a.initialize({ ...f.scope, network: 'ae_mainnet' }, sourceHash, f.account.address, policy), { status: 409 });
-    await assert.rejects(a.initialize(f.scope, sourceHash, f.account.address, { ...policy, maxTransactionCost: '1e3' }), { status: 400 });
+    await assert.rejects(a.initialize(f.scope, sourceHash, f.account.address, { ...policy, maxPending: '1e3' }), { status: 400 });
     await assert.rejects(a.claim({ ...f.scope, contract: contract() }), { status: 503 });
   });
   await t.test('creator admission is idempotent, scoped and bounded across simultaneous requests', async () => {
@@ -171,14 +171,16 @@ test('durable publisher journal serializes account authority and preserves uncer
     const r = await content(f); await assert.rejects(a.enqueue(f.scope, r.id, creator), { status: 503 });
     await a.settle(f.scope, claim, proof(raw)); assert.equal(await b.claim(f.scope), undefined);
   });
-  await t.test('confirmation threshold, durable nonce and rolling reserved cost survive a failed call', async () => {
-    const f = await fixture(undefined, { ...policy, rollingCostLimit: '2000000000000000' }), { claim, raw } = await prepared(f);
+  await t.test('confirmation threshold, durable nonce and cost accounting survive a failed call without spending caps', async () => {
+    const f = await fixture(), { claim, raw } = await prepared(f);
     await assert.rejects(a.settle(f.scope, claim, { ...proof(raw), tipHeight: 103 }), { status: 409 });
     await a.settle(f.scope, claim, proof(raw, 'revert')); assert.equal((await get(f, claim.id)).status, 'reverted');
     const r = await content(f); await a.enqueue(f.scope, r.id, creator); const next = await b.claim(f.scope);
     await assert.rejects(b.persistSigned(f.scope, next, await sign(f.account, f.scope, next.intent), 0, 100), { status: 409 });
-    await assert.rejects(b.persistSigned(f.scope, next, await sign(f.account, f.scope, next.intent, { nonce: 2 }), 1, 100), { status: 503 });
-    assert.equal((await get(f, r.id)).raw_tx, null);
+    const expensive = await sign(f.account, f.scope, next.intent, { nonce: 2, fee: '20000000000000000' });
+    await b.persistSigned(f.scope, next, expensive, 1, 100);
+    assert.equal((await get(f, r.id)).raw_tx, expensive);
+    assert.equal((await get(f, r.id)).reserved_cost, '20100000000000000');
   });
   await t.test('actual killed process leaves committed signed bytes recoverable by another pool', async () => {
     const f = await fixture(), r = await content(f); await a.enqueue(f.scope, r.id, creator);

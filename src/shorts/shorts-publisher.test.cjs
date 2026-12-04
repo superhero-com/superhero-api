@@ -45,7 +45,7 @@ test('isolated publisher runtime preserves transactions and gates publication', 
   const principals = [], meta = new ShortsMetadataService(owner), journal = new ShortsPublicationsService(owner);
   t.after(async () => { for (const p of principals) { await p.db.destroy(); await p.dispose(); } await owner.destroy(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.destroy(); });
   const creator = AccountMemory.generate().address, sourceHash = 'a'.repeat(64);
-  const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 8,
+  const policy = { maxPending: 8,
     maxCreatorPending: 4, leaseMs: 3000, maxTtlBlocks: 20, confirmations: 3 };
   async function role(scope, kind) {
     const p = await publisherRole(admin, { url: url.href, schema, scope, kind });
@@ -405,7 +405,7 @@ test('publisher configuration rejects shared secrets, wrong deployments and inva
   const dir = await mkdtemp(join(tmpdir(), 'shorts-publisher-')); t.after(() => rm(dir, { recursive: true, force: true }));
   const account = AccountMemory.generate();
   const { artifact, release: manifest } = releaseFixture({ operator: account.address });
-  const limits = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
+  const limits = { maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
   const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', SHORTS_DEPLOYMENT_JSON: JSON.stringify(manifest), SHORTS_CONTRACT_ARTIFACT_JSON: JSON.stringify(artifact), SHORTS_PUBLISHING_POLICY_JSON: JSON.stringify(limits), SHORTS_OPERATOR_KEY_JSON: JSON.stringify({ secretKey: account.secretKey }) };
   assert.equal((await shortsPublisherConfig(env)).operator, account.address);
   for (const patch of [{ SHORTS_S3_SECRET_KEY_FILE: '/other-key' }, { SHORTS_IPFS_TOKEN: fixtureValue('/pin-key') }, { AE_NETWORK_ID: 'ae_mainnet' }, { SHORTS_PUBLISHER_NODE_URL: 'http://remote.invalid' }, { SHORTS_DEMO_AUTO_APPROVE: '1' }]) await assert.rejects(shortsPublisherConfig({ ...env, ...patch }));
@@ -460,7 +460,7 @@ for (const network of ['ae_uat', 'ae_mainnet']) test(`real SDK ${network} prefli
   t.after(async () => { server.closeAllConnections(); server.close(); await rm(dir, { recursive: true, force: true }); });
   const keyJson = join(dir, 'operator.json'); await writeFile(keyJson, JSON.stringify({ secretKey: account.secretKey }), { mode: 0o600 });
   const config = { scope: { network, contract }, operator: account.address, keyJson: fixtureValue(keyJson), nodeUrl: `http://127.0.0.1:${server.address().port}`,
-    artifact: { aci, bytecodeHash: createHash('sha256').update(bytecode).digest('hex') }, policy: { maxTransactionCost: '2000000000000000', maxTtlBlocks: 20, confirmations: 3 } };
+    artifact: { aci, bytecodeHash: createHash('sha256').update(bytecode).digest('hex') }, policy: { maxTtlBlocks: 20, confirmations: 3 } };
   config.release = releaseFixture({ network, middleware: network === 'ae_mainnet' ? 'https://mainnet.aeternity.io/mdw' : 'https://testnet.aeternity.io/mdw', contract, operator: account.address, treasury: account.address, node: config.nodeUrl }, { aci, bytecode, bytecodeHash: digest(bytecode) }).release;
   const service = new ShortsPublisherNodeService(config); await service.onModuleInit();
   const { ShortsPublisherCheckNodeService, ShortsPublisherCheckService } = require('./shorts-publisher-check.module');

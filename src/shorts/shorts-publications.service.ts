@@ -364,23 +364,14 @@ export class ShortsPublicationsService {
         account.policy,
         scope.network,
       );
-      const [{ nonce, cost }] = await db.query(
+      const [{ nonce }] = await db.query(
         `SELECT (SELECT max(nonce - CASE WHEN status='cancelled' THEN 1 ELSE 0 END)
-          FROM shorts_publication_jobs WHERE network=$1 AND operator=$2 AND nonce IS NOT NULL) AS nonce,
-        (SELECT coalesce(sum(reserved_cost),0)::text FROM shorts_publication_jobs WHERE network=$1 AND operator=$2
-          AND (signed_at>statement_timestamp()-interval '24 hours' OR status='signed')) AS cost`,
+          FROM shorts_publication_jobs WHERE network=$1 AND operator=$2 AND nonce IS NOT NULL) AS nonce`,
         [scope.network, account.operator],
       );
       if (nonce !== null && BigInt(accountNonce) < BigInt(nonce))
         throw new ConflictException(
           'Node nonce is behind the durable publication journal',
-        );
-      if (
-        BigInt(cost) + BigInt(tx.cost) >
-        BigInt(account.policy.rollingCostLimit)
-      )
-        throw new ServiceUnavailableException(
-          'Publication spending limit reached',
         );
       return this.result(
         await this.change(

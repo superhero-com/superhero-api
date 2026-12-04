@@ -234,7 +234,7 @@ test('shared retained upload budgets survive competing requests, recovery, histo
     const deployment = { network: 'ae_uat', contract: encode(Buffer.alloc(32, 7), Encoding.ContractAddress),
       operator: encode(Buffer.alloc(32, 8), Encoding.AccountAddress), sourceHash: hash };
     const scope = { network: deployment.network, contract: deployment.contract };
-    const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000',
+    const policy = {
       maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
     const manifest = join(directory, 'deployment.json'), policyFile = join(directory, 'policy.json'), envFile = join(directory, 'setup.env');
     await writeFile(manifest, JSON.stringify(releaseFixture(deployment).release)); await writeFile(policyFile, JSON.stringify(policy));

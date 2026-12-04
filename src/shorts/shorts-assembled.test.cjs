@@ -50,7 +50,7 @@ test('complete hosted module shares upload, media and publication controls acros
   const scope = { network, contract: encode(randomBytes(32), Encoding.ContractAddress) }, sourceHash = hash('owned offline contract');
   const creator = AccountMemory.generate(), operator = AccountMemory.generate();
   const deployment = freeReleaseFixture({ ...scope, sourceHash, operator: operator.address, node: network === 'ae_mainnet' ? 'https://mainnet.aeternity.io' : 'https://testnet.aeternity.io', middleware: network === 'ae_mainnet' ? 'https://mainnet.aeternity.io/mdw' : 'https://testnet.aeternity.io/mdw' }, { sourceHash });
-  const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 2,
+  const policy = { maxPending: 2,
     maxCreatorPending: 1, leaseMs: 3000, maxTtlBlocks: 20, confirmations: 3 };
   const admin = await new DataSource({ type: 'postgres', url: endpoints.PG_URL.href }).initialize();
   const children = [], fixtureRuntimes = [], roles = [], sockets = new Set(), ownedPins = new Set();
