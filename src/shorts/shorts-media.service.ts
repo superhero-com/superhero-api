@@ -800,12 +800,20 @@ export class ShortsMediaService implements OnModuleInit, OnModuleDestroy {
       ),
     );
   }
-  async preview(short: ShortRecord) {
-    return this.withCapacity(short, undefined, (signal) =>
-      validateOriginalContent(short) &&
-      (short.publication === 'published' || short.publication === 'withdrawn')
-        ? this.retrieveFile(short, 'video.mp4', signal)
-        : this.preparedFile(short, 'video.mp4', signal),
+  async preview(short: ShortRecord, parent?: AbortSignal) {
+    return this.withCapacity(short, parent, (signal) =>
+      this.remoteMedia.previewEnabled
+        ? this.remoteMedia.preview(
+            this.scope(),
+            shortsStorageSourceHash(this.records!.chain),
+            short,
+            signal,
+          )
+        : validateOriginalContent(short) &&
+            (short.publication === 'published' ||
+              short.publication === 'withdrawn')
+          ? this.retrieveFile(short, 'video.mp4', signal)
+          : this.preparedFile(short, 'video.mp4', signal),
     );
   }
   async moderationHealth() {

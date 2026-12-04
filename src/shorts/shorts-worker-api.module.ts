@@ -54,9 +54,9 @@ export class ShortsApiCoordinator
     try {
       await this.initialize();
       this.ready = true;
-    } catch {
+    } catch (error) {
       this.ready = false;
-      this.availability?.disable();
+      this.availability?.disable('ShortsApiCoordinator', error);
       this.logger.warn(
         'Shorts disabled: check the API database connection and coordinator migrations, then restart. The API will continue; Shorts operations return 503',
       );

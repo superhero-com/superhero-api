@@ -411,6 +411,6 @@ test('the production API obtains scanner readiness through the transfer service 
   global.fetch = async () => { throw new TypeError('fixture offline'); };
   assert.equal(await media.moderationHealth(),false);
   process.env.SHORTS_MEDIA_TRANSFER_RESCAN='false';
-  assert.throws(()=>provider.useFactory(new ShortsMediaTransferClientService()), /Moderation requires HTTPS|SHORTS_MODERATION_TOKEN/);
+  assert.equal(provider.useFactory(new ShortsMediaTransferClientService()), null, 'A legacy false flag cannot require local scanner credentials');
   await media.onModuleDestroy();
 });

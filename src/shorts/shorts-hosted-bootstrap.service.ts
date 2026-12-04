@@ -45,10 +45,10 @@ export class ShortsHostedBootstrapService implements OnApplicationBootstrap {
       component = 'hosting';
       await this.hosting.initialize();
       if (!this.availability.available) return;
-    } catch {
-      this.availability.disable();
+    } catch (error) {
+      this.availability.disable(component, error);
       this.logger.warn(
-        `Shorts disabled: ${component} readiness failed. Check its configuration and migrations, then restart. The API will continue; Shorts operations return 503`,
+        `Shorts disabled: ${component} readiness failed (${this.availability.startupStatus().failure!.reason}). Check its configuration and migrations, then restart. The API will continue; Shorts operations return 503`,
       );
       return;
     }
