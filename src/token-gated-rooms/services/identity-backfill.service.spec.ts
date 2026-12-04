@@ -3,6 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Account } from '@/account/entities/account.entity';
 import { RoomMembership } from '../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { IdentityService } from './identity.service';
 import { IdentityBackfillService } from './identity-backfill.service';
 import tgrConfig from '../config/tgr.config';
@@ -28,7 +29,11 @@ describe('IdentityBackfillService (Task 05)', () => {
   let backfill: IdentityBackfillService;
   let identity: IdentityService;
   let accountRepo: { find: jest.Mock };
-  let membershipRepo: { update: jest.Mock; createQueryBuilder: jest.Mock };
+  let membershipRepo: {
+    query: jest.Mock;
+    metadata: { tableName: string };
+    createQueryBuilder: jest.Mock;
+  };
   let memberQb: {
     innerJoin: jest.Mock;
     select: jest.Mock;
@@ -51,7 +56,8 @@ describe('IdentityBackfillService (Task 05)', () => {
     };
     accountRepo = { find: jest.fn().mockResolvedValue([]) };
     membershipRepo = {
-      update: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn().mockResolvedValue([]),
+      metadata: { tableName: 'room_membership' },
       createQueryBuilder: jest.fn().mockReturnValue(memberQb),
     };
 
@@ -67,6 +73,10 @@ describe('IdentityBackfillService (Task 05)', () => {
           useValue: membershipRepo,
         },
         {
+          provide: getRepositoryToken(RoomRetiredPubkey),
+          useValue: { metadata: { tableName: 'room_retired_pubkey' } },
+        },
+        {
           provide: tgrConfig.KEY,
           useValue: { nostrLinkProvider: PROVIDER, backfillBatchSize: 200 },
         },
@@ -77,6 +87,10 @@ describe('IdentityBackfillService (Task 05)', () => {
     backfill = moduleRef.get(IdentityBackfillService);
     identity = moduleRef.get(IdentityService);
   });
+
+  /** Params of each `IdentityService.setMemberPubkey` statement the backfill ran. */
+  const pubkeyWrites = () =>
+    membershipRepo.query.mock.calls.map(([, params]) => params);
 
   it('resolves linked holders (hex + npub), leaves unlinked/malformed null', async () => {
     memberQb.getRawMany.mockResolvedValueOnce([
@@ -96,28 +110,14 @@ describe('IdentityBackfillService (Task 05)', () => {
 
     expect(result).toEqual({ scanned: 4, linked: 2, unlinked: 2 });
 
-    // Linked holders get their hex written.
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { member_address: LINKED_HEX },
-      { member_pubkey: HEX },
-    );
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { member_address: LINKED_NPUB },
-      { member_pubkey: HEX },
-    );
-    // Unlinked & malformed are nulled (invariant), never the malformed value.
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { member_address: NO_NOSTR },
-      { member_pubkey: null },
-    );
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { member_address: MALFORMED },
-      { member_pubkey: null },
-    );
-    // No update ever carries the malformed value.
-    for (const [, set] of membershipRepo.update.mock.calls) {
-      expect(set.member_pubkey === 'deadbeef').toBe(false);
-    }
+    // Linked holders get their hex written; unlinked & malformed are nulled
+    // (invariant), never the malformed value. Params: [member_address, pubkey].
+    expect(pubkeyWrites()).toEqual([
+      [LINKED_HEX, HEX],
+      [LINKED_NPUB, HEX],
+      [NO_NOSTR, null],
+      [MALFORMED, null],
+    ]);
 
     // Cache seeded for the two linked holders.
     expect(identity.cacheSize).toBe(2);
@@ -154,10 +154,10 @@ describe('IdentityBackfillService (Task 05)', () => {
     expect(memberQb.where).toHaveBeenCalledWith('m.member_address > :cursor', {
       cursor: 'ak_d',
     });
-    // This service only ever writes member_pubkey.
-    for (const [, set] of membershipRepo.update.mock.calls) {
-      expect(Object.keys(set)).toEqual(['member_pubkey']);
-    }
+    // This service only ever writes member_pubkey (no extra column params).
+    expect(pubkeyWrites()).toEqual(
+      ['ak_a', 'ak_b', 'ak_c', 'ak_d', 'ak_e'].map((a) => [a, null]),
+    );
   });
 
   it('is idempotent: a second run produces the same writes', async () => {

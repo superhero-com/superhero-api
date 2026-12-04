@@ -2,6 +2,7 @@ import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { TokensService } from '@/tokens/tokens.service';
 import { attachTokenRanks } from '@/tokens/utils/token-rank.util';
 import { ApiOkResponsePaginated } from '@/utils/api-type';
+import { assertPagination } from '@/utils/pagination';
 import {
   Controller,
   DefaultValuePipe,
@@ -21,6 +22,7 @@ import { Pagination, paginate } from 'nestjs-typeorm-paginate';
 import { Repository } from 'typeorm';
 import { TransactionDto } from '../dto/transaction.dto';
 import { Transaction } from '../entities/transaction.entity';
+import { toTransactionResponseRow } from '../utils/transaction-prices';
 import {
   AeTransactionHashPipe,
   OptionalAeAccountAddressPipe,
@@ -59,7 +61,12 @@ export class TransactionsController {
     required: false,
   })
   @ApiQuery({ name: 'page', type: 'number', required: false })
-  @ApiQuery({ name: 'limit', type: 'number', required: false })
+  @ApiQuery({
+    name: 'limit',
+    type: 'number',
+    required: false,
+    description: '1–100, default 100.',
+  })
   @ApiQuery({
     name: 'includes',
     enum: ['token'],
@@ -82,6 +89,7 @@ export class TransactionsController {
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit = 100,
   ): Promise<Pagination<Transaction>> {
+    assertPagination(page, limit);
     const queryBuilder =
       this.transactionsRepository.createQueryBuilder('transactions');
     if (includes === 'token' || account_address) {
@@ -172,6 +180,6 @@ export class TransactionsController {
     if (!transaction) {
       throw new NotFoundException(`Transaction with hash ${tx_hash} not found`);
     }
-    return transaction;
+    return toTransactionResponseRow(transaction);
   }
 }

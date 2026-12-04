@@ -1,0 +1,7 @@
+{
+  "maxPending": 8,
+  "maxCreatorPending": 2,
+  "leaseMs": 120000,
+  "maxTtlBlocks": 30,
+  "confirmations": 3
+}

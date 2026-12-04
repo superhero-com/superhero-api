@@ -569,15 +569,12 @@ export class EligibilityService {
     } = args;
 
     if (existing) {
-      await this.membershipRepo.update(
+      // `existing` may be stale, so the pubkey write must go through the helper
+      // that records whichever key it actually replaces.
+      await this.identity.setMemberPubkey(
         { id: existing.id },
-        {
-          eligible,
-          role,
-          member_pubkey: memberPubkey ?? null,
-          relay_state: relayState,
-          updated_at: new Date(),
-        },
+        memberPubkey ?? null,
+        { eligible, role, relay_state: relayState },
       );
       return;
     }

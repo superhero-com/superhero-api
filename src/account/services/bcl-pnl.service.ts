@@ -7,6 +7,9 @@ import { Transaction } from '@/transactions/entities/transaction.entity';
 // Walking a whale's tens of thousands of tokens otherwise stalls requests for
 // most of a second; about 20 ms of work fits in this many.
 const TOKENS_PER_EVENT_LOOP_TURN = 1000;
+// Same idea, for the per-window rows of the daily PnL batch.
+const DAILY_PNL_ROWS_PER_EVENT_LOOP_TURN = 10_000;
+const SNAPSHOT_TS_TOLERANCE_MS = 1000;
 
 export interface DailyPnlWindow {
   /** Unix epoch milliseconds — upper bound of the day window (exclusive) */
@@ -258,7 +261,7 @@ export class BclPnlService {
       WITH
       -- All transactions for this address, scanned once
       address_txs AS MATERIALIZED (
-        SELECT sale_address, created_at, tx_type, volume, amount
+        SELECT sale_address, created_at, tx_type, volume, amount_ae, rate_usd
         FROM transactions
         WHERE address = $1
       ),
@@ -276,9 +279,9 @@ export class BclPnlService {
           COALESCE(SUM(CASE WHEN tx_type IN ('buy', 'create_community')
             THEN CAST(volume AS DECIMAL) ELSE 0 END), 0) AS cum_vol_bought,
           COALESCE(SUM(CASE WHEN tx_type IN ('buy', 'create_community')
-            THEN CAST(NULLIF(amount->>'ae', 'NaN') AS DECIMAL) ELSE 0 END), 0) AS cum_spent_ae,
+            THEN NULLIF(amount_ae, 'NaN') ELSE 0 END), 0) AS cum_spent_ae,
           COALESCE(SUM(CASE WHEN tx_type IN ('buy', 'create_community')
-            THEN CAST(NULLIF(amount->>'usd', 'NaN') AS DECIMAL) ELSE 0 END), 0) AS cum_spent_usd,
+            THEN NULLIF(amount_ae * rate_usd, 'NaN') ELSE 0 END), 0) AS cum_spent_usd,
           MIN(CASE WHEN tx_type IN ('buy', 'create_community')
             THEN created_at ELSE NULL END) AS first_buy_at
         FROM address_txs
@@ -294,12 +297,12 @@ export class BclPnlService {
         FROM (SELECT sale_address FROM token_agg WHERE current_holdings > 0) t
         CROSS JOIN LATERAL (
           SELECT
-            CAST(NULLIF(p.buy_price->>'ae', 'NaN') AS DECIMAL) AS unit_price_ae,
-            CAST(NULLIF(p.buy_price->>'usd', 'NaN') AS DECIMAL) AS unit_price_usd
+            NULLIF(p.buy_price_ae, 'NaN') AS unit_price_ae,
+            NULLIF(p.buy_price_ae * p.rate_usd, 'NaN') AS unit_price_usd
           FROM transactions p
           WHERE p.sale_address = t.sale_address
-            AND p.buy_price->>'ae' IS NOT NULL
-            AND p.buy_price->>'ae' NOT IN ('NaN', 'null', '')
+            AND p.buy_price_ae IS NOT NULL
+            AND p.buy_price_ae <> 'NaN'
           ORDER BY p.created_at DESC
           LIMIT 1
         ) x
@@ -310,8 +313,8 @@ export class BclPnlService {
         SELECT
           s.sale_address,
           s.created_at AS sell_at,
-          CAST(NULLIF(s.amount->>'ae', 'NaN') AS DECIMAL) AS proceeds_ae,
-          CAST(NULLIF(s.amount->>'usd', 'NaN') AS DECIMAL) AS proceeds_usd,
+          NULLIF(s.amount_ae, 'NaN') AS proceeds_ae,
+          NULLIF(s.amount_ae * s.rate_usd, 'NaN') AS proceeds_usd,
           CAST(s.volume AS DECIMAL) AS sell_volume,
           CASE WHEN ta.cum_vol_bought > 0
             THEN (ta.cum_spent_ae / ta.cum_vol_bought) * CAST(s.volume AS DECIMAL)
@@ -435,13 +438,13 @@ export class BclPnlService {
           COALESCE(SUM(CASE WHEN tx.tx_type = 'sell'
             THEN CAST(tx.volume AS DECIMAL) ELSE 0 END), 0) AS sold,
           COALESCE(SUM(CASE WHEN tx.tx_type IN ('buy', 'create_community')
-            THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL) ELSE 0 END), 0) AS spent_ae,
+            THEN NULLIF(tx.amount_ae, 'NaN') ELSE 0 END), 0) AS spent_ae,
           COALESCE(SUM(CASE WHEN tx.tx_type IN ('buy', 'create_community')
-            THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL) ELSE 0 END), 0) AS spent_usd,
+            THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN') ELSE 0 END), 0) AS spent_usd,
           COALESCE(SUM(CASE WHEN tx.tx_type = 'sell'
-            THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL) ELSE 0 END), 0) AS received_ae,
+            THEN NULLIF(tx.amount_ae, 'NaN') ELSE 0 END), 0) AS received_ae,
           COALESCE(SUM(CASE WHEN tx.tx_type = 'sell'
-            THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL) ELSE 0 END), 0) AS received_usd
+            THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN') ELSE 0 END), 0) AS received_usd
         FROM transactions tx
         WHERE tx.address = $1
           AND tx.block_height < $2
@@ -516,22 +519,22 @@ export class BclPnlService {
       -- The lookups calculateTokenPnls runs: tied micro-block trades come
       -- back in index order, which no sort can reproduce.
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'ae', 'NaN') AS DECIMAL) AS price_ae
+        SELECT NULLIF(p.buy_price_ae, 'NaN') AS price_ae
         FROM transactions p
         WHERE p.sale_address = pr.sale_address
           AND p.block_height <= pr.snapshot_height
-          AND p.buy_price->>'ae' IS NOT NULL
-          AND p.buy_price->>'ae' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae IS NOT NULL
+          AND p.buy_price_ae <> 'NaN'
         ORDER BY p.block_height DESC, p.created_at DESC
         LIMIT 1
       ) ae_price ON true
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'usd', 'NaN') AS DECIMAL) AS price_usd
+        SELECT NULLIF(p.buy_price_ae * p.rate_usd, 'NaN') AS price_usd
         FROM transactions p
         WHERE p.sale_address = pr.sale_address
           AND p.block_height <= pr.snapshot_height
-          AND p.buy_price->>'usd' IS NOT NULL
-          AND p.buy_price->>'usd' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae * p.rate_usd IS NOT NULL
+          AND p.buy_price_ae * p.rate_usd <> 'NaN'
         ORDER BY p.block_height DESC, p.created_at DESC
         LIMIT 1
       ) usd_price ON true
@@ -679,7 +682,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -689,7 +692,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -711,7 +714,7 @@ export class BclPnlService {
       -- Scan every candidate's transactions once. MATERIALIZED keeps
       -- PostgreSQL 12+ from inlining this and rescanning it per height.
       addr_txs AS MATERIALIZED (
-        SELECT address, sale_address, block_height, tx_type, volume, amount
+        SELECT address, sale_address, block_height, tx_type, volume, amount_ae, rate_usd
         FROM transactions
         WHERE address = ANY($1::text[])
       ),
@@ -754,7 +757,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -764,7 +767,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -774,7 +777,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type = 'sell'${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -784,7 +787,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type = 'sell'${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -819,22 +822,22 @@ export class BclPnlService {
         usd_price.current_unit_price_usd
       FROM aggregated_holdings agg
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'ae', 'NaN') AS DECIMAL) AS current_unit_price_ae
+        SELECT NULLIF(p.buy_price_ae, 'NaN') AS current_unit_price_ae
         FROM transactions p
         WHERE p.sale_address = agg.sale_address
           AND p.block_height <= agg.snapshot_height
-          AND p.buy_price->>'ae' IS NOT NULL
-          AND p.buy_price->>'ae' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae IS NOT NULL
+          AND p.buy_price_ae <> 'NaN'
         ORDER BY p.block_height DESC, p.created_at DESC
         LIMIT 1
       ) ae_price ON true
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'usd', 'NaN') AS DECIMAL) AS current_unit_price_usd
+        SELECT NULLIF(p.buy_price_ae * p.rate_usd, 'NaN') AS current_unit_price_usd
         FROM transactions p
         WHERE p.sale_address = agg.sale_address
           AND p.block_height <= agg.snapshot_height
-          AND p.buy_price->>'usd' IS NOT NULL
-          AND p.buy_price->>'usd' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae * p.rate_usd IS NOT NULL
+          AND p.buy_price_ae * p.rate_usd <> 'NaN'
         ORDER BY p.block_height DESC, p.created_at DESC
         LIMIT 1
       ) usd_price ON true
@@ -902,7 +905,7 @@ export class BclPnlService {
       ),
       -- Scan the address's transactions exactly once.
       address_txs AS MATERIALIZED (
-        SELECT sale_address, created_at, tx_type, volume, amount
+        SELECT sale_address, created_at, tx_type, volume, amount_ae, rate_usd
         FROM transactions
         WHERE address = $1
       ),
@@ -946,7 +949,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community') AND tx.created_at < s.snapshot_ts
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -956,7 +959,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community') AND tx.created_at < s.snapshot_ts
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -981,7 +984,7 @@ export class BclPnlService {
                 WHEN tx.tx_type = 'sell'
                   AND tx.created_at >= s.day_start_ts
                   AND tx.created_at < s.snapshot_ts
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -993,7 +996,7 @@ export class BclPnlService {
                 WHEN tx.tx_type = 'sell'
                   AND tx.created_at >= s.day_start_ts
                   AND tx.created_at < s.snapshot_ts
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -1017,22 +1020,22 @@ export class BclPnlService {
         usd_price.current_unit_price_usd
       FROM aggregated agg
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'ae', 'NaN') AS DECIMAL) AS current_unit_price_ae
+        SELECT NULLIF(p.buy_price_ae, 'NaN') AS current_unit_price_ae
         FROM transactions p
         WHERE p.sale_address = agg.sale_address
           AND p.created_at < agg.snapshot_ts
-          AND p.buy_price->>'ae' IS NOT NULL
-          AND p.buy_price->>'ae' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae IS NOT NULL
+          AND p.buy_price_ae <> 'NaN'
         ORDER BY p.created_at DESC
         LIMIT 1
       ) ae_price ON true
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'usd', 'NaN') AS DECIMAL) AS current_unit_price_usd
+        SELECT NULLIF(p.buy_price_ae * p.rate_usd, 'NaN') AS current_unit_price_usd
         FROM transactions p
         WHERE p.sale_address = agg.sale_address
           AND p.created_at < agg.snapshot_ts
-          AND p.buy_price->>'usd' IS NOT NULL
-          AND p.buy_price->>'usd' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae * p.rate_usd IS NOT NULL
+          AND p.buy_price_ae * p.rate_usd <> 'NaN'
         ORDER BY p.created_at DESC
         LIMIT 1
       ) usd_price ON true
@@ -1042,25 +1045,49 @@ export class BclPnlService {
     `;
   }
 
-  private mapDailyPnlBatch(
+  private async mapDailyPnlBatch(
     rows: Array<Record<string, any>>,
     windows: DailyPnlWindow[],
-  ): Map<number, TokenPnlResult> {
-    // Group rows by snapshot_ts_ms
+  ): Promise<Map<number, TokenPnlResult>> {
     const rowsByTs = new Map<number, Array<Record<string, any>>>();
     for (const w of windows) {
       rowsByTs.set(w.snapshotTs, []);
     }
+    // The float8 round trip can shift snapshot_ts_ms by a few ms, so a row
+    // takes the first window (in caller order) within the tolerance.
+    const windowOrder = new Map(
+      [...rowsByTs.keys()].map((ts, index) => [ts, index]),
+    );
+    const sortedTs = [...rowsByTs.keys()].sort((a, b) => a - b);
+    let rowsSinceYield = 0;
     for (const row of rows) {
+      if (++rowsSinceYield >= DAILY_PNL_ROWS_PER_EVENT_LOOP_TURN) {
+        rowsSinceYield = 0;
+        await yieldToEventLoop();
+      }
       // snapshot_ts_ms comes back as a string from pg driver
       const ts = Number(row.snapshot_ts_ms);
-      // Find the matching window key — we need to match by rounding since
-      // epoch round-trip through float8 and EXTRACT may drift by a few ms
+      let low = 0;
+      let high = sortedTs.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (sortedTs[mid] < ts - SNAPSHOT_TS_TOLERANCE_MS) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
       let matchedKey: number | undefined;
-      for (const w of windows) {
-        if (Math.abs(ts - w.snapshotTs) <= 1000) {
-          matchedKey = w.snapshotTs;
-          break;
+      let matchedOrder = Infinity;
+      for (
+        let i = low;
+        i < sortedTs.length && sortedTs[i] <= ts + SNAPSHOT_TS_TOLERANCE_MS;
+        i++
+      ) {
+        const order = windowOrder.get(sortedTs[i])!;
+        if (order < matchedOrder) {
+          matchedOrder = order;
+          matchedKey = sortedTs[i];
         }
       }
       if (matchedKey !== undefined) {
@@ -1071,6 +1098,11 @@ export class BclPnlService {
     const result = new Map<number, TokenPnlResult>();
     for (const [ts, tsRows] of rowsByTs.entries()) {
       result.set(ts, this.mapTokenPnls(tsRows, true));
+      rowsSinceYield += tsRows.length;
+      if (rowsSinceYield >= DAILY_PNL_ROWS_PER_EVENT_LOOP_TURN) {
+        rowsSinceYield = 0;
+        await yieldToEventLoop();
+      }
     }
     return result;
   }
@@ -1095,7 +1127,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -1105,7 +1137,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -1158,7 +1190,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -1168,7 +1200,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type IN ('buy', 'create_community')${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -1178,7 +1210,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type = 'sell'${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'ae', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae, 'NaN')
                 ELSE 0
               END
             ),
@@ -1188,7 +1220,7 @@ export class BclPnlService {
             SUM(
               CASE
                 WHEN tx.tx_type = 'sell'${rangeCondition}
-                  THEN CAST(NULLIF(tx.amount->>'usd', 'NaN') AS DECIMAL)
+                  THEN NULLIF(tx.amount_ae * tx.rate_usd, 'NaN')
                 ELSE 0
               END
             ),
@@ -1222,22 +1254,22 @@ export class BclPnlService {
         usd_price.current_unit_price_usd
       FROM aggregated_holdings agg
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'ae', 'NaN') AS DECIMAL) AS current_unit_price_ae
+        SELECT NULLIF(p.buy_price_ae, 'NaN') AS current_unit_price_ae
         FROM transactions p
         WHERE p.sale_address = agg.sale_address
           AND p.block_height <= $2
-          AND p.buy_price->>'ae' IS NOT NULL
-          AND p.buy_price->>'ae' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae IS NOT NULL
+          AND p.buy_price_ae <> 'NaN'
         ORDER BY p.block_height DESC, p.created_at DESC
         LIMIT 1
       ) ae_price ON true
       LEFT JOIN LATERAL (
-        SELECT CAST(NULLIF(p.buy_price->>'usd', 'NaN') AS DECIMAL) AS current_unit_price_usd
+        SELECT NULLIF(p.buy_price_ae * p.rate_usd, 'NaN') AS current_unit_price_usd
         FROM transactions p
         WHERE p.sale_address = agg.sale_address
           AND p.block_height <= $2
-          AND p.buy_price->>'usd' IS NOT NULL
-          AND p.buy_price->>'usd' NOT IN ('NaN', 'null', '')
+          AND p.buy_price_ae * p.rate_usd IS NOT NULL
+          AND p.buy_price_ae * p.rate_usd <> 'NaN'
         ORDER BY p.block_height DESC, p.created_at DESC
         LIMIT 1
       ) usd_price ON true

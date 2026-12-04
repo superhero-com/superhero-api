@@ -38,4 +38,6 @@ export interface RelayWriter {
   publish(template: Nip29Template): Promise<PublishResult>;
   /** One-shot `39002` read of a group's current members (§1.5). */
   fetchGroupMembers(groupId: string): Promise<Set<string>>;
+  /** One-shot `39001` read of a group's admins. */
+  fetchGroupAdmins(groupId: string): Promise<Set<string>>;
 }

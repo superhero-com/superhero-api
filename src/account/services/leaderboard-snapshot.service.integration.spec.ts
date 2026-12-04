@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { EntityManager } from 'typeorm';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import { installTransactionPriceColumns } from '@/test/harness/transaction-prices';
 import { Transaction } from '@/transactions/entities/transaction.entity';
 import { AccountLeaderboardSnapshot } from '../entities/account-leaderboard-snapshot.entity';
 import { BclPnlService } from './bcl-pnl.service';
@@ -169,6 +170,7 @@ d('LeaderboardSnapshotService (integration)', () => {
       migrations: [],
     });
     await db.dataSource.synchronize();
+    await installTransactionPriceColumns(db.dataSource);
     await insert(generatedTrades());
 
     // Tied trades come back in index order, so both modes must use the index

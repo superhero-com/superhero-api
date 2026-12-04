@@ -847,6 +847,68 @@ describe('PopularRankingService', () => {
 
       expect(result.items).toEqual([]);
       expect(result.totalItems).toBe(1);
+      expect(result.scoredItems).toHaveLength(1);
+      expect(postRepository.findBy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pages past the end', () => {
+    const poll = {
+      id: 'poll:1',
+      type: 'poll',
+      created_at: new Date(),
+      sender_address: 'ak_poll',
+      content: 'poll',
+      total_comments: 0,
+    };
+    let contributor: { name: string; getRankingCandidates: jest.Mock };
+    let svc: PopularRankingService;
+    let previousZrevrange: unknown;
+
+    beforeEach(() => {
+      previousZrevrange = (redisMock as any).zrevrange;
+      redisMock.zcard.mockResolvedValue(2);
+      (redisMock as any).zrevrange = jest
+        .fn()
+        .mockImplementation((...args: unknown[]) =>
+          Promise.resolve(
+            args.includes('WITHSCORES')
+              ? ['post-1', '10', 'poll:1', '5']
+              : ['post-1', 'poll:1'],
+          ),
+        );
+      contributor = {
+        name: 'poll',
+        getRankingCandidates: jest.fn().mockResolvedValue([poll]),
+      };
+      svc = new PopularRankingService(
+        postRepository,
+        tipRepository,
+        trendingTagRepository,
+        postReadsRepository,
+        [contributor as any],
+      );
+    });
+
+    afterEach(() => {
+      redisMock.zcard.mockResolvedValue(1);
+      (redisMock as any).zrevrange = previousZrevrange;
+    });
+
+    it('serves the last page of the cached ranking from posts and plugins', async () => {
+      const result = await svc.getPopularPostsPage('all', 10, 1);
+
+      expect(result.items.map((item) => item.id)).toEqual(['poll:1']);
+      expect(postRepository.findBy).toHaveBeenCalledTimes(1);
+      expect(contributor.getRankingCandidates).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a page past the cached ranking without hydrating it', async () => {
+      const result = await svc.getPopularPostsPage('all', 10, 2);
+
+      expect(result).toEqual({ items: [], totalItems: 2 });
+      expect(postRepository.findBy).not.toHaveBeenCalled();
+      expect(contributor.getRankingCandidates).not.toHaveBeenCalled();
     });
   });
 
@@ -1142,58 +1204,6 @@ describe('PopularRankingService', () => {
       expect(firstPageIds).toEqual(['post-a-strong', 'post-b']);
       expect(secondPageIds).toEqual(['post-a-second', 'post-c']);
       expect(firstPageIds.some((id) => secondPageIds.includes(id))).toBe(false);
-    });
-
-    it('explains the same diversified items returned by personalized ranking', async () => {
-      const now = Date.now();
-      const posts = [
-        {
-          id: 'post-a-strong',
-          sender_address: 'ak_author_a',
-          created_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
-          content: 'strong post',
-          topics: [],
-        },
-        {
-          id: 'post-a-second',
-          sender_address: 'ak_author_a',
-          created_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
-          content: 'second post',
-          topics: [],
-        },
-        {
-          id: 'post-b',
-          sender_address: 'ak_author_b',
-          created_at: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
-          content: 'other author post',
-          topics: [],
-        },
-      ];
-      const svc = buildScoredService(posts, {
-        'post-a-strong': '10',
-        'post-a-second': '8',
-        'post-b': '1',
-      });
-      const weightOverrides = { comments: 'high' as const };
-
-      const result = await svc.getPopularPostsPage(
-        'all',
-        2,
-        0,
-        undefined,
-        weightOverrides,
-      );
-      const explanation = await svc.explain(
-        'all',
-        2,
-        0,
-        weightOverrides,
-        result.scoredItems,
-      );
-
-      expect(explanation.map((item) => item.id)).toEqual(
-        result.items.map((item) => item.id),
-      );
     });
   });
 
@@ -1596,107 +1606,45 @@ describe('PopularRankingService', () => {
   });
 
   describe('explain', () => {
-    it('returns unified shape with personalized flag for default path', async () => {
-      const post = {
-        id: 'post-explain',
-        tx_hash: 'tx_123',
-        sender_address: 'ak_explain',
-      };
-      (redisMock as any).zrevrange = jest
-        .fn()
-        .mockResolvedValue(['post-explain']);
-      postRepository.findBy = jest.fn().mockResolvedValue([post]);
+    const post = { id: 'post-1', tx_hash: 'th_1', sender_address: 'ak_post' };
+    const poll = { id: 'poll:1', type: 'poll', sender_address: 'ak_poll' };
 
-      const result = await service.explain('24h', 10, 0);
+    it('describes each given item in order with the default weights', () => {
+      const result = service.explain([post, poll] as any);
 
       expect(result).toEqual([
-        expect.objectContaining({
-          id: 'post-explain',
-          tx: 'tx_123',
-          author: 'ak_explain',
-          personalized: false,
-          appliedWeights: expect.objectContaining({
-            comments: expect.any(Number),
-          }),
-        }),
-      ]);
-    });
-
-    it('returns unified shape with personalized flag for override path', async () => {
-      const post = {
-        id: 'post-p',
-        sender_address: 'ak_p',
-        tx_hash: 'tx_p',
-        created_at: new Date().toISOString(),
-        content: 'personalized',
-        topics: [],
-      };
-      const candidateQB = createCandidateQueryBuilder([post]);
-      const tipQB = {
-        select: jest.fn().mockReturnThis(),
-        innerJoin: jest.fn().mockReturnThis(),
-        addSelect: jest.fn().mockReturnThis(),
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        setParameter: jest.fn().mockReturnThis(),
-        groupBy: jest.fn().mockReturnThis(),
-        getRawMany: jest.fn().mockResolvedValue([]),
-      };
-      const readsQB = {
-        select: jest.fn().mockReturnThis(),
-        addSelect: jest.fn().mockReturnThis(),
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        groupBy: jest.fn().mockReturnThis(),
-        getRawMany: jest.fn().mockResolvedValue([]),
-      };
-
-      const svc = new PopularRankingService(
         {
-          createQueryBuilder: jest.fn().mockReturnValue(candidateQB),
-          query: jest.fn().mockResolvedValue([]),
-          find: jest.fn().mockResolvedValue([post]),
-          findBy: jest.fn().mockResolvedValue([post]),
-        } as any,
-        { createQueryBuilder: jest.fn().mockReturnValue(tipQB) } as any,
-        { find: jest.fn().mockResolvedValue([]) } as any,
-        { createQueryBuilder: jest.fn().mockReturnValue(readsQB) } as any,
-        [],
-      );
-
-      const result = await svc.explain('24h', 10, 0, { comments: 'high' });
-
-      expect(result).toEqual([
-        expect.objectContaining({
-          id: 'post-p',
-          personalized: true,
-          appliedWeights: expect.objectContaining({
-            comments: expect.any(Number),
-            interactionsPerHour: expect.any(Number),
-          }),
-        }),
+          id: 'post-1',
+          tx: 'th_1',
+          author: 'ak_post',
+          personalized: false,
+          appliedWeights: POPULAR_RANKING_CONFIG.WEIGHTS,
+        },
+        {
+          id: 'poll:1',
+          tx: undefined,
+          author: 'ak_poll',
+          personalized: false,
+          appliedWeights: POPULAR_RANKING_CONFIG.WEIGHTS,
+        },
       ]);
     });
 
-    it('accepts precomputed scored items to avoid redundant computation', async () => {
-      const precomputed = [{ postId: 'post-1', score: 42, type: 'post' }];
-      postRepository.findBy = jest
-        .fn()
-        .mockResolvedValue([
-          { id: 'post-1', tx_hash: 'tx_1', sender_address: 'ak_1' },
-        ]);
+    it('reports the weights a personalized request applied', () => {
+      const [entry] = service.explain([post] as any, {
+        comments: 'high',
+        reads: 'low',
+      });
 
-      const result = await service.explain(
-        '24h',
-        10,
-        0,
-        { comments: 'high' },
-        precomputed,
-      );
-
-      expect(result).toHaveLength(1);
-      expect(result[0].id).toBe('post-1');
-      expect(postRepository.createQueryBuilder).not.toHaveBeenCalled();
+      const defaults = POPULAR_RANKING_CONFIG.WEIGHTS;
+      const { high, low } =
+        POPULAR_RANKING_CONFIG.CUSTOMIZATION.SCALE_MULTIPLIERS;
+      expect(entry.personalized).toBe(true);
+      expect(entry.appliedWeights).toEqual({
+        ...defaults,
+        comments: defaults.comments * high,
+        reads: defaults.reads * low,
+      });
     });
   });
 });

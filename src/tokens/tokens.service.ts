@@ -313,7 +313,11 @@ export class TokensService {
     return this.tokensRepository.findOneBy({ sale_address });
   }
 
-  async syncTokenPrice(token: Token): Promise<void> {
+  async syncTokenPrice(
+    token: Token,
+  ): Promise<
+    Awaited<ReturnType<TokensService['getTokeLivePrice']>> | undefined
+  > {
     try {
       const data = await this.getTokeLivePrice(token);
 
@@ -325,8 +329,9 @@ export class TokensService {
         sale_address: token.sale_address,
         data,
       });
+      return data;
     } catch (error) {
-      //
+      return undefined;
     }
   }
 
@@ -1559,10 +1564,12 @@ export class TokensService {
           );
         }
 
-        if (attempt < this.holderLoadRetryMaxAttempts) {
+        // A timed-out dry-run keeps running on the node, so retrying it only
+        // stacks more work on a node that is already slow.
+        if (!isTimeoutError && attempt < this.holderLoadRetryMaxAttempts) {
           const waitMs = 500 * attempt;
           this.logger.warn(
-            `SyncTokenHoldersQueue->_loadHoldersFromContract: attempt ${attempt}/${this.holderLoadRetryMaxAttempts} failed for ${aex9Address}${isTimeoutError ? ' (timeout)' : ''}, retrying in ${waitMs}ms`,
+            `SyncTokenHoldersQueue->_loadHoldersFromContract: attempt ${attempt}/${this.holderLoadRetryMaxAttempts} failed for ${aex9Address}, retrying in ${waitMs}ms`,
           );
           await this.sleep(waitMs);
           continue;
@@ -1739,7 +1746,7 @@ export class TokensService {
               SUM(
                 CASE
                   WHEN t.tx_type IN ('buy', 'sell', 'create_community')
-                    THEN CAST(NULLIF(t.amount->>'ae', 'NaN') AS DECIMAL)
+                    THEN NULLIF(t.amount_ae, 'NaN')
                   ELSE 0
                 END
               ),

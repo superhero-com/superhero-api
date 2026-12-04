@@ -218,6 +218,27 @@ describe('global ValidationPipe request DTO coverage', () => {
     });
   });
 
+  it.each([{ page: '1.5' }, { limit: '2.5' }])(
+    'rejects a fractional popular posts %o',
+    async (payload) => {
+      await expect(
+        pipe
+          .transform(payload, {
+            type: 'query',
+            metatype: PopularPostsQueryDto,
+            data: '',
+          })
+          .catch((error: { getResponse?: () => unknown }) => {
+            throw error.getResponse?.() ?? error;
+          }),
+      ).rejects.toMatchObject({
+        message: expect.arrayContaining([
+          expect.stringMatching(/must be an integer number/),
+        ]),
+      });
+    },
+  );
+
   it('rejects invalid SDK-backed account address fields', async () => {
     await expect(
       pipe

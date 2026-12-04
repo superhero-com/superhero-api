@@ -203,6 +203,11 @@ describe('Task 08 relay admins (integration)', () => {
       }
       await new Promise((r) => setTimeout(r, 600));
 
+      // A 9006 leaves 39001 stale; the next 9000 rebuilds it from the new roles.
+      expect((await read39001Admins(RELAY_URL, gid)).has(drop)).toBe(true);
+      await writer.publish(putUser(gid, randomPubkey()));
+      await new Promise((r) => setTimeout(r, 600));
+
       const after = await read39001Admins(RELAY_URL, gid);
       expect(after.has(keep)).toBe(true);
       expect(after.has(drop)).toBe(false);

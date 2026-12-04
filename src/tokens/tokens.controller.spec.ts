@@ -12,6 +12,7 @@ import { Reflector } from '@nestjs/core';
 import { NotFoundException } from '@nestjs/common';
 import { getQueueToken } from '@nestjs/bull';
 import { SYNC_TOKEN_HOLDERS_QUEUE } from './queues/constants';
+import { TokenHoldersLockService } from './services/token-holders-lock.service';
 
 jest.mock('nestjs-typeorm-paginate', () => ({
   paginate: jest.fn().mockResolvedValue({ items: [], meta: {} }),
@@ -27,6 +28,7 @@ describe('TokensController', () => {
     get: jest.Mock;
     set: jest.Mock;
   };
+  let tokenHoldersLockService: { claimRefresh: jest.Mock };
   let tokenHolderQueryBuilder: {
     where: jest.Mock;
     andWhere: jest.Mock;
@@ -79,6 +81,9 @@ describe('TokensController', () => {
       get: jest.fn(),
       set: jest.fn(),
     };
+    tokenHoldersLockService = {
+      claimRefresh: jest.fn().mockResolvedValue(false),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [TokensController],
@@ -86,6 +91,10 @@ describe('TokensController', () => {
         {
           provide: CACHE_MANAGER,
           useValue: cacheManager,
+        },
+        {
+          provide: TokenHoldersLockService,
+          useValue: tokenHoldersLockService,
         },
         {
           provide: Reflector,
@@ -437,6 +446,8 @@ describe('TokensController', () => {
 
   describe('holders refresh', () => {
     let holdersQueue: { add: jest.Mock };
+    // The refresh runs after the response, off the request path.
+    const flushRefresh = () => new Promise((resolve) => setImmediate(resolve));
 
     beforeEach(() => {
       holdersQueue = (controller as any).syncTokenHoldersQueue;
@@ -444,17 +455,16 @@ describe('TokensController', () => {
         address: 'ct_aex9',
         sale_address: 'ct_sale',
       });
-      tokenHolderQueryBuilder.getCount.mockResolvedValue(3);
     });
 
-    it('re-syncs a multi-holder list once per interval so stale lists repair', async () => {
-      cacheManager.get.mockResolvedValueOnce(undefined);
+    it('re-syncs a viewed list once per interval so stale lists repair', async () => {
+      tokenHoldersLockService.claimRefresh.mockResolvedValueOnce(true);
       await controller.listTokenHolders('ct_aex9');
+      await flushRefresh();
 
-      expect(cacheManager.set).toHaveBeenCalledWith(
-        'token-holders-refresh:ct_sale',
-        1,
-        expect.any(Number),
+      expect(tokenHoldersLockService.claimRefresh).toHaveBeenCalledWith(
+        'ct_sale',
+        10 * 60 * 1000,
       );
       expect(holdersQueue.add).toHaveBeenCalledWith(
         { saleAddress: 'ct_sale' },
@@ -462,19 +472,38 @@ describe('TokensController', () => {
       );
     });
 
-    it('does not re-sync again inside the interval', async () => {
-      cacheManager.get.mockResolvedValueOnce(1);
-      await controller.listTokenHolders('ct_aex9');
+    it.each([0, 1, 3])(
+      'does not re-sync again inside the interval (%i holders)',
+      async (holders) => {
+        tokenHolderQueryBuilder.getCount.mockResolvedValue(holders);
+        await controller.listTokenHolders('ct_aex9');
+        await flushRefresh();
 
-      expect(holdersQueue.add).not.toHaveBeenCalled();
-    });
+        expect(tokenHoldersLockService.claimRefresh).toHaveBeenCalledTimes(1);
+        expect(holdersQueue.add).not.toHaveBeenCalled();
+      },
+    );
 
-    it('still serves the list when the throttle cache fails', async () => {
-      cacheManager.get.mockRejectedValueOnce(new Error('cache down'));
+    it('still serves the list when the throttle store fails', async () => {
+      tokenHoldersLockService.claimRefresh.mockRejectedValueOnce(
+        new Error('redis down'),
+      );
       const result = await controller.listTokenHolders('ct_aex9');
+      await flushRefresh();
 
       expect(holdersQueue.add).not.toHaveBeenCalled();
       expect(result).toEqual({ items: [], meta: {} });
+    });
+
+    it('does not hold the response on the throttle store', async () => {
+      tokenHoldersLockService.claimRefresh.mockReturnValueOnce(
+        new Promise(() => {}),
+      );
+
+      await expect(controller.listTokenHolders('ct_aex9')).resolves.toEqual({
+        items: [],
+        meta: {},
+      });
     });
   });
 

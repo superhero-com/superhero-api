@@ -860,6 +860,95 @@ describe('BclPnlService', () => {
     expect(day3.totalCostBasisAe).toBe(10);
   });
 
+  describe('calculateDailyPnlBatch row matching', () => {
+    const dailyRow = (snapshotTsMs: number, saleAddress: string) => ({
+      snapshot_ts_ms: String(snapshotTsMs),
+      sale_address: saleAddress,
+      current_holdings: '1',
+      cumulative_volume_bought: '1',
+      cumulative_amount_spent_ae: '1',
+      cumulative_amount_spent_usd: '1',
+      total_volume_sold: '0',
+      total_amount_received_ae: '0',
+      total_amount_received_usd: '0',
+      current_unit_price_ae: '1',
+      current_unit_price_usd: '1',
+    });
+    const DAY = 86_400_000;
+    const DAY1 = Date.UTC(2026, 0, 1);
+    const DAY2 = DAY1 + DAY;
+    const DAY3 = DAY2 + DAY;
+
+    it('matches rows within 1 s of a window, whatever the window order', async () => {
+      const { service, transactionRepository } = createService();
+      transactionRepository.query.mockResolvedValue([
+        dailyRow(DAY2 - 1000, 'ct_early'),
+        dailyRow(DAY2 + 1000, 'ct_late'),
+        dailyRow(DAY2 + 1001, 'ct_too_late'),
+        dailyRow(DAY1 - 1001, 'ct_too_early'),
+        dailyRow(DAY3, 'ct_exact'),
+      ]);
+
+      const result = await service.calculateDailyPnlBatch('ak_test', [
+        { snapshotTs: DAY3, dayStartTs: DAY2 },
+        { snapshotTs: DAY1, dayStartTs: DAY1 },
+        { snapshotTs: DAY2, dayStartTs: DAY1 },
+      ]);
+
+      expect([...result.keys()]).toEqual([DAY3, DAY1, DAY2]);
+      expect(Object.keys(result.get(DAY1)!.pnls)).toEqual([]);
+      expect(Object.keys(result.get(DAY2)!.pnls)).toEqual([
+        'ct_early',
+        'ct_late',
+      ]);
+      expect(Object.keys(result.get(DAY3)!.pnls)).toEqual(['ct_exact']);
+    });
+
+    it('gives a row to the window listed first when two are within 1 s', async () => {
+      const { service, transactionRepository } = createService();
+      transactionRepository.query.mockResolvedValue([
+        dailyRow(DAY1, 'ct_token'),
+      ]);
+
+      const result = await service.calculateDailyPnlBatch('ak_test', [
+        { snapshotTs: DAY1 + 500, dayStartTs: DAY1 },
+        { snapshotTs: DAY1, dayStartTs: DAY1 },
+      ]);
+
+      expect(Object.keys(result.get(DAY1 + 500)!.pnls)).toEqual(['ct_token']);
+      expect(Object.keys(result.get(DAY1)!.pnls)).toEqual([]);
+    });
+
+    it('lets the event loop run while mapping many rows, and maps them all', async () => {
+      const { service, transactionRepository } = createService();
+      const windows: DailyPnlWindow[] = Array.from(
+        { length: 30_000 },
+        (_, i) => ({ snapshotTs: DAY1 + i * DAY, dayStartTs: DAY1 }),
+      );
+      transactionRepository.query.mockResolvedValue(
+        windows.flatMap((w) => [
+          dailyRow(w.snapshotTs, 'ct_a'),
+          dailyRow(w.snapshotTs, 'ct_b'),
+        ]),
+      );
+      let turns = 0;
+      const countTurn = () => {
+        turns++;
+        timer = setImmediate(countTurn);
+      };
+      let timer = setImmediate(countTurn);
+
+      const result = await service.calculateDailyPnlBatch('ak_test', windows);
+      clearImmediate(timer);
+
+      expect(turns).toBeGreaterThanOrEqual(2);
+      expect(result.size).toBe(30_000);
+      for (const w of windows) {
+        expect(result.get(w.snapshotTs)!.totalCurrentValueAe).toBe(2);
+      }
+    });
+  });
+
   // ── calculateTradingStats ─────────────────────────────────────────────────
 
   it('calculateTradingStats issues one query with address and two date params', async () => {

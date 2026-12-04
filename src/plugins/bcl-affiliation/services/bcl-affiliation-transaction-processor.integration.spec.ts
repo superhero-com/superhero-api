@@ -29,7 +29,7 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
       hash = `th_${fn}`,
       caller = INVITER,
       microTime = 1700000000000,
-      result = 'ok',
+      returnType = 'ok',
     } = {},
   ) =>
     ({
@@ -38,7 +38,7 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
       caller_id: caller,
       block_height: 1234,
       micro_time: String(microTime),
-      raw: { result, arguments: args },
+      raw: { result: 'ok', returnType, arguments: args },
     }) as any;
 
   const address = (value: string) => ({ type: 'address', value });
@@ -63,6 +63,9 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
       microTime: 1700000900000,
       ...options,
     });
+
+  const reverted = { returnType: 'revert' };
+  const STRANGER = 'ak_stranger';
 
   const apply = (tx: any, direction = SyncDirectionEnum.Live) =>
     service.processTransaction(tx, direction);
@@ -162,6 +165,29 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
       ).resolves.toEqual([]);
       expect(await rows()).toEqual([]);
     });
+
+    it('writes nothing for a reverted call, so it cannot take a code from the real one', async () => {
+      await expect(
+        apply(
+          register([CODE_A], `${AE}000000`, {
+            ...reverted,
+            caller: STRANGER,
+            hash: 'th_forged',
+          }),
+        ),
+      ).resolves.toBeNull();
+      expect(await rows()).toEqual([]);
+
+      await apply(register([CODE_A]));
+
+      expect(await rows()).toEqual([
+        expect.objectContaining({
+          receiver_address: CODE_A,
+          sender_address: INVITER,
+          amount: '1',
+        }),
+      ]);
+    });
   });
 
   describe('redeem_invitation_code', () => {
@@ -215,11 +241,31 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
             hash: 'th_redeem',
           }),
       ],
-      ['failed on chain', () => redeem(CODE_A, INVITEE, { result: 'revert' })],
+      ['reverted', () => redeem(CODE_A, INVITEE, reverted)],
+      ['failed', () => redeem(CODE_A, INVITEE, { returnType: 'error' })],
     ])('changes nothing when the call %s', async (_label, tx) => {
       const before = await rows();
 
       await expect(apply(tx())).resolves.toBeNull();
+
+      expect(await rows()).toEqual(before);
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('keeps the real claim when a later redeem of the same code reverts', async () => {
+      await apply(redeem(CODE_A));
+      const before = await rows();
+      eventEmitter.emit.mockClear();
+
+      await expect(
+        apply(
+          redeem(CODE_A, 'ak_other', {
+            ...reverted,
+            hash: 'th_redeem_again',
+            microTime: 1700000600000,
+          }),
+        ),
+      ).resolves.toBeNull();
 
       expect(await rows()).toEqual(before);
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -252,6 +298,10 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
     it.each([
       ['names an unknown code', () => revoke('ak_unknown')],
       [
+        'comes from someone else and reverted',
+        () => revoke(CODE_A, { ...reverted, caller: STRANGER }),
+      ],
+      [
         'names no code',
         () => call('revoke_invitation_code', [], { hash: 'th_revoke' }),
       ],
@@ -259,6 +309,17 @@ d('BclAffiliationTransactionProcessorService (integration)', () => {
       const before = await rows();
 
       await expect(apply(tx())).resolves.toBeNull();
+
+      expect(await rows()).toEqual(before);
+    });
+
+    it('leaves a claimed code claimed when a revoke of it reverts', async () => {
+      await apply(redeem(CODE_A));
+      const before = await rows();
+
+      await expect(
+        apply(revoke(CODE_A, { ...reverted, caller: STRANGER })),
+      ).resolves.toBeNull();
 
       expect(await rows()).toEqual(before);
     });

@@ -1,4 +1,5 @@
 import { CURRENCIES } from '@/configs';
+import { priceJson, TEST_RATES } from '@/test/harness/transaction-prices';
 import { CurrencyRates } from '@/utils/types';
 import BigNumber from 'bignumber.js';
 import { AePricingService } from './ae-pricing.service';
@@ -129,6 +130,19 @@ describe('AePricingService', () => {
     expect(result.ae).toEqual(new BigNumber(2));
     expect(result.usd).toEqual(new BigNumber(0.2));
     expect(result.eur).toEqual(new BigNumber(0.18));
+  });
+
+  // The transactions trigger (migration 1718900000048) divides each fiat by
+  // its AE amount to get the rate back: exact only for the unrounded product.
+  it('should write the exact product, as the transactions price columns expect', async () => {
+    coinPriceRepository.query.mockResolvedValue([
+      { id: 1, rates: TEST_RATES, created_at: new Date() },
+    ]);
+    const ae = '20.435672688958921094';
+
+    const result = await service.getPriceData(new BigNumber(ae));
+
+    expect(JSON.stringify(result)).toBe(priceJson(ae));
   });
 
   it('should memoize the rates snapshot across getPriceData calls within the TTL', async () => {

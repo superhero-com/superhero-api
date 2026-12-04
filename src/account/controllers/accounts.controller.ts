@@ -483,6 +483,8 @@ export class AccountsController {
     operationId: 'getPortfolioPnlChart',
     summary:
       'SVG sparkline of daily (or hourly for a single-day range) realized PnL',
+    description:
+      'Ranges longer than 999 days use multi-day windows, so the line has at most 1,000 points.',
   })
   @ApiParam({ name: 'address', type: 'string', description: 'Account address' })
   @ApiQuery({ name: 'startDate', type: 'string', required: false })

@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsNumber, IsOptional, Max, Min } from 'class-validator';
 import {
   POPULAR_RANKING_WEIGHT_SCALES,
   type PopularRankingWeightScale,
@@ -23,26 +23,26 @@ export class PopularPostsQueryDto {
   window?: PopularWindow;
 
   @ApiPropertyOptional({
-    type: Number,
+    type: 'integer',
     description: 'Page number',
     default: 1,
     minimum: 1,
   })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(1)
   @Type(() => Number)
   page?: number = 1;
 
   @ApiPropertyOptional({
-    type: Number,
+    type: 'integer',
     description: 'Page size',
     default: 50,
     minimum: 1,
     maximum: 100,
   })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(1)
   @Max(100)
   @Type(() => Number)

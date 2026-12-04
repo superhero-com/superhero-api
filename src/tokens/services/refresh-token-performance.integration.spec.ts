@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import {
+  installTransactionPriceColumns,
+  priceJson,
+} from '@/test/harness/transaction-prices';
 import { TokenPerformanceViewSinglePass1718900000027 } from '@/migrations/1718900000027-TokenPerformanceViewSinglePass';
 import { TokenPerformanceTable1718900000036 } from '@/migrations/1718900000036-TokenPerformanceTable';
 import { DexSyncService } from '@/dex/services/dex-sync.service';
@@ -9,14 +13,15 @@ import { RefreshTokenPerformanceService } from './refresh-token-performance.serv
 
 const d = process.env.DB_HOST ? describe : describe.skip;
 
-// Only the columns the old view and the refresh read.
+// Only the columns the old view and the refresh read, plus the json the price
+// trigger reads.
 const SCHEMA_SQL = [
   `CREATE TABLE "token" ("sale_address" character varying PRIMARY KEY)`,
-  `CREATE TABLE "transactions" ("tx_hash" character varying PRIMARY KEY, "sale_address" character varying NOT NULL, "volume" numeric NOT NULL DEFAULT 0, "buy_price" json NOT NULL, "created_at" timestamp NOT NULL)`,
+  `CREATE TABLE "transactions" ("tx_hash" character varying PRIMARY KEY, "sale_address" character varying NOT NULL, "volume" numeric NOT NULL DEFAULT 0, "buy_price" json NOT NULL, "created_at" timestamp NOT NULL, "amount" json, "unit_price" json, "previous_buy_price" json, "market_cap" json)`,
 ];
 
-const price = (ae: string) => JSON.stringify({ ae, usd: `${ae}0` });
-const NAN = JSON.stringify({ ae: 'NaN' });
+const price = (ae: string) => priceJson(ae);
+const NAN = priceJson('NaN');
 
 const TOKENS = ['ct_a', 'ct_b', 'ct_c', 'ct_no_trades'];
 
@@ -68,6 +73,8 @@ d('token_performance: migration 1718900000036 and refresh', () => {
         [`th_${i}`, token, volume, buyPrice, age],
       );
     }
+    // After the inserts, so the migration's backfill fills the rows.
+    await installTransactionPriceColumns(ds);
 
     queryRunner = ds.createQueryRunner();
     await new TokenPerformanceViewSinglePass1718900000027().up(queryRunner);
@@ -125,6 +132,41 @@ d('token_performance: migration 1718900000036 and refresh', () => {
     expect(touched).toBe(0);
   });
 
+  it('disables JIT only inside the refresh transaction', async () => {
+    const session = db.dataSource.createQueryRunner();
+    await session.connect();
+    await session.query('SET jit = on');
+    const scopedSource = {
+      transaction: async (
+        work: (manager: typeof session.manager) => unknown,
+      ) => {
+        await session.startTransaction();
+        try {
+          const result = await work(session.manager);
+          expect(await session.query('SHOW jit')).toEqual([{ jit: 'off' }]);
+          await session.commitTransaction();
+          return result;
+        } catch (error) {
+          await session.rollbackTransaction();
+          throw error;
+        }
+      },
+    };
+    try {
+      const scoped = new RefreshTokenPerformanceService(
+        scopedSource as DataSource,
+      );
+      await expect(scoped.refreshPerformance()).resolves.toEqual({
+        changed: 0,
+        removed: 0,
+      });
+      expect(await session.query('SHOW jit')).toEqual([{ jit: 'on' }]);
+    } finally {
+      await session.query('RESET jit');
+      await session.release();
+    }
+  });
+
   it('rewrites only the token that traded', async () => {
     await db.dataSource.query(
       `INSERT INTO transactions VALUES ('th_new', 'ct_b', 1, $1::json, now() - interval '1 minute')`,
@@ -138,7 +180,7 @@ d('token_performance: migration 1718900000036 and refresh', () => {
     const [{ all_time }] = await db.dataSource.query(
       `SELECT all_time FROM token_performance WHERE sale_address = 'ct_b'`,
     );
-    expect(all_time.high).toEqual({ ae: '7', usd: '70' });
+    expect(all_time.high).toEqual(JSON.parse(price('7')));
   });
 
   it('removes a token whose trades were rolled back', async () => {

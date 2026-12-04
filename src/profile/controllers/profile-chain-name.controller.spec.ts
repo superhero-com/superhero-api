@@ -29,13 +29,16 @@ describe('ProfileChainNameController', () => {
     } as any;
     const { controller } = getController({ profileChainNameService });
 
-    await controller.requestChainName({
-      address: 'ak_1',
-      name: 'myuniquename123',
-      challenge_nonce: 'a'.repeat(24),
-      challenge_expires_at: '123',
-      signature_hex: 'b'.repeat(128),
-    } as any);
+    await controller.requestChainName(
+      {
+        address: 'ak_1',
+        name: 'myuniquename123',
+        challenge_nonce: 'a'.repeat(24),
+        challenge_expires_at: '123',
+        signature_hex: 'b'.repeat(128),
+      } as any,
+      '203.0.113.7',
+    );
 
     expect(profileChainNameService.requestChainName).toHaveBeenCalledWith({
       address: 'ak_1',
@@ -43,6 +46,7 @@ describe('ProfileChainNameController', () => {
       challengeNonce: 'a'.repeat(24),
       challengeExpiresAt: 123,
       signatureHex: 'b'.repeat(128),
+      clientIp: '203.0.113.7',
     });
   });
 
@@ -52,10 +56,14 @@ describe('ProfileChainNameController', () => {
     } as any;
     const { controller } = getController({ profileChainNameService });
 
-    await controller.checkChainNameSponsorship('myuniquename123');
+    await controller.checkChainNameSponsorship(
+      'myuniquename123',
+      '203.0.113.7',
+    );
 
     expect(profileChainNameService.checkNameSponsorship).toHaveBeenCalledWith(
       'myuniquename123',
+      '203.0.113.7',
     );
   });
 

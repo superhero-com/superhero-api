@@ -30,9 +30,11 @@ registerProcessGuards();
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true,
+    bodyParser: false,
     logger: DEBUG_ENABLED
       ? ['error', 'warn', 'log', 'debug', 'verbose']
-      : ['error'],
+      : ['error', 'warn'],
   });
 
   // Hardening headers: X-Frame-Options, X-Content-Type-Options,
@@ -91,6 +93,16 @@ async function bootstrap() {
   // text/plain) and must answer 204 even for garbage, so it is parsed here,
   // ahead of the app-wide JSON parser that Nest adds during init.
   app.use(JOURNEY_INGEST_PATH, ...journeyIngestBodyHandlers());
+  app.useBodyParser('json', {
+    limit: '2mb',
+    strict: true,
+    inflate: false,
+    type: (req) =>
+      req.url?.startsWith('/api/shorts/internal/') === true &&
+      req.headers['content-type']?.split(';')[0].trim() === 'application/json',
+  });
+  app.useBodyParser('json', { limit: '100kb' });
+  app.useBodyParser('urlencoded', { extended: true, limit: '100kb' });
   applyGraphqlRateLimit(app);
   app.useGlobalPipes(
     new ValidationPipe({
@@ -128,7 +140,9 @@ async function bootstrap() {
   // SIGTERM/SIGINT. Without this, owned ioredis clients and pub/sub subscribers
   // (notifications, announcements, websocket, indexer, …) are never quit()ed on
   // a graceful shutdown — they leak until the process is force-killed.
-  app.enableShutdownHooks();
+  // Node runs as PID 1 in the container. Exit after teardown instead of
+  // re-sending the signal, whose default termination may be ignored by PID 1.
+  app.enableShutdownHooks(undefined, { useProcessExit: true });
 
   await app.listen(process.env.APP_PORT ?? 3000);
 }

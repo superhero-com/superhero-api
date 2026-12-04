@@ -683,13 +683,13 @@ describe('TokensService', () => {
 
     jest
       .spyOn(service, 'getTokenContractsBySaleAddress')
-      .mockRejectedValue(new Error('timeout exceeded'));
+      .mockRejectedValue(new Error('socket hang up'));
     jest.spyOn(service as any, 'sleep').mockResolvedValue(undefined);
 
     await expect(
       service._loadHoldersFromContract(
         {
-          sale_address: 'ct_timeout',
+          sale_address: 'ct_flaky',
         } as any,
         'ct_aex9',
       ),
@@ -698,6 +698,25 @@ describe('TokensService', () => {
     expect(service.getTokenContractsBySaleAddress).toHaveBeenCalledTimes(3);
     expect((service as any).sleep).toHaveBeenNthCalledWith(1, 500);
     expect((service as any).sleep).toHaveBeenNthCalledWith(2, 1000);
+  });
+
+  it('falls back to the middleware after one timed-out balances() dry-run', async () => {
+    jest.useFakeTimers();
+    (service as any).contractCallTimeoutMs = 50;
+    const balances = jest.fn(() => new Promise(() => {}));
+    jest
+      .spyOn(service, 'getTokenContractsBySaleAddress')
+      .mockResolvedValue({ tokenContractInstance: { balances } } as any);
+
+    const holders = service._loadHoldersFromContract(
+      { sale_address: 'ct_slow' } as any,
+      'ct_aex9',
+    );
+    await jest.advanceTimersByTimeAsync(50);
+
+    await expect(holders).resolves.toEqual([]);
+    expect(balances).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
   });
 
   // The holder write opens with a per-token advisory try-lock, so the prune is

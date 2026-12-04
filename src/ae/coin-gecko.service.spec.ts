@@ -1,9 +1,13 @@
 import { AETERNITY_COIN_ID, CURRENCIES } from '@/configs';
 import { CoinHistoricalPriceService } from '@/ae-pricing/services/coin-historical-price.service';
 import { fetchJson } from '@/utils/common';
+import { createLruKeyvStore } from '@/utils/lru-keyv-store';
 import { CurrencyRates } from '@/utils/types';
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import BigNumber from 'bignumber.js';
+import { createCache } from 'cache-manager';
+import { Keyv } from 'keyv';
+import { LRUCache } from 'lru-cache';
 import moment from 'moment';
 import { CoinGeckoService } from './coin-gecko.service';
 
@@ -115,14 +119,16 @@ describe('CoinGeckoService', () => {
       expect(service.rates).toEqual(rates);
       expect(service.last_pull_time.valueOf()).toBe(NOW);
       expect(cache.set).toHaveBeenCalledWith(RATES_KEY, rates, 10 * 60 * 1000);
-      expect(cache.set).toHaveBeenCalledWith(
-        MARKET_KEY,
-        {
-          data: { id: AETERNITY_COIN_ID, currentPrice: 0.02, marketCap: 9 },
-          fetchedAt: NOW,
+      expect(cache.set).toHaveBeenCalledWith(MARKET_KEY, {
+        data: {
+          id: AETERNITY_COIN_ID,
+          currentPrice: 0.02,
+          marketCap: 9,
+          dataSource: 'coingecko',
+          isFallback: false,
         },
-        DAY,
-      );
+        fetchedAt: NOW,
+      });
       expect(
         chartCalls().map((url) => [
           url.searchParams.get('days'),
@@ -152,11 +158,7 @@ describe('CoinGeckoService', () => {
         expect.anything(),
         expect.anything(),
       );
-      expect(cache.set).toHaveBeenCalledWith(
-        MARKET_KEY,
-        expect.anything(),
-        DAY,
-      );
+      expect(cache.set).toHaveBeenCalledWith(MARKET_KEY, expect.anything());
       expect(chartCalls()).toHaveLength(3);
     });
 
@@ -177,12 +179,52 @@ describe('CoinGeckoService', () => {
 
         await service.syncAllFromApi();
 
-        expect(cache.set).not.toHaveBeenCalledWith(
+        expect(cache.set.mock.calls.map(([key]) => key)).not.toContain(
           MARKET_KEY,
-          expect.anything(),
-          expect.anything(),
         );
         expect(chartCalls().length).toBeGreaterThan(0);
+      },
+    );
+
+    it.each([
+      [
+        "AppModule's global store, which drops writes that carry a TTL",
+        () => new LRUCache<string, any>({ max: 10000 }),
+      ],
+      [
+        'a store that keeps TTL writes and expires them',
+        () => createLruKeyvStore({ max: 100, maxSize: 1024 * 1024 }),
+      ],
+    ])(
+      'keeps live market data in %s, even past a failed sync a day later',
+      async (_label, store) => {
+        const service = new CoinGeckoService(
+          createCache({ stores: [new Keyv({ store: store() })] }),
+        );
+        routeApi();
+
+        await service.syncAllFromApi();
+        const live = await service.getCoinMarketData(AETERNITY_COIN_ID, 'usd');
+
+        expect(live).toEqual({
+          id: AETERNITY_COIN_ID,
+          currentPrice: 0.02,
+          marketCap: 9,
+          dataSource: 'coingecko',
+          isFallback: false,
+        });
+
+        jest.setSystemTime(NOW + 25 * HOUR);
+        routeApi({
+          markets: async () => {
+            throw new Error('coingecko down');
+          },
+        });
+        await service.syncAllFromApi();
+
+        await expect(
+          service.getCoinMarketData(AETERNITY_COIN_ID, 'usd'),
+        ).resolves.toEqual(live);
       },
     );
 
@@ -445,7 +487,7 @@ describe('CoinGeckoService', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('derives market data from the bundled JSON on an empty cache and caches it for an hour', async () => {
+    it('derives market data from the bundled JSON on an empty cache without caching it', async () => {
       const { service, cache } = build();
       jest.spyOn(service as any, 'readFallbackPricingData').mockReturnValue({
         prices: [
@@ -474,11 +516,7 @@ describe('CoinGeckoService', () => {
         isFallback: true,
       });
       expect(result.priceChange24h).toBeCloseTo(0.02);
-      expect(cache.set).toHaveBeenCalledWith(
-        MARKET_KEY,
-        { data: result, fetchedAt: NOW },
-        HOUR,
-      );
+      expect(cache.set).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
@@ -509,18 +547,6 @@ describe('CoinGeckoService', () => {
         ).resolves.toMatchObject({ currentPrice: 0.03, isFallback: true });
       },
     );
-
-    it('still returns the fallback when caching it fails', async () => {
-      const { service, cache } = build();
-      cache.set.mockRejectedValue(new Error('redis down'));
-      jest
-        .spyOn(service as any, 'readFallbackPricingData')
-        .mockReturnValue(fallbackAt([[NOW, 0.03]]));
-
-      await expect(
-        service.getCoinMarketData(AETERNITY_COIN_ID, 'usd'),
-      ).resolves.toMatchObject({ currentPrice: 0.03, dataSource: 'fallback' });
-    });
 
     it('reports no change from a single fallback price point', async () => {
       const { service } = build();

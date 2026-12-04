@@ -21,6 +21,7 @@ import {
 const SALE = 'ct_sale';
 const GROUP = SALE;
 const PUBKEY = 'a'.repeat(64);
+const BOT = 'f'.repeat(64);
 
 function makeRoom(over: Partial<CommunityRoom> = {}): CommunityRoom {
   return {
@@ -101,13 +102,16 @@ function setup(
      * (default) the config has no relay credentials → the service stays dormant.
      */
     relayConfigured?: boolean;
+    /** Whether some row of the room still uses the retired key. */
+    pubkeyInUse?: boolean;
   } = {},
 ): Harness {
   const queue = { add: jest.fn().mockResolvedValue(undefined) };
   const membershipRepo = {
     findOne: jest.fn().mockResolvedValue(opts.membership ?? null),
     find: jest.fn().mockResolvedValue([]),
-    update: jest.fn().mockResolvedValue(undefined),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    exists: jest.fn().mockResolvedValue(opts.pubkeyInUse ?? false),
     createQueryBuilder: jest.fn(),
   } as unknown as jest.Mocked<Repository<RoomMembership>>;
   const communityRoomRepo = {
@@ -135,7 +139,7 @@ function setup(
   const membershipAccess = {
     recordAccessTransition: jest.fn().mockResolvedValue(undefined),
   };
-  const relay = { isHealthy: jest.fn().mockReturnValue(true) };
+  const relay = { pubkey: BOT, isHealthy: jest.fn().mockReturnValue(true) };
 
   const service = new MembershipSyncService(
     membershipRepo,
@@ -451,6 +455,250 @@ describe('MembershipSyncService — ACK-driven relay_state flips (§6.3)', () =>
     });
     expect(h.membershipRepo.findOne).not.toHaveBeenCalled();
     expect(h.membershipRepo.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('MembershipSyncService — retired keys', () => {
+  const OLD = 'c'.repeat(64);
+  const retired = (pubkey: string) => ({
+    saleAddress: SALE,
+    memberAddress: 'ak_member',
+    pubkey,
+  });
+  const jobs = (h: Harness) =>
+    h.queue.add.mock.calls.map(([job]) => [
+      job.template.kind,
+      job.template.tags,
+    ]);
+
+  it('a retired key no row uses → one 9001 for that key', async () => {
+    const h = setup({ room: makeRoom(), relayConfigured: true });
+
+    await h.service.onPubkeyRetired(retired(OLD));
+
+    expect(h.membershipRepo.exists).toHaveBeenCalledWith({
+      where: { sale_address: SALE, member_pubkey: OLD },
+    });
+    expect(h.queue.add).toHaveBeenCalledTimes(1);
+    const job = h.queue.add.mock.calls[0][0];
+    expect(job.template.kind).toBe(NIP29_KIND.REMOVE_USER);
+    expect(job.template.tags).toEqual([
+      ['h', GROUP],
+      ['p', OLD],
+    ]);
+    expect(job.meta.reason).toBe('membership:retired-key');
+  });
+
+  it('does nothing when no relay is configured', async () => {
+    const h = setup({ room: makeRoom(), relayConfigured: false });
+
+    await h.service.onPubkeyRetired(retired(OLD));
+
+    expect(h.queue.add).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a row of the room still uses the key', { pubkeyInUse: true }, OLD],
+    ['the key is the bot key', {}, BOT],
+    ['the key is a configured admin', { isConfiguredAdmin: true }, OLD],
+    ['the room is deleted', { room: makeRoom({ deleted: true }) }, OLD],
+    [
+      'the group is not created yet',
+      { token: makeToken({ nostr_room_state: 'none' }) },
+      OLD,
+    ],
+  ])('no 9001 when %s', async (_case, opts, pubkey) => {
+    const h = setup({ room: makeRoom(), ...opts });
+
+    expect(await h.service.removeRetiredPubkey(SALE, pubkey)).toBe(false);
+    expect(h.queue.add).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'an eligible member',
+      {},
+      [
+        ['h', GROUP],
+        ['p', PUBKEY],
+      ],
+    ],
+    [
+      'a moderator below the threshold',
+      { eligible: false, role: 'admin' as const },
+      [
+        ['h', GROUP],
+        ['p', PUBKEY, 'admin'],
+      ],
+    ],
+  ])(
+    'seats the current key of %s that stays added',
+    async (_who, over, putTags) => {
+      const row = makeMembership({ relay_state: 'added', ...over });
+      const h = setup({
+        room: makeRoom(),
+        membership: row,
+        relayConfigured: true,
+      });
+
+      await h.service.onPubkeyRetired(retired(OLD));
+
+      expect(h.membershipRepo.findOne).toHaveBeenCalledWith({
+        where: { sale_address: SALE, member_address: 'ak_member' },
+      });
+      expect(jobs(h)).toEqual([
+        [
+          NIP29_KIND.REMOVE_USER,
+          [
+            ['h', GROUP],
+            ['p', OLD],
+          ],
+        ],
+        [NIP29_KIND.PUT_USER, putTags],
+      ]);
+      // Still `added`: the 9000 ACK must not count as newly gained access.
+      expect(h.membershipRepo.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['is pending_add', { relay_state: 'pending_add' as const }, makeRoom()],
+    ['is unlinked', { member_pubkey: null as any }, makeRoom()],
+    ['is ineligible', { eligible: false }, makeRoom()],
+    [
+      'is a muted moderator',
+      { eligible: false, role: 'admin' as const },
+      makeRoom({ muted: ['ak_member'] }),
+    ],
+  ])(
+    'does not re-add the current key when the row %s',
+    async (_case, over, room) => {
+      const row = makeMembership({ relay_state: 'added', ...over });
+      const h = setup({ room, membership: row, relayConfigured: true });
+
+      await h.service.onPubkeyRetired(retired(OLD));
+
+      expect(jobs(h)).toEqual([
+        [
+          NIP29_KIND.REMOVE_USER,
+          [
+            ['h', GROUP],
+            ['p', OLD],
+          ],
+        ],
+      ]);
+    },
+  );
+
+  it.each([
+    ['the bot key', BOT],
+    ['a configured admin', OLD],
+  ])(
+    'still seats the current key when the retired key is %s',
+    async (_case, oldKey) => {
+      const row = makeMembership({ relay_state: 'added' });
+      const h = setup({
+        room: makeRoom(),
+        membership: row,
+        relayConfigured: true,
+      });
+      h.roomAdmins.isConfiguredAdmin.mockImplementation((key) => key === OLD);
+
+      await h.service.onPubkeyRetired(retired(oldKey));
+
+      expect(jobs(h)).toEqual([
+        [
+          NIP29_KIND.PUT_USER,
+          [
+            ['h', GROUP],
+            ['p', PUBKEY],
+          ],
+        ],
+      ]);
+    },
+  );
+});
+
+describe('MembershipSyncService — stale 9001 ACK on a row that keeps its seat', () => {
+  const staleRemoveAck = (h: Harness) =>
+    h.service.onPublishAck({
+      saleAddress: SALE,
+      pubkey: PUBKEY,
+      kind: NIP29_KIND.REMOVE_USER,
+      ok: true,
+    });
+
+  it.each([
+    ['eligible added', { relay_state: 'added' as const }],
+    ['eligible pending_add', { relay_state: 'pending_add' as const }],
+    [
+      'below-threshold moderator added',
+      {
+        eligible: false,
+        role: 'admin' as const,
+        relay_state: 'added' as const,
+      },
+    ],
+  ])(
+    '%s row → stays published: back to pending_add + a 9000, no access loss',
+    async (_case, over) => {
+      const row = makeMembership(over);
+      const h = setup({ room: makeRoom(), membership: row });
+
+      await staleRemoveAck(h);
+
+      expect(h.membershipRepo.update).toHaveBeenCalledTimes(1);
+      expect(h.membershipRepo.update).toHaveBeenCalledWith(
+        {
+          id: row.id,
+          member_pubkey: PUBKEY,
+          eligible: row.eligible,
+          role: row.role,
+          relay_state: row.relay_state,
+        },
+        { relay_state: 'pending_add' },
+      );
+      expect(h.queue.add).toHaveBeenCalledTimes(1);
+      expect(h.queue.add.mock.calls[0][0].template.kind).toBe(
+        NIP29_KIND.PUT_USER,
+      );
+      expect(h.membershipAccess.recordAccessTransition).not.toHaveBeenCalled();
+    },
+  );
+
+  it('row changed since the read (sale or relink won) → no 9000, no removal', async () => {
+    const row = makeMembership({ relay_state: 'added' });
+    const h = setup({ room: makeRoom(), membership: row });
+    h.membershipRepo.update.mockResolvedValueOnce({ affected: 0 } as any);
+
+    await staleRemoveAck(h);
+
+    expect(h.membershipRepo.update).toHaveBeenCalledTimes(1);
+    expect(h.queue.add).not.toHaveBeenCalled();
+    expect(h.membershipAccess.recordAccessTransition).not.toHaveBeenCalled();
+  });
+
+  it('ineligible added row (reconcile / reorg-flush removal) → removed as before', async () => {
+    const row = makeMembership({ eligible: false, relay_state: 'added' });
+    const h = setup({ membership: row });
+
+    await h.service.onPublishAck({
+      saleAddress: SALE,
+      pubkey: PUBKEY,
+      kind: NIP29_KIND.REMOVE_USER,
+      ok: true,
+    });
+
+    expect(h.membershipRepo.update).toHaveBeenCalledWith(
+      { id: row.id },
+      expect.objectContaining({ relay_state: 'removed' }),
+    );
+    expect(h.queue.add).not.toHaveBeenCalled();
+    expect(h.membershipAccess.recordAccessTransition).toHaveBeenCalledWith(
+      row,
+      false,
+      'eligibility_lost',
+    );
   });
 });
 

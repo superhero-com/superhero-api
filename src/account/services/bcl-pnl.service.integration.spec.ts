@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { QueryRunner } from 'typeorm';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import { installTransactionPriceColumns } from '@/test/harness/transaction-prices';
 import { Transaction } from '@/transactions/entities/transaction.entity';
 import { BclPnlService, TokenPnlResult } from './bcl-pnl.service';
 
@@ -60,7 +61,8 @@ const handPicked: Trade[] = [
   trade('ct_ties', 'buy', 130, OTHER, '1', p('1', '2'), p('1.32', '2.64')),
   trade('ct_ties', 'sell', 130, OTHER, '1', p('1', '2'), p('1.3', '2.6')),
   trade('ct_ties', 'sell', 140, ME, '4', p('6', '12'), p('NaN', '2.8')),
-  trade('ct_ties', 'buy', 150, OTHER, '1', p('1', '2'), p('1.5', 'NaN')),
+  // No USD rate: the AE price lookup takes this trade, the USD one skips it.
+  trade('ct_ties', 'buy', 150, OTHER, '1', p('1', 'NaN'), p('1.5', 'NaN')),
   trade('ct_ties', 'buy', 160, OTHER, '1', p('1', '2'), {}),
   trade('ct_ties', 'buy', 165, OTHER, '1', p('1', '2'), p('null', '')),
   trade('ct_ties', 'buy', 170, OTHER, '1', p('1', '2'), p(null, null)),
@@ -133,6 +135,7 @@ d('BclPnlService cumulative batch (integration)', () => {
       migrations: [],
     });
     await db.dataSource.synchronize();
+    await installTransactionPriceColumns(db.dataSource);
 
     const trades = [...handPicked, ...generatedTrades()];
     for (const [i, t] of trades.entries()) {
