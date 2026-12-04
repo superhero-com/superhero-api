@@ -10,6 +10,10 @@ import {
   ShortsUploadPolicyService,
 } from './shorts-upload-policy.service';
 import { ShortsWorkerApiModule } from './shorts-worker-api.module';
+import {
+  ShortsHttpPublisherController,
+  ShortsHttpPublisherCoordinator,
+} from './shorts-http-publisher.controller';
 import { ShortsStreamingService } from './shorts-streaming.service';
 import { ShortsSafetyService } from './shorts-safety.service';
 import {
@@ -147,6 +151,7 @@ export class ShortsTestnetModule implements NestModule {
         controllers: [
           ShortsServiceCatalogController,
           ShortsServiceStartupController,
+          ShortsHttpPublisherController,
           ShortsStorageControlController,
           ShortsPrivateInputCleanupControlController,
         ],
@@ -161,6 +166,7 @@ export class ShortsTestnetModule implements NestModule {
           ShortsApiPublicationBoundaryModule,
         ],
         providers: [
+          ShortsHttpPublisherCoordinator,
           ShortsServiceGuard,
           ShortsOriginalRestagingService,
           ShortsDeliveryAcknowledgementService,

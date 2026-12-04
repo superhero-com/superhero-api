@@ -1,4 +1,17 @@
-# Publication database authority
+# Publication authority
+
+The current media publisher uses shared-secret HTTPS only. The API exposes
+`shorts_http_publication(text,jsonb)` as a SECURITY INVOKER function behind its
+authenticated publisher controller. Its fixed search path, explicit action list
+and API table-privilege check prevent callers without API authority from using it.
+The API verifies exact signed calldata and signatures before persistence.
+No publisher database login or signing key is installed on the API host.
+See [PUBLISHER.md](PUBLISHER.md) for the HTTP deployment.
+
+The remainder describes the retained legacy SQL boundary used by compatibility
+and permission regression tests. Do not deploy it for HTTP media publishing.
+
+## Legacy SQL boundary
 
 The API and isolated publisher have distinct database entrypoints:
 
@@ -53,7 +66,7 @@ Only the isolated publisher needs enrollment in `shorts_publisher_principals`,
 bound to the current login OID and name, network and contract. It receives schema
 USAGE and EXECUTE on `shorts_publication(text,jsonb)`, with no direct application
 table permissions. Recreating a dropped login does not restore its enrollment.
-Use the NestJS setup command documented in [PUBLISHER.md](PUBLISHER.md).
+Legacy enrollment uses the retained NestJS setup service; it is not part of HTTP publisher installation.
 
 The publisher must have LOGIN and no superuser, database/role creation,
 replication, RLS bypass, role membership or schema/database CREATE authority.
