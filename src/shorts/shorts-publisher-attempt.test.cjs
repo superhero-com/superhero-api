@@ -162,7 +162,7 @@ test('cancellation is scoped to one attempt and closed contexts cannot issue lat
 
 test('a cancelled SDK simulation cannot start local signing', async () => {
   const attempt = new PublisherAttempt(new AbortController().signal);
-  const node = new ShortsPublisherNodeService({ operator: 'fixture', policy: { maxTransactionCost: '1', maxTtlBlocks: 20 } });
+  const node = new ShortsPublisherNodeService({ operator: 'fixture', policy: { maxTtlBlocks: 20 } });
   let signed = false;
   node.verify = async () => {};
   node.head = async () => ({ height: 100 });

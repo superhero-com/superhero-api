@@ -42,10 +42,7 @@ for (const network of ['ae_uat', 'ae_mainnet']) test(`API, setup and publisher u
   assert.deepEqual(publisher.release, release);
   assert.equal(publisher.operator, release.operator);
   assert.equal(publisher.artifact.bytecodeHash, release.bytecodeHash);
-  assert.deepEqual(deployment.policy, {
-    ...require('./publisher-policy.example.json'),
-    maxTransactionCost: network === 'ae_mainnet' ? '3000000000000000' : '2000000000000000',
-  });
+  assert.deepEqual(deployment.policy, require('./publisher-policy.example.json'));
 });
 
 test('bundled selection requires an explicit supported network and rejects mixed testnet/mainnet settings', async () => {

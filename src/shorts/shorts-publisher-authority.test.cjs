@@ -28,7 +28,7 @@ test('publication database boundary separates creator admission from isolated si
   const principals = [], meta = new ShortsMetadataService(owner), journal = new ShortsPublicationsService(owner);
   t.after(async () => { for (const p of principals) { await p.db.destroy(); await p.dispose(); } await owner.destroy(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.destroy(); });
   const creator = AccountMemory.generate().address, sourceHash = 'a'.repeat(64);
-  const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 8,
+  const policy = { maxPending: 8,
     maxCreatorPending: 4, leaseMs: 3000, maxTtlBlocks: 20, confirmations: 3 };
   async function role(scope, kind) {
     const p = await publisherRole(admin, { url: url.href, schema, scope, kind });
@@ -127,7 +127,7 @@ test('publication database boundary separates creator admission from isolated si
   });
   await t.test('configuration is checked again after an earlier successful verify', async () => {
     const f = await fixture(), claim = await pending(f); await f.signer.repo.verify(f.deployment, 'publisher');
-    await owner.query("UPDATE shorts_publishing_accounts SET policy=jsonb_set(policy,'{rollingCostLimit}','\"20000000000000000\"') WHERE operator=$1", [f.account.address]);
+    await owner.query("UPDATE shorts_publishing_accounts SET policy=jsonb_set(policy,'{maxPending}','9') WHERE operator=$1", [f.account.address]);
     await assert.rejects(signed(f, claim), { status: 403 }); assert.equal((await get(claim.id)).raw_tx, null);
     await assert.rejects(f.api.repo.status(f.deployment, claim.id, creator), { status: 403 });
   });
@@ -211,14 +211,15 @@ test('publication database boundary separates creator admission from isolated si
     await assert.rejects(owner.transaction(db => migration.up(db)), /Unexpected Shorts publication migration predecessor/);
     assert.deepEqual(await get(claim.id), before);
   });
-  await t.test('queue and fee reservations use shared account limits', async () => {
-    const f = await fixture({ ...policy, maxPending: 2, maxCreatorPending: 1, rollingCostLimit: '2000000000000000' });
+  await t.test('queue limits remain while transaction costs are recorded without spending caps', async () => {
+    const f = await fixture({ ...policy, maxPending: 2, maxCreatorPending: 1 });
     const claim = await signed(f, await pending(f)), extra = await content(f);
     await assert.rejects(f.api.repo.enqueue(f.deployment, extra.id, creator), { status: 503 });
     await f.signer.repo.settle(f.deployment, claim, proof(claim)); await f.api.repo.enqueue(f.deployment, extra.id, creator);
     const next = await f.signer.repo.claim(f.deployment);
-    await assert.rejects(signed(f, next, { nonce: 2 }), { status: 503 }); assert.equal((await get(next.id)).raw_tx, null);
     await assert.rejects(signed(f, next), { status: 409 });
+    await signed(f, next, { nonce: 2, fee: '20000000000000000' });
+    assert.equal((await get(next.id)).reserved_cost, '20100000000000000');
   });
   await t.test('downgrade cannot silently remove active principal protection', async () => {
     await assert.rejects(new ShortsPublisherAuthority().down(owner.createQueryRunner()), /reconcile publication principals/);

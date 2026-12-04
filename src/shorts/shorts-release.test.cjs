@@ -89,7 +89,7 @@ test('API and publisher fail on release or artifact mismatch before node access 
   const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_uat', SHORTS_TESTNET_MVP: '1', NODE_ENV: 'test',
     SHORTS_DEPLOYMENT_JSON: fixtureValue(join(dir, 'deployment.json')), SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
     SHORTS_PUBLISHING_POLICY_JSON: fixtureValue(join(dir, 'policy.json')), SHORTS_OPERATOR_KEY_JSON: JSON.stringify({secretKey:'not-loaded-until-signing'}) };
-  const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000', maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
+  const policy = { maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
   env.SHORTS_PUBLISHING_POLICY_JSON = JSON.stringify(policy);
   Object.assign(process.env, env); delete process.env.SHORTS_OPERATOR_KEY_JSON;
   for (const [r, a] of [[{ ...release, network: 'ae_mainnet' }, artifact], [{ ...release, treasury: 'not-an-address' }, artifact], [release, { ...artifact, aci: [{ changed: true }] }], [release, { ...artifact, sourceHash: 'd'.repeat(64) }]]) {

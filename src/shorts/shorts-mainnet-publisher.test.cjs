@@ -35,7 +35,7 @@ for (const network of ['ae_mainnet', 'ae_uat']) {
     });
     const account = AccountMemory.generate(), creator = AccountMemory.generate().address;
     const scope = { network, contract: encode(randomBytes(32), Encoding.ContractAddress) };
-    const policy = { maxTransactionCost: '2000000000000000', rollingCostLimit: '10000000000000000',
+    const policy = {
       maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
     const deployment = { scope, sourceHash: 'a'.repeat(64), operator: account.address, policy };
     await new ShortsMetadataService(owner).initialize(scope, deployment.sourceHash);
@@ -117,7 +117,7 @@ test('bundled mainnet publisher configuration accepts runtime key values and rej
   const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_mainnet', SHORTS_OPERATOR_KEY_JSON: JSON.stringify({ secretKey: 'fixture-only' }) };
   const cfg = await shortsPublisherConfig(env);
   assert.equal(cfg.scope.network, 'ae_mainnet'); assert.equal(cfg.release.contract, cfg.scope.contract);
-  assert.equal(cfg.policy.maxTransactionCost, '3000000000000000'); assert.equal(cfg.policy.rollingCostLimit, '10000000000000000');
+  assert.equal(Object.hasOwn(cfg.policy, 'maxTransactionCost'), false); assert.equal(Object.hasOwn(cfg.policy, 'rollingCostLimit'), false);
   for (const patch of [{ AE_NETWORK_ID: 'wrong' }, { SHORTS_TESTNET_MVP: '1' }, { SHORTS_DEMO_AUTO_APPROVE: '1' },
     { SHORTS_DEMO_CONNECTED_WALLET: '1' }, { SHORTS_IPFS_TOKEN: 'fixture' }, { ENABLE_SHORTS: 'false' }])
     await assert.rejects(shortsPublisherConfig({ ...env, ...patch }));
