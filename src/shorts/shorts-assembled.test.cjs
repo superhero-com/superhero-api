@@ -247,6 +247,15 @@ test('complete hosted module shares upload, media and publication controls acros
     try {
       missing.base = (await missing.wait('ready')).base;
       assert.equal((await request(missing, '/config')).status, 503);
+      const { serviceKeys, signServiceRequest } = require('./shorts-service-protocol');
+      const statusUrl = new URL(missing.base + '/shorts/internal/health/startup');
+      assert.equal((await fetch(statusUrl)).status, 401);
+      const statusHeaders = signServiceRequest(serviceKeys(serviceAuthority), 'api', 'GET', statusUrl.pathname);
+      const statusResponse = await fetch(statusUrl, { headers: statusHeaders });
+      assert.equal(statusResponse.status, 200);
+      const status = await statusResponse.json();
+      assert.equal(status.initialized, false); assert.equal(status.failure.component, 'hosting');
+      assert.equal((await fetch(statusUrl, { headers: statusHeaders })).status, 401);
       assert.equal((await request(missing, '/auth/challenge', { address: creator.address })).status, 503);
       assert.equal(scans, 0);
     } finally {

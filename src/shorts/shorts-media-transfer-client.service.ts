@@ -24,7 +24,11 @@ import {
   RestagingGrant,
   RestagingPlan,
 } from './shorts-transfer-protocol';
-import { discardShortsResponse, readShortsJson } from './shorts-upstream';
+import {
+  discardShortsResponse,
+  readShortsJson,
+  readShortsResponse,
+} from './shorts-upstream';
 import { ShortsMediaUnavailableError } from './shorts-media-admission.service';
 
 function pinReference(ref: PrivateObjectRef | undefined) {
@@ -44,13 +48,15 @@ export class ShortsMediaTransferClientService {
     const origin = shortsServiceOrigin();
     const endpoint = origin;
     const enabled = (name: string) => {
-      const flag = process.env[name] ?? 'false';
+      const flag = process.env[name] ?? String(!!endpoint);
       if (!['true', 'false'].includes(flag) || (flag === 'true' && !endpoint))
         throw new Error(
           name +
             ' requires a boolean and a configured transfer origin when enabled',
         );
-      return flag === 'true';
+      // A configured media service owns these operations. Legacy flags must not
+      // restore direct storage access or require media credentials in the API.
+      return !!endpoint;
     };
     this.previewEnabled = enabled('SHORTS_MEDIA_TRANSFER_PREVIEW');
     this.rescanEnabled = enabled('SHORTS_MEDIA_TRANSFER_RESCAN');
@@ -288,6 +294,57 @@ export class ShortsMediaTransferClientService {
     short: ShortRecord,
     signal: AbortSignal,
   ) {
+    const receipt = await this.preparePreviewReceipt(
+      scope,
+      sourceHash,
+      short,
+      signal,
+    );
+    return '/_shorts_review_preview/' + receipt.node + '/' + receipt.ticket;
+  }
+  async preview(
+    scope: ShortsScope,
+    sourceHash: string,
+    short: ShortRecord,
+    signal: AbortSignal,
+  ) {
+    const receipt = await this.preparePreviewReceipt(
+      scope,
+      sourceHash,
+      short,
+      signal,
+    );
+    const response = await fetch(
+      `${this.origin}/internal/media/review-previews/${receipt.ticket}`,
+      {
+        method: 'GET',
+        redirect: 'error',
+        signal,
+        headers: { Accept: 'video/mp4', 'Accept-Encoding': 'identity' },
+      },
+    );
+    if (
+      response.status !== 200 ||
+      response.headers.get('content-type') !== 'video/mp4' ||
+      response.headers.get('content-length') !== String(receipt.bytes)
+    ) {
+      discardShortsResponse(response);
+      throw new ShortsMediaUnavailableError();
+    }
+    const bytes = await readShortsResponse(response, receipt.bytes, signal);
+    if (
+      bytes.length !== receipt.bytes ||
+      createHash('sha256').update(bytes).digest('hex') !== receipt.sha256
+    )
+      throw new Error('Review preview differs from verified file');
+    return bytes;
+  }
+  private async preparePreviewReceipt(
+    scope: ShortsScope,
+    sourceHash: string,
+    short: ShortRecord,
+    signal: AbortSignal,
+  ) {
     const descriptor = shortsPlaybackDescriptor(short, scope);
     const file = descriptor.files.find((f) => f.name === 'video.mp4');
     if (!file || file.bytes > 64 * 1024 * 1024)
@@ -329,7 +386,7 @@ export class ShortsMediaTransferClientService {
       )
     )
       throw new Error('Review preview acknowledgement mismatch');
-    return '/_shorts_review_preview/' + receipt.node + '/' + receipt.ticket;
+    return receipt;
   }
   async storagePin(
     scope: ShortsScope,

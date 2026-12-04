@@ -77,8 +77,13 @@ key IDs and encrypted media remain unchanged. If profile uploads use the same
 storage, configure the same explicit `PROFILE_MEDIA_STORAGE_CONTRACT` on API and
 media. The isolated profile-image worker keeps its own scoped storage configuration.
 
-Enable the installed media capabilities with `SHORTS_MEDIA_TRANSFER_RESCAN`,
-`SHORTS_MEDIA_TRANSFER_PREVIEW` and `SHORTS_MEDIA_TRANSFER_RESTAGING` as applicable.
+The media origin automatically selects remote rescans, review previews and original
+restaging. The legacy `SHORTS_MEDIA_TRANSFER_RESCAN`,
+`SHORTS_MEDIA_TRANSFER_PREVIEW` and `SHORTS_MEDIA_TRANSFER_RESTAGING` flags are
+unnecessary; `false` cannot restore direct storage access while the origin is set.
+Authenticated review previews work through the API without additional proxy routes.
+The API fetches a one-use media ticket, verifies the exact length and SHA-256, and
+returns the video with private, no-store caching. Client credentials stay at the API.
 Streaming, transfer, version readback and storage callbacks all use the shared
 service secret; separate inter-service bearer keys are no longer needed.
 
@@ -158,3 +163,14 @@ Browser origins are open. Wallet challenges and sessions are scoped to the
 request's `Origin`; native clients send their configured website origin too.
 `SHORTS_WEB_ORIGIN` is not required. Shorts rate limits reuse the API's normal client-IP handling; there is no separate
 `TRUST_PROXY` requirement for Shorts or API-to-media authentication.
+
+## Diagnose disabled startup
+
+An authenticated `GET /api/shorts/internal/health/startup` remains available when
+an optional startup check disables Shorts. Use the same request signature and
+replay protection as other service requests. Its `initialized` field describes
+startup only; playback health remains the live dependency check. A failed response
+includes the first component and an allowlisted reason, never raw errors, SQL or
+credentials. Missing or invalid signatures return 401; unavailable replay storage
+returns 503. Public Shorts operations continue to return 503 until corrected
+configuration or dependencies are applied and the API is restarted.

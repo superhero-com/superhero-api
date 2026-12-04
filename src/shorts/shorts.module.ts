@@ -2,6 +2,7 @@ import { ShortsServiceModule } from './shorts-service.module';
 import {
   ShortsServiceGuard,
   ShortsServiceCatalogController,
+  ShortsServiceStartupController,
 } from './shorts-service-catalog.controller';
 import {
   SHORTS_UPLOAD_POLICY,
@@ -145,6 +146,7 @@ export class ShortsTestnetModule implements NestModule {
         module: ShortsTestnetModule,
         controllers: [
           ShortsServiceCatalogController,
+          ShortsServiceStartupController,
           ShortsStorageControlController,
           ShortsPrivateInputCleanupControlController,
         ],

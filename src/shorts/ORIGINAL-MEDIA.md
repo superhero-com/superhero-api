@@ -162,21 +162,18 @@ Each operation owns one admission reservation; cancelled inspection drains befor
 releasing its scratch file. Storage retirement still requires the separate
 retention, durable-delivery and reference checks.
 
-The review URL also supports `SHORTS_MEDIA_TRANSFER_PREVIEW=true` with the
-private transfer origin and its internal Nginx locations. A gateway request
-marked `X-Shorts-Review-Gateway: internal-redirect-v1` receives its video
-from the instance that verified it. The gateway strips Studio credentials from
-the internal fetch. Direct API access and the default-off deployment keep
-the local preview implementation.
+When `SHORTS_SERVICE_URL` is configured, review previews use the media service
+for both private uploads and published or withdrawn videos. The authenticated API
+requests a one-use ticket, fetches its bytes without forwarding browser credentials,
+verifies the recorded length and hash, and returns a private, no-store response.
+No internal Nginx location or special browser header is required. Disconnects
+cancel the media request and release transfer admission after it drains.
 
-To delegate rescans, configure `SHORTS_SERVICE_URL` and
-`SHORTS_MEDIA_TRANSFER_KEY`, enable scanner access on the transfer service,
-then set `SHORTS_MEDIA_TRANSFER_RESCAN=true` on the hosted API. The API checks
-the signed response against the request, original, and current scan generation.
-It validates the frame coverage and safety decision before updating the review
-record. Scanner readiness also comes from the transfer service. Local scanning
-resumes when the API has its scanner endpoint and credential and the flag is
-set to `false`.
+The same origin and `SHORTS_SERVICE_SECRET` select remote rescans and scanner
+readiness. The API checks the signed response against the request, original and
+current scan generation, including frame coverage and the safety decision, before
+updating the review record. Legacy transfer flags cannot select local scanning or
+storage when a media origin is configured.
 
 The worker integration test covers original-file HTTP uploads through
 real PostgreSQL and S3-compatible storage when `SHORTS_TEST_PG_URL` and the
@@ -254,13 +251,13 @@ before readiness; retries reuse their reserved keys even after active-key rotati
 Three staging attempts are allowed. Recovery of an expired final attempt marks it
 failed and releases its pending-job slot. Retrying a failed job still obeys queue
 admission and the one-active-replacement limit. This is an explicit internal
-operation, with no public endpoint or automatic scheduling. Set `SHORTS_MEDIA_TRANSFER_RESTAGING=true` with the transfer URL and key to perform
-original and caption reads on the media service. The API reserves the same part
+operation, with no public endpoint or automatic scheduling. Configuring
+`SHORTS_SERVICE_URL` selects the media service for original and caption reads. The API reserves the same part
 keys and issues a grant bound to the lease, generation and destination objects.
 The service verifies the original CID, writes each encrypted part with a create-only
 condition, and reads it back. The API verifies the response and the canonical pin,
 saves and checks the metadata manifest, then finishes the fenced staging claim.
-The local coordinator can resume the same reservation when the flag is disabled.
+The standalone local coordinator is used only when no media origin is configured.
 
 The coordinator login
 needs SELECT, INSERT and UPDATE on the staging table; media workers need no new

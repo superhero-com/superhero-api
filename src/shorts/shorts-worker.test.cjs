@@ -267,12 +267,7 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
     const { ShortsMediaService } = require('./shorts-media.service');
     const media = new ShortsMediaService(undefined, privateMedia, apiB.records, { acquire: async () => ({ signal: new AbortController().signal, release: async () => {} }) }, apiB.app.get(require('./shorts-scratch.service').ShortsScratchService));
     t.after(() => media.onModuleDestroy());
-    const preview = async record => {
-      const location = await media.previewRedirect(record, new AbortController().signal);
-      assert.match(location, /^\/_shorts_review_preview\/primary\/[a-f0-9]{64}$/);
-      const response = await fetch(mediaOrigin + '/internal/media/review-previews/' + location.split('/').at(-1));
-      assert.equal(response.status, 200); return Buffer.from(await response.arrayBuffer());
-    };
+    const preview = record => media.preview(record);
     const previewBytes = await privateMedia.file(scope, stored, 'video.mp4');
     assert.deepEqual(await preview(stored), previewBytes);
     assert.equal((await media.rescan(stored)).sourceSha256, hash(video));

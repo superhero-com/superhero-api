@@ -9,10 +9,28 @@ import {
   Injectable,
   Optional,
   Param,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import { IncomingMessage } from 'node:http';
 import { ShortsService } from './shorts.service';
 import { ShortsServiceTransport } from './shorts-service-transport';
+
+/** Diagnosis remains reachable when optional startup disables the feature.
+ * Authentication and replay protection still run before disclosing any status. */
+@Controller('shorts/internal/health')
+export class ShortsServiceStartupController {
+  constructor(
+    private readonly transport: ShortsServiceTransport,
+    private readonly availability: ShortsAvailabilityService,
+  ) {}
+  @Get('startup')
+  @Header('Cache-Control', 'no-store')
+  async startup(@Req() request: IncomingMessage) {
+    await this.transport.authenticate(request);
+    return this.availability.startupStatus();
+  }
+}
 
 @Injectable()
 export class ShortsServiceGuard implements CanActivate {
