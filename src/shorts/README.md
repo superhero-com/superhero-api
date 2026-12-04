@@ -912,7 +912,7 @@ publication journal and a currently eligible video.
 
 Hosted API instances no longer accept `SHORTS_OPERATOR_KEY_JSON`. Run the separate
 NestJS publication worker using the same API image and a dedicated database login.
-See [PUBLISHER.md](PUBLISHER.md) for setup, spending limits, key mounts, progress
+See [PUBLISHER.md](PUBLISHER.md) for setup, spending limits, runtime keys, progress
 responses and recovery. The loopback local demo retains its inline testnet signer.
 
 ## Catalog pagination

@@ -1,35 +1,19 @@
 # Publication transaction journal
 
-`ShortsPublicationsModule` provides PostgreSQL persistence for an isolated
-publisher. It has no key, node client, media decoder or local store dependency.
-The hosted API uses its local database authority, while the isolated
-[publication worker](PUBLISHER.md) uses the restricted signer
-[database boundary](PUBLISHER-AUTHORITY.md). The API uses this repository only to initialize its journal binding; publication
-operations go through its scoped invoker function. The full API's remaining local state
-still requires one instance.
+`ShortsPublicationsModule` provides PostgreSQL persistence owned by the API.
+The media-host [publisher](PUBLISHER.md) uses authenticated HTTPS operations,
+never a database login. Both API invoker functions use the existing API table
+permissions and preserve immutable intent, lease fencing and signed bytes.
 
-## Runtime integration
+The media publisher also keeps a durable local journal that serializes signing
+across API peers. It verifies chain identity, exact publication calldata and fees,
+persists signed bytes locally and through the API, then broadcasts those bytes.
+Lost responses recover the same hash. Only the shared-secret publisher endpoint
+accepts trusted settlement observations; public creator endpoints do not.
 
-The API admits the creator's publication request after preparing and verifying the
-approved IPFS package. The isolated publisher claims that immutable request,
-verifies the deployment and node, constructs the allowed call, signs it, saves the
-exact signed transaction, and only then broadcasts those saved bytes. It checks
-the existing hash after an uncertain response before deciding whether to resend
-the same bytes. A replacement worker resumes the saved transaction.
-
-The journal does not verify live chain observations itself. Its `settle` input
-must come from a trusted publisher that independently checks the node network,
-transaction hash/caller/contract, successful or reverted execution, canonical
-block membership, confirmations and the resulting publication. It must also
-reconcile already-published IDs before building a new transaction. No browser or
-ordinary API request may supply a trusted settlement observation.
-
-The [database boundary](PUBLISHER-AUTHORITY.md) provides an API invoker function
-using the API's existing table authority and a restricted signer function for the
-isolated publisher. The API database login is trusted to maintain journal data;
-public HTTP clients cannot supply settlement observations or read signed bytes.
-The media service has no database access. The isolated publisher has no direct
-table authority and independently validates transactions before signing or sending.
+The publisher independently verifies canonical execution and expiry proofs.
+The API database login remains trusted to maintain API journal data. The API
+has no signing key and the publisher has no API database or Redis credentials.
 
 ## Journal guarantees
 

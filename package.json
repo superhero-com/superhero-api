@@ -32,8 +32,6 @@
     "postinstall": "node ./scripts/update-package-type.js && rm -rf ./node_modules/bctsl-sdk/.build && tsc -b ./node_modules/bctsl-sdk/tsconfig.cjs.json ./node_modules/bctsl-sdk/tsconfig.esm.json ./node_modules/bctsl-sdk/tsconfig.types.json",
     "start:shorts:testnet": "node --env-file=.env.shorts-testnet -r ts-node/register -r tsconfig-paths/register src/shorts/local-main.ts",
     "shorts:review": "node --env-file=.env.shorts-testnet -r ts-node/register -r tsconfig-paths/register src/shorts/shorts-operator.client.ts",
-    "start:shorts:publisher": "node dist/shorts/publisher-main",
-    "shorts:publisher:check": "node dist/shorts/publisher-check-main",
     "shorts:publisher:setup": "node dist/shorts/publisher-setup-main",
     "shorts:retention": "node dist/shorts/retention-main",
     "shorts:storage-inventory": "node dist/shorts/storage-inventory-main",
