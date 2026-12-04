@@ -1,5 +1,5 @@
 {
-  "maxTransactionCost": "2000000000000000",
+  "maxTransactionCost": "3000000000000000",
   "rollingCostLimit": "10000000000000000",
   "maxPending": 8,
   "maxCreatorPending": 2,

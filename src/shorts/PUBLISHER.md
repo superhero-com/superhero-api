@@ -45,8 +45,11 @@ it creates no database login and grants no additional table privileges.
   A missing or unavailable owning API never redirects signed work to another API.
 - Pausing stops admissions and authorization. Already signed work must continue
   to reconcile, including while contract publishing is disabled.
-- Default limits are 0.002 AE per transaction and 0.01 AE per 24 hours. The media
-  journal applies these across APIs, including expired reservations in the window.
+- Default transaction limits are 0.003 AE on mainnet and 0.002 AE on testnet;
+  both retain a 0.01 AE limit per 24 hours. The media journal applies these across
+  APIs, including expired reservations in the window. The mainnet budget migration
+  upgrades only the original bundled policy and retains all journal rows and pause
+  state. Deploy the matching media publisher image with the API budget change.
 - The client completes publication notifications on mined, verified successful
   execution. Additional accounting confirmation depth is separate from UI success.
 
