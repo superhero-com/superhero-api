@@ -6,13 +6,9 @@ The sponsor runs inside the normal `superhero-api` NestJS process and uses the A
 
 ## Runtime configuration
 
-Apply the normal API migrations and configure the existing Shorts release for the selected network. Mainnet uses `AE_NETWORK_ID=ae_mainnet`; testnet uses `AE_NETWORK_ID=ae_uat` and `SHORTS_TESTNET_MVP=1`. Both demo authentication and auto-approval must be off. The bundled release and artifact are sufficient; no configuration file paths are needed.
+Apply the normal API migrations and configure the existing Shorts release for the selected network. Mainnet uses `AE_NETWORK_ID=ae_mainnet`; testnet uses `AE_NETWORK_ID=ae_uat`. Both demo authentication and auto-approval must be off. The bundled release and artifact are sufficient; no configuration file paths are needed.
 
-Enable Likes with this API runtime environment value:
-
-```dotenv
-SHORTS_LIKE_SPONSOR_ENABLED=true
-```
+Sponsorship starts automatically when `PROFILE_CHAIN_NAME_PRIVATE_KEY` is configured and valid. There is no API enable flag; old `SHORTS_LIKE_SPONSOR_ENABLED` values are ignored and are no longer forwarded by deployment. Hosted Shorts similarly starts from its valid network, media URL and shared credentials without `ENABLE_SHORTS`.
 
 The API reuses `PROFILE_CHAIN_NAME_PRIVATE_KEY`, including its existing supported encoded, hex or base64 format. No additional key or funding wallet is required. The public fee-payer address is derived from that key. Its existing basic account needs sufficient AE on the selected network. It must be separate from the contract owner, pending owner, operator and treasury, and must not be shared by API installations with independent databases. Replicas of one API deployment may share the key because they share the same durable journal and leases. Never put the key in a client environment, image build argument, source control or media container.
 
@@ -54,7 +50,7 @@ The API's worker independently verifies release bytecode, ownership, live config
 
 An immutable rejection without a persisted outer returns `neverSubmitted=true`. Persisted transactions expire only after stable canonical evidence at least three key blocks past TTL and proof that the payer nonce was not consumed. The retained expiry anchor is checked again on later observations. An unknown consumed nonce or a changed settlement anchor quarantines the payer for reconciliation. Never erase jobs, reset nonce history or replace keys to bypass a pending transaction.
 
-Set `SHORTS_LIKE_SPONSOR_ENABLED=false` and restart to stop new admission/signing and rebroadcasts. Retain the key and other configuration so already-signed transactions can still be observed and settled. Re-enabling the environment flag does not clear an explicit database pause or quarantine. The database `paused` flag is a separate operator control and is never cleared by startup.
+An explicit database `paused` state stops new admission/signing and rebroadcasts while retaining observation and settlement of already-signed transactions. Startup never clears a pause or quarantine. Keep the original key and journal available when reconciling pending transactions.
 
 Name claims, profile rewards and Likes use one normalized wallet queue and a PostgreSQL advisory lock shared by API replicas. Pending or quarantined Like journal entries block other spends after a restart. Name claims defer without consuming their failure retry allowance; Likes defer while another transaction is in the node mempool.
 

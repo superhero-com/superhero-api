@@ -21,7 +21,6 @@ const script = step
   .join('\n');
 
 const configured = {
-  ENABLE_SHORTS: 'true',
   SHORTS_SERVICE_URL: 'https://media.example.org',
   SHORTS_SERVICE_ENVIRONMENT: 'mainnet-development',
   SHORTS_SERVICE_KEY_ID: 'development-v1',
@@ -66,14 +65,14 @@ describe('Shorts deployment environment', () => {
   it.each(['ae_mainnet', 'ae_uat'])(
     'forwards credentials and raw JSON for %s without a proxy secret',
     (network) => {
-      const secrets = {
-        ...configured,
-        ...(network === 'ae_uat' ? { SHORTS_TESTNET_MVP: '1' } : {}),
-      };
+      const secrets = { ...configured };
       const result = generate(secrets, network);
       expect(result.status).toBe(0);
       expect(result.values).toMatchObject(secrets);
       expect(result.values.AE_NETWORK_ID).toBe(network);
+      expect(result.values).not.toHaveProperty('ENABLE_SHORTS');
+      expect(result.values).not.toHaveProperty('SHORTS_LIKE_SPONSOR_ENABLED');
+      expect(result.values).not.toHaveProperty('SHORTS_TESTNET_MVP');
       expect(result.values.TRUST_PROXY).toBe('1');
       expect(serviceKeys(result.values)).toEqual({
         environment: secrets.SHORTS_SERVICE_ENVIRONMENT,
@@ -123,7 +122,27 @@ describe('Shorts deployment environment', () => {
   it('keeps Shorts disabled without requiring any media credentials', () => {
     const result = generate({});
     expect(result.status).toBe(0);
-    expect(result.values.ENABLE_SHORTS).toBe('false');
+    expect(result.values).not.toHaveProperty('ENABLE_SHORTS');
     expect(result.values.SHORTS_SERVICE_SECRET).toBe('');
+  });
+
+  it('forwards the existing chain-name key and omits retired enable flags', () => {
+    const result = generate({
+      ...configured,
+      PROFILE_CHAIN_NAME_PRIVATE_KEY: 'local-sponsor-fixture',
+      ENABLE_SHORTS: 'false',
+      SHORTS_LIKE_SPONSOR_ENABLED: 'false',
+      SHORTS_TESTNET_MVP: '1',
+    });
+    expect(result.status).toBe(0);
+    expect(result.values.PROFILE_CHAIN_NAME_PRIVATE_KEY).toBe(
+      'local-sponsor-fixture',
+    );
+    expect(result.values).not.toHaveProperty('ENABLE_SHORTS');
+    expect(result.values).not.toHaveProperty('SHORTS_LIKE_SPONSOR_ENABLED');
+    expect(result.values).not.toHaveProperty('SHORTS_TESTNET_MVP');
+    expect(result.stdout + result.stderr).not.toContain(
+      'local-sponsor-fixture',
+    );
   });
 });

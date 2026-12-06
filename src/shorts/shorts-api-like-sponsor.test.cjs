@@ -30,8 +30,6 @@ for (const network of ['ae_mainnet', 'ae_uat'])
     const payer = AccountMemory.generate();
     const config = await apiLikeSponsorConfig({
       AE_NETWORK_ID: network,
-      SHORTS_TESTNET_MVP: network === 'ae_uat' ? '1' : undefined,
-      SHORTS_LIKE_SPONSOR_ENABLED: 'true',
       PROFILE_CHAIN_NAME_PRIVATE_KEY: payer.secretKey,
     });
     assert.equal(config.release.network, network);
@@ -52,7 +50,6 @@ test('missing, malformed and legacy sponsorship configuration never reaches the 
   t.mock.method(Logger.prototype, 'warn', (value) => warnings.push(value));
   Object.assign(process.env, {
     AE_NETWORK_ID: 'ae_mainnet',
-    SHORTS_LIKE_SPONSOR_ENABLED: 'true',
   });
   delete process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY;
   const module = await ShortsTestnetModule.register(true);
@@ -74,7 +71,7 @@ test('missing, malformed and legacy sponsorship configuration never reaches the 
   await assert.rejects(
     apiLikeSponsorConfig({
       AE_NETWORK_ID: 'ae_mainnet',
-      SHORTS_LIKE_SPONSOR_ENABLED: 'true',
+      PROFILE_CHAIN_NAME_PRIVATE_KEY: AccountMemory.generate().secretKey,
       SHORTS_LIKE_SPONSOR_DATABASE_URL: 'postgres://private',
     }),
   );
@@ -148,7 +145,6 @@ test('mainnet quote follows SDK network fees, is funded, and public config never
   const payer = AccountMemory.generate();
   const config = await apiLikeSponsorConfig({
     AE_NETWORK_ID: 'ae_mainnet',
-    SHORTS_LIKE_SPONSOR_ENABLED: 'true',
     PROFILE_CHAIN_NAME_PRIVATE_KEY: payer.secretKey,
   });
   const coder = new AciContractCallEncoder(config.artifact.aci);
@@ -208,8 +204,8 @@ for (const failure of ['missing-key', 'node']) {
       if (key.startsWith('SHORTS_')) delete process.env[key];
     Object.assign(process.env, {
       AE_NETWORK_ID: 'ae_mainnet',
-      SHORTS_LIKE_SPONSOR_ENABLED: 'true',
     });
+    delete process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY;
     if (failure === 'node')
       process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY =
         AccountMemory.generate().secretKey;
@@ -298,10 +294,23 @@ test('Like sponsorship reuses the chain-name key in every existing supported enc
   ]) {
     const config = await apiLikeSponsorConfig({
       AE_NETWORK_ID: 'ae_mainnet',
-      SHORTS_LIKE_SPONSOR_ENABLED: 'true',
       PROFILE_CHAIN_NAME_PRIVATE_KEY: key,
     });
     assert.equal(config.payer, payer.address);
     assert.equal(config.secretKey, payer.secretKey);
   }
+});
+
+// Existing deployments may still carry the removed flag; only credentials govern activation.
+test('configured sponsorship starts automatically regardless of the retired enable flag', async () => {
+  const payer = AccountMemory.generate();
+  for (const value of [undefined, '', 'false', 'true', 'invalid']) {
+    const env = { AE_NETWORK_ID: 'ae_mainnet', SHORTS_LIKE_SPONSOR_ENABLED: value };
+    assert.deepEqual(await apiLikeSponsorConfig(env), { enabled: false, storage: 'api' });
+    const config = await apiLikeSponsorConfig({ ...env, PROFILE_CHAIN_NAME_PRIVATE_KEY: payer.secretKey });
+    assert.equal(config.enabled, true);
+    assert.equal(config.payer, payer.address);
+  }
+  for (const key of ['', '   '])
+    assert.deepEqual(await apiLikeSponsorConfig({ PROFILE_CHAIN_NAME_PRIVATE_KEY: key }), { enabled: false, storage: 'api' });
 });

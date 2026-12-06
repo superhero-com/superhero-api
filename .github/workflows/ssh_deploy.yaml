@@ -71,7 +71,7 @@ jobs:
 
           # Missing optional settings disable Shorts without blocking the API.
           # Report names only; never echo credential values.
-          if grep -qx 'ENABLE_SHORTS=true' ".env.api.$ENVIRONMENT"; then
+          if grep -Eq '^(SHORTS_SERVICE_URL|SHORTS_SERVICE_ENVIRONMENT|SHORTS_SERVICE_SECRET)=.+' ".env.api.$ENVIRONMENT"; then
             missing=()
             for key in SHORTS_SERVICE_URL SHORTS_SERVICE_ENVIRONMENT \
               SHORTS_SERVICE_SECRET; do

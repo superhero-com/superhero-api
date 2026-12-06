@@ -187,8 +187,10 @@ test('complete hosted module shares upload, media and publication controls acros
     streaming: streamPort ? `http://127.0.0.1:${streamPort}` : undefined,
   });
   const env = { ...process.env, DOTENV_CONFIG_PATH: '/dev/null' };
+  delete env.ENABLE_SHORTS;
+  delete env.PROFILE_CHAIN_NAME_PRIVATE_KEY;
   for (const key of Object.keys(env)) if (/^(SHORTS_|AWS_|REDIS_)/.test(key)) delete env[key];
-  Object.assign(env, { ...(social?.env || {}), NODE_ENV: 'test', ENABLE_SHORTS: 'true', AE_NETWORK_ID: scope.network, SHORTS_TESTNET_MVP: scope.network === 'ae_uat' ? '1' : '0',
+  Object.assign(env, { ...(social?.env || {}), NODE_ENV: 'test', AE_NETWORK_ID: scope.network,
     SHORTS_TEST_COMPILED: compiled ? '1' : '0', SHORTS_TEST_FIXTURE_DIR: dir,
     SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
     SHORTS_DEMO_AUTO_APPROVE: '0', SHORTS_DEMO_CONNECTED_WALLET: '0', SHORTS_WEB_ORIGIN: `http://127.0.0.1:${webPort || 5180}`,
@@ -200,9 +202,9 @@ test('complete hosted module shares upload, media and publication controls acros
     SHORTS_IPFS_API: endpoints.KUBO_API.href, SHORTS_MODERATION_TOKEN: fixtureValue(join(dir, 'scanner.key')),
     REDIS_HOST: endpoints.REDIS_URL.hostname, REDIS_PORT: endpoints.REDIS_URL.port, TRUST_PROXY: 'false',
   });
-  const sponsorEnv = sponsor ? { SHORTS_LIKE_SPONSOR_ENABLED: 'true', SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
-    PROFILE_CHAIN_NAME_PRIVATE_KEY: sponsor.secret, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) } : { SHORTS_LIKE_SPONSOR_ENABLED: 'false' };
-  const mediaEnv = { ...env, SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}`,
+  const sponsorEnv = { SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
+    PROFILE_CHAIN_NAME_PRIVATE_KEY: sponsor.secret, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) };
+  const mediaEnv = { ...env, ENABLE_SHORTS: 'true', SHORTS_TESTNET_MVP: scope.network === 'ae_uat' ? '1' : '0', SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}`,
     SHORTS_TEST_INGEST_ROOT: process.env.SHORTS_TEST_INGEST_ROOT,
     SHORTS_LOCAL_REDIS_URL: mediaRedis.href, SHORTS_PRIVATE_S3_ENDPOINT: endpoints.S3_ENDPOINT.origin,
     SHORTS_PRIVATE_S3_UPLOAD_ENDPOINT: mediaOrigin,

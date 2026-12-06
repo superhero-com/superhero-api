@@ -179,7 +179,7 @@ export class ShortsTestnetModule implements NestModule {
                 return await apiLikeSponsorConfig();
               } catch {
                 new Logger('ShortsLikeSponsorship').warn(
-                  'Like sponsorship disabled: configure SHORTS_LIKE_SPONSOR_ENABLED and PROFILE_CHAIN_NAME_PRIVATE_KEY. The API remains available.',
+                  'Like sponsorship unavailable: check PROFILE_CHAIN_NAME_PRIVATE_KEY and the Shorts network configuration. The API remains available.',
                 );
                 return { enabled: false, storage: 'api' };
               }

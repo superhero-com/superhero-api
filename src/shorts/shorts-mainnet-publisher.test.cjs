@@ -119,6 +119,6 @@ test('bundled mainnet publisher configuration accepts runtime key values and rej
   assert.equal(cfg.scope.network, 'ae_mainnet'); assert.equal(cfg.release.contract, cfg.scope.contract);
   assert.equal(Object.hasOwn(cfg.policy, 'maxTransactionCost'), false); assert.equal(Object.hasOwn(cfg.policy, 'rollingCostLimit'), false);
   for (const patch of [{ AE_NETWORK_ID: 'wrong' }, { SHORTS_TESTNET_MVP: '1' }, { SHORTS_DEMO_AUTO_APPROVE: '1' },
-    { SHORTS_DEMO_CONNECTED_WALLET: '1' }, { SHORTS_IPFS_TOKEN: 'fixture' }, { ENABLE_SHORTS: 'false' }])
+    { SHORTS_DEMO_CONNECTED_WALLET: '1' }, { SHORTS_IPFS_TOKEN: 'fixture' }])
     await assert.rejects(shortsPublisherConfig({ ...env, ...patch }));
 });

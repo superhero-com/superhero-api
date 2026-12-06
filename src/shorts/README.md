@@ -27,7 +27,7 @@ stops waiting, and a lease granted after cancellation is released before returni
 Shutdown retains the normal shared lease expiry fallback. Interactive previews
 and scans keep their existing fail-fast admission behavior.
 
-An opt-in NestJS feature module connected to a real æternity testnet contract. It can run inside the normal API on staging, or separately for local development without the main databases and relays. The web feature runs within Superhero's existing application and wallet providers.
+A NestJS feature module connected to the selected æternity mainnet or testnet contract. It runs inside the normal API when its required media configuration is present, or separately for local development without the main databases and relays. The web feature runs within Superhero's existing application and wallet providers.
 
 ## Database migrations
 
@@ -35,19 +35,20 @@ Run all API migrations before enabling Shorts. Each feature group creates its sc
 
 ## Enable on staging
 
-Shorts is disabled by default. Set **`ENABLE_SHORTS=true`** on the API to load its
-routes, storage and background tasks. All other values leave them unloaded.
-Restart after changing the flag. The standalone development entrypoint requires
-the same flag. Turning it off preserves saved data.
+Hosted Shorts loads its routes and background tasks automatically when its network,
+media URL, environment and shared secret are configured. No `ENABLE_SHORTS` flag is
+needed; old values are ignored. Missing or invalid settings leave the feature
+unavailable while the rest of the API starts. Restart after changing configuration.
 
 The normal API entrypoint supports hosted `ae_mainnet` and `ae_uat` releases
-with Node 22.13+ and `NODE_ENV=production`. Testnet also requires
-`SHORTS_TESTNET_MVP=1`; mainnet rejects testnet/demo flags. Website origins are
+with Node 22.13+ and `NODE_ENV=production`. `AE_NETWORK_ID` selects the network;
+mainnet rejects testnet/demo flags. Website origins are
 open; wallet sign-in uses the request Origin. The hosted API owns PostgreSQL and
 Redis while the separate media services own storage and codecs. Do not set
 `SHORTS_DATA_DIR` on the hosted API. `AE_NETWORK_ID` selects the bundled contract
-artifact, release manifest and publishing policy. Signing keys belong only in the
-isolated [publisher process](PUBLISHER.md), never in the API container.
+artifact, release manifest and publishing policy. The operator key belongs only in
+the isolated [publisher process](PUBLISHER.md). The API's existing chain-name key
+automatically enables [Like sponsorship](LIKE-SPONSORSHIP.md).
 
 
 ### Media deployment

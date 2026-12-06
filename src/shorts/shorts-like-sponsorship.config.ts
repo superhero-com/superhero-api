@@ -123,8 +123,7 @@ export async function likeSponsorConfig(
 export async function apiLikeSponsorConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<LikeSponsorConfig> {
-  const enabled = env.SHORTS_LIKE_SPONSOR_ENABLED === 'true';
-  if (!enabled && !env.PROFILE_CHAIN_NAME_PRIVATE_KEY)
+  if (!env.PROFILE_CHAIN_NAME_PRIVATE_KEY?.trim())
     return { enabled: false, storage: 'api' };
   assertNoLegacyShortsConfiguration(env);
   if (
@@ -142,10 +141,6 @@ export async function apiLikeSponsorConfig(
   )
     throw new Error(
       'Explicit Shorts network without demo authentication required',
-    );
-  if (!env.PROFILE_CHAIN_NAME_PRIVATE_KEY)
-    throw new Error(
-      'PROFILE_CHAIN_NAME_PRIVATE_KEY is required for Like sponsorship',
     );
   const bytes = parseProfilePrivateKeyBytes(env.PROFILE_CHAIN_NAME_PRIVATE_KEY);
   const secretKey = encode(bytes.subarray(0, 32), Encoding.AccountSecretKey);
@@ -171,7 +166,7 @@ export async function apiLikeSponsorConfig(
         },
   );
   return {
-    enabled,
+    enabled: true,
     storage: 'api',
     secretKey: secretKey as `sk_${string}`,
     payer,
