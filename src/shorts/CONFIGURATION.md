@@ -89,8 +89,8 @@ service secret; separate inter-service bearer keys are no longer needed.
 
 Only the isolated publisher receives `SHORTS_OPERATOR_KEY_JSON`, a JSON object
 with `secretKey`. Like fee sponsorship runs inside the API using its existing database pool. Set
-`SHORTS_LIKE_SPONSOR_ENABLED=true` and supply a dedicated encoded `sk_` signing
-key in `SHORTS_LIKE_SPONSOR_SECRET_KEY`. No extra database login, JSON key file,
+`SHORTS_LIKE_SPONSOR_ENABLED=true`; it reuses `PROFILE_CHAIN_NAME_PRIVATE_KEY`
+and the same wallet transaction queue as sponsored chain-name claims. No extra database login, JSON key file,
 standalone process or media-server configuration is required. The public payer
 address is derived from that key. Optional `SHORTS_LIKE_SPONSOR_POLICY_JSON`
 overrides fee-validation and request-rate defaults; transaction and rolling

@@ -1,3 +1,4 @@
+import { ProfileSpendQueueModule } from '../profile/profile-spend-queue.module';
 import { ShortsServiceModule } from './shorts-service.module';
 import {
   ShortsServiceGuard,
@@ -160,6 +161,7 @@ export class ShortsTestnetModule implements NestModule {
           ShortsPrivateInputCleanupControlController,
         ],
         imports: [
+          ProfileSpendQueueModule,
           ShortsServiceModule,
           ShortsWorkerApiModule,
           ShortsIndexModule,
@@ -177,7 +179,7 @@ export class ShortsTestnetModule implements NestModule {
                 return await apiLikeSponsorConfig();
               } catch {
                 new Logger('ShortsLikeSponsorship').warn(
-                  'Like sponsorship disabled: configure SHORTS_LIKE_SPONSOR_ENABLED and a dedicated SHORTS_LIKE_SPONSOR_SECRET_KEY. The API remains available.',
+                  'Like sponsorship disabled: configure SHORTS_LIKE_SPONSOR_ENABLED and PROFILE_CHAIN_NAME_PRIVATE_KEY. The API remains available.',
                 );
                 return { enabled: false, storage: 'api' };
               }

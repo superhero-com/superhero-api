@@ -99,7 +99,7 @@ test('complete hosted module shares upload, media and publication controls acros
   await new ShortsPublicationsService(owner).initialize(scope, sourceHash, operator.address, policy);
   // Activation is simulated only inside this isolated database fixture.
   await owner.query('UPDATE shorts_publishing_accounts SET paused=false');
-  const sponsor = scope.network === 'ae_uat' ? await require('./testing/assembled-like.cjs').enrollSponsor({ owner, admin, schema, roles, deployment, url: endpoints.PG_URL.href }) : undefined;
+  const sponsor = await require('./testing/assembled-like.cjs').enrollSponsor();
   const apiRole = await publisherRole(admin, { url: endpoints.PG_URL.href, schema, scope, kind: 'api' }); roles.push(apiRole);
   const operationsRole = await publisherRole(admin, { url: endpoints.PG_URL.href, schema, scope, kind: 'api' });
   if (operationsRole) roles.push(operationsRole);
@@ -107,7 +107,7 @@ test('complete hosted module shares upload, media and publication controls acros
   for (const role of [apiRole, operationsRole].filter(Boolean)) {
     await owner.query('DELETE FROM shorts_publisher_principals WHERE role_name=$1', [role.role]);
     await owner.query(`REVOKE EXECUTE ON FUNCTION shorts_publication(text,jsonb) FROM ${role.role}`);
-    await owner.query(`GRANT SELECT,INSERT,UPDATE,DELETE ON shorts_publishing_accounts,shorts_publishing_contracts,shorts_publication_jobs TO ${role.role}`);
+    await owner.query(`GRANT SELECT,INSERT,UPDATE,DELETE ON shorts_publishing_accounts,shorts_publishing_contracts,shorts_publication_jobs,shorts_like_sponsor_accounts,shorts_like_sponsor_deployments,shorts_like_sponsorship_jobs TO ${role.role}`);
   }
   const writeTables = ['shorts_content','shorts_runtime','shorts_auth_scopes','shorts_auth_challenges','shorts_auth_sessions',
     'shorts_media_workers','shorts_worker_operations','shorts_upload_sessions','shorts_upload_parts','shorts_upload_admission','shorts_ingestion','shorts_measurement_settings',
@@ -201,7 +201,7 @@ test('complete hosted module shares upload, media and publication controls acros
     REDIS_HOST: endpoints.REDIS_URL.hostname, REDIS_PORT: endpoints.REDIS_URL.port, TRUST_PROXY: 'false',
   });
   const sponsorEnv = sponsor ? { SHORTS_LIKE_SPONSOR_ENABLED: 'true', SHORTS_CONTRACT_ARTIFACT_JSON: fixtureValue(join(dir, 'artifact.json')),
-    SHORTS_LIKE_SPONSOR_DATABASE_URL: sponsor.apiUrl, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) } : { SHORTS_LIKE_SPONSOR_ENABLED: 'false' };
+    PROFILE_CHAIN_NAME_PRIVATE_KEY: sponsor.secret, SHORTS_LIKE_SPONSOR_POLICY_JSON: fixtureValue(join(dir, 'sponsor.json')) } : { SHORTS_LIKE_SPONSOR_ENABLED: 'false' };
   const mediaEnv = { ...env, SUPERHERO_API_URL: `http://127.0.0.1:${apiPort}`,
     SHORTS_TEST_INGEST_ROOT: process.env.SHORTS_TEST_INGEST_ROOT,
     SHORTS_LOCAL_REDIS_URL: mediaRedis.href, SHORTS_PRIVATE_S3_ENDPOINT: endpoints.S3_ENDPOINT.origin,

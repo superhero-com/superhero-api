@@ -32,7 +32,7 @@ for (const network of ['ae_mainnet', 'ae_uat'])
       AE_NETWORK_ID: network,
       SHORTS_TESTNET_MVP: network === 'ae_uat' ? '1' : undefined,
       SHORTS_LIKE_SPONSOR_ENABLED: 'true',
-      SHORTS_LIKE_SPONSOR_SECRET_KEY: payer.secretKey,
+      PROFILE_CHAIN_NAME_PRIVATE_KEY: payer.secretKey,
     });
     assert.equal(config.release.network, network);
     assert.equal(config.payer, payer.address);
@@ -54,14 +54,14 @@ test('missing, malformed and legacy sponsorship configuration never reaches the 
     AE_NETWORK_ID: 'ae_mainnet',
     SHORTS_LIKE_SPONSOR_ENABLED: 'true',
   });
-  delete process.env.SHORTS_LIKE_SPONSOR_SECRET_KEY;
+  delete process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY;
   const module = await ShortsTestnetModule.register(true);
   const factory = module.providers.find(
     (p) => p.provide === SHORTS_LIKE_SPONSOR_CONFIG,
   ).useFactory;
   for (const key of [undefined, 'sk_private-invalid-key']) {
-    if (key) process.env.SHORTS_LIKE_SPONSOR_SECRET_KEY = key;
-    else delete process.env.SHORTS_LIKE_SPONSOR_SECRET_KEY;
+    if (key) process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY = key;
+    else delete process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY;
     assert.deepEqual(await factory(), { enabled: false, storage: 'api' });
   }
   assert.ok(!warnings.join().includes('private-invalid-key'));
@@ -149,7 +149,7 @@ test('mainnet quote follows SDK network fees, is funded, and public config never
   const config = await apiLikeSponsorConfig({
     AE_NETWORK_ID: 'ae_mainnet',
     SHORTS_LIKE_SPONSOR_ENABLED: 'true',
-    SHORTS_LIKE_SPONSOR_SECRET_KEY: payer.secretKey,
+    PROFILE_CHAIN_NAME_PRIVATE_KEY: payer.secretKey,
   });
   const coder = new AciContractCallEncoder(config.artifact.aci);
   const worker = new ShortsLikeSponsorWorker(config, {});
@@ -211,7 +211,7 @@ for (const failure of ['missing-key', 'node']) {
       SHORTS_LIKE_SPONSOR_ENABLED: 'true',
     });
     if (failure === 'node')
-      process.env.SHORTS_LIKE_SPONSOR_SECRET_KEY =
+      process.env.PROFILE_CHAIN_NAME_PRIVATE_KEY =
         AccountMemory.generate().secretKey;
     let attempts = 0;
     t.mock.method(Logger.prototype, 'warn', () => {});
@@ -284,3 +284,24 @@ for (const failure of ['missing-key', 'node']) {
     }
   });
 }
+
+test('Like sponsorship reuses the chain-name key in every existing supported encoding', async () => {
+  const { decode } = require('@aeternity/aepp-sdk');
+  const payer = AccountMemory.generate();
+  const seed = Buffer.from(decode(payer.secretKey));
+  for (const key of [
+    payer.secretKey,
+    seed.toString('hex'),
+    '0x' + seed.toString('hex'),
+    seed.toString('base64'),
+    Buffer.concat([seed, Buffer.alloc(32)]).toString('hex'),
+  ]) {
+    const config = await apiLikeSponsorConfig({
+      AE_NETWORK_ID: 'ae_mainnet',
+      SHORTS_LIKE_SPONSOR_ENABLED: 'true',
+      PROFILE_CHAIN_NAME_PRIVATE_KEY: key,
+    });
+    assert.equal(config.payer, payer.address);
+    assert.equal(config.secretKey, payer.secretKey);
+  }
+});

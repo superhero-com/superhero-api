@@ -334,10 +334,10 @@ test('recovery reauthorizes and signs exact reserved bytes; persistence precedes
 });
 
 test('new sponsorship persists calculated cost before signing without retired spending limits', async t => {
-  for (const tightBudget of [false, true]) await t.test(tightBudget ? 'retired combined-cost limit does not block signing' : 'new envelope reserve precedes sign', async () => {
+  for (const tightBudget of [false, true, 'pending-name']) await t.test(tightBudget === 'pending-name' ? 'pending shared-wallet transaction defers Like signing' : tightBudget ? 'retired combined-cost limit does not block signing' : 'new envelope reserve precedes sign', async () => {
     const f = await fixture(), actions = [];
-    const selectedPolicy = tightBudget ? likeSponsorshipPolicy({ ...policy, maxTransactionCost: '1100001000000000' }) : policy;
-    const raw = tightBudget ? await f.sign(buildTx({ ...unpackTx(f.unsigned), fee: policy.maxFee })) : f.inner;
+    const selectedPolicy = tightBudget === true ? likeSponsorshipPolicy({ ...policy, maxTransactionCost: '1100001000000000' }) : policy;
+    const raw = tightBudget === true ? await f.sign(buildTx({ ...unpackTx(f.unsigned), fee: policy.maxFee })) : f.inner;
     let job = { inner_hash: buildTxHash(raw), actor: f.actor.address, video_id: 'video-id', raw_inner: raw,
       intent: { nonce: 1, ttl: 110, version: '3' }, lease_token: '00000000-0000-4000-8000-000000000000', fence: '1', raw_outer: null };
     const repository = { call: async (action, data) => {
@@ -346,7 +346,7 @@ test('new sponsorship persists calculated cost before signing without retired sp
       if (action === 'reserve') { job = { ...job, prepared_outer: data.unsignedOuter, prepared_nonce: data.nonce, prepared_cost: data.cost }; return job; }
       if (action === 'persist') { assert.equal(data.unsignedOuter, job.prepared_outer); throw new Error('Stop after persistence request'); }
     } };
-    const worker = new ShortsLikeSponsorWorker({ enabled: true, release: { contract: f.contract, network: 'ae_uat' }, policy: selectedPolicy, payer: f.payer.address }, repository);
+    const worker = new ShortsLikeSponsorWorker({ enabled: true, ...(tightBudget === 'pending-name' ? { storage: 'api' } : {}), release: { contract: f.contract, network: 'ae_uat' }, policy: selectedPolicy, payer: f.payer.address }, repository);
     worker.verify = async () => ({ likesEnabled: true, version: '3' });
     worker.contract = { $call: async () => ({ decodedResult: { importing: false, frozen: false, abandoned: false } }) };
     worker.account = { signTransaction: async unsigned => { actions.push('sign'); assert.equal(unsigned, job.prepared_outer); assert.equal(actions.at(-2), 'reserve'); return f.payer.signTransaction(unsigned, { networkId: 'ae_uat' }); } };
@@ -354,13 +354,19 @@ test('new sponsorship persists calculated cost before signing without retired sp
     worker.node = {
       getTopHeader: async () => top, getAccountByPubkeyAndHash: async () => ({ kind: 'basic', nonce: 0 }),
       getAccountByPubkey: async () => ({ kind: 'basic', nonce: 3, balance: 1000000000000000000n }),
+      getAccountNextNonce: async () => ({ nextNonce: 5 }),
       getRecentGasPrices: async () => [{ minGasPrice: 1000000000n, utilization: 0 }],
       protectedDryRunTxs: async () => ({ results: [{ result: 'ok', callObj: { returnType: 'ok', callerId: f.actor.address, callerNonce: 1, contractId: f.contract } }] }),
       postTransaction: () => assert.fail('No broadcast before persistence'),
     };
     const attempt = new PublisherAttempt(new AbortController().signal, 5000);
     try {
+      if (tightBudget === 'pending-name') {
+        await assert.rejects(attempt.run(() => worker.process(attempt)), /Sponsor account has a transaction in progress/);
+        assert.deepEqual(actions, ['claim', 'release']);
+      } else {
       await assert.rejects(attempt.run(() => worker.process(attempt)), /Stop after persistence request/); assert.deepEqual(actions, ['claim', 'reserve', 'sign', 'persist', 'release']);
+      }
     } finally { attempt.close(); }
   });
 });

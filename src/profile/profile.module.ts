@@ -18,7 +18,7 @@ import { ProfileChainNameController } from './controllers/profile-chain-name.con
 import { ProfileRewardsController } from './controllers/profile-rewards.controller';
 import { ProfileCacheService } from './services/profile-cache.service';
 import { ProfileReadService } from './services/profile-read.service';
-import { ProfileSpendQueueService } from './services/profile-spend-queue.service';
+import { ProfileSpendQueueModule } from './profile-spend-queue.module';
 import { ProfileXApiClientService } from './services/profile-x-api-client.service';
 import { ProfileXInviteService } from './services/profile-x-invite.service';
 import { ProfileXPostingRewardService } from './services/profile-x-posting-reward.service';
@@ -33,6 +33,7 @@ import { ProfileMediaModule } from '../profile-media/profile-media.module';
 @Module({
   imports: [
     ProfileMediaModule,
+    ProfileSpendQueueModule,
     SocialGraphReadModule,
     AeModule,
     forwardRef(() => AffiliationModule),
@@ -55,7 +56,6 @@ import { ProfileMediaModule } from '../profile-media/profile-media.module';
   providers: [
     ProfileReadService,
     ProfileCacheService,
-    ProfileSpendQueueService,
     ProfileXApiClientService,
     ProfileXInviteService,
     ProfileXPostingRewardService,

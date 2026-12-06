@@ -1,6 +1,11 @@
+import {
+  ProfileSpendQueueService,
+  SponsorAccountBusyError,
+} from '../profile/services/profile-spend-queue.service';
 import { shortsJsonValue } from './shorts-environment';
 import {
   Inject,
+  Optional,
   Injectable,
   Logger,
   OnApplicationBootstrap,
@@ -64,6 +69,7 @@ export class ShortsLikeSponsorWorker
     @Inject(SHORTS_LIKE_SPONSOR_CONFIG)
     private readonly config: LikeSponsorConfig,
     private readonly repository: ShortsLikeSponsorshipRepository,
+    @Optional() private readonly spendQueue?: ProfileSpendQueueService,
   ) {}
   async onModuleInit() {
     if (this.config.storage === 'api') return;
@@ -71,6 +77,8 @@ export class ShortsLikeSponsorWorker
   }
   async initialize() {
     const c = this.config;
+    if (c.storage === 'api' && !this.spendQueue?.coordinated)
+      throw new Error('Shared API wallet coordinator is required');
     if (!c.release || (!c.keyJson && !c.secretKey))
       throw new Error('Like sponsorship configuration required');
     try {
@@ -208,8 +216,17 @@ export class ShortsLikeSponsorWorker
   tick() {
     if (this.shutdown.signal.aborted) return Promise.resolve();
     if (this.pending) return this.pending;
-    this.pending = this.run()
-      .catch(() => {
+    this.pending = (
+      this.config.storage === 'api'
+        ? this.spendQueue.enqueueSpend(
+            this.config.secretKey,
+            () => this.run(),
+            { purpose: 'shorts-like' },
+          )
+        : this.run()
+    )
+      .catch((error) => {
+        if (error instanceof SponsorAccountBusyError) return;
         // SDK errors may contain signed transactions; never log them.
         this.logger.warn(
           'Like sponsorship deferred; its durable journal remains pending.',
@@ -490,6 +507,13 @@ export class ShortsLikeSponsorWorker
         );
         if (payer.kind !== 'basic')
           throw new Error('Sponsor requires a basic account');
+        if (c.storage === 'api') {
+          const pending = await this.node.getAccountNextNonce(c.payer, {
+            strategy: 'max',
+          });
+          if (pending.nextNonce !== payer.nonce + 1)
+            throw new SponsorAccountBusyError();
+        }
         const nonce = job.prepared_outer
           ? Number(job.prepared_nonce)
           : payer.nonce + 1;

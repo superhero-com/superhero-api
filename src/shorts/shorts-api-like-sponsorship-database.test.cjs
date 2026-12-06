@@ -1,3 +1,7 @@
+const {
+  ProfileSpendQueueService,
+  SponsorAccountBusyError,
+} = require('../profile/services/profile-spend-queue.service');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -27,7 +31,6 @@ const {
 const {
   ShortsLikeSponsorWorker,
 } = require('./shorts-like-sponsor-worker.service');
-const { PublisherAttempt } = require('./shorts-publisher-attempt');
 const { signedEnvelope } = require('./testing/sponsor-process.cjs');
 const address = (kind) => encode(randomBytes(32), kind);
 const policy = likeSponsorshipPolicy({
@@ -99,6 +102,7 @@ test(
     const config = {
       enabled: false,
       storage: 'api',
+      secretKey: payer.secretKey,
       release,
       payer: payer.address,
       policy,
@@ -153,6 +157,50 @@ test(
         } finally {
           await other.destroy();
         }
+      },
+    );
+    await t.test(
+      'shared wallet locks coordinate API replicas and different key encodings',
+      async () => {
+        const first = new ProfileSpendQueueService(db),
+          second = new ProfileSpendQueueService(db);
+        let release, started;
+        const gate = new Promise((resolve) => {
+          release = resolve;
+        });
+        const began = new Promise((resolve) => {
+          started = resolve;
+        });
+        const running = first.enqueueSpend(payer.secretKey, async () => {
+          started();
+          await gate;
+        });
+        await began;
+        try {
+          const { decode } = require('@aeternity/aepp-sdk');
+          const hex = Buffer.from(decode(payer.secretKey)).toString('hex');
+          await assert.rejects(
+            second.enqueueSpend(hex, async () =>
+              assert.fail('Competing signer ran'),
+            ),
+            SponsorAccountBusyError,
+          );
+          await second.enqueueSpend(
+            AccountMemory.generate().secretKey,
+            async () => {},
+          );
+        } finally {
+          release();
+          await running;
+        }
+        await second.enqueueSpend(payer.secretKey, async () => {});
+        await assert.rejects(
+          first.enqueueSpend(payer.secretKey, async () => {
+            throw Error('send failed');
+          }),
+          /send failed/,
+        );
+        await second.enqueueSpend(payer.secretKey, async () => {});
       },
     );
     await t.test(
@@ -299,7 +347,14 @@ test(
         const blockKey = address(Encoding.KeyBlockHash),
           hash = address(Encoding.MicroBlockHash),
           head = { height: 100, hash: address(Encoding.KeyBlockHash) };
-        const worker = new ShortsLikeSponsorWorker(config, restored);
+        const queue = new ProfileSpendQueueService(db);
+        await assert.rejects(
+          queue.enqueueSpend(payer.secretKey, async () =>
+            assert.fail('Name claim spent a pending Like nonce'),
+          ),
+          SponsorAccountBusyError,
+        );
+        const worker = new ShortsLikeSponsorWorker(config, restored, queue);
         worker.account = {
           signTransaction: () => {
             signatures++;
@@ -343,17 +398,7 @@ test(
             return { txHash: tx.outerHash };
           },
         };
-        const run = async () => {
-          const attempt = new PublisherAttempt(
-            new AbortController().signal,
-            10000,
-          );
-          try {
-            await attempt.run(() => worker.process(attempt));
-          } finally {
-            attempt.close();
-          }
-        };
+        const run = () => worker.tick();
         await run();
         assert.equal(broadcasts, 1);
         assert.equal(signatures, 0);
@@ -364,6 +409,7 @@ test(
           actor: actor.address,
         });
         assert.equal(status.status, 'confirmed');
+        await queue.enqueueSpend(payer.secretKey, async () => {});
         assert.equal(status.outerHash, tx.outerHash);
         assert.equal(signatures, 0);
         assert.equal((await restored.call('anchor')).version, 1);

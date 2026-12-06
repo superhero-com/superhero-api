@@ -1,8 +1,14 @@
+import { parseProfilePrivateKeyBytes } from '../profile/services/profile-private-key.util';
 import {
   assertNoLegacyShortsConfiguration,
   shortsJsonValue,
 } from './shorts-environment';
-import { AccountMemory, Encoding, isAddressValid } from '@aeternity/aepp-sdk';
+import {
+  AccountMemory,
+  Encoding,
+  encode,
+  isAddressValid,
+} from '@aeternity/aepp-sdk';
 import {
   loadShortsRelease,
   ShortsRelease,
@@ -118,7 +124,7 @@ export async function apiLikeSponsorConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<LikeSponsorConfig> {
   const enabled = env.SHORTS_LIKE_SPONSOR_ENABLED === 'true';
-  if (!enabled && !env.SHORTS_LIKE_SPONSOR_SECRET_KEY)
+  if (!enabled && !env.PROFILE_CHAIN_NAME_PRIVATE_KEY)
     return { enabled: false, storage: 'api' };
   assertNoLegacyShortsConfiguration(env);
   if (
@@ -137,10 +143,13 @@ export async function apiLikeSponsorConfig(
     throw new Error(
       'Explicit Shorts network without demo authentication required',
     );
-  const secretKey = env.SHORTS_LIKE_SPONSOR_SECRET_KEY;
-  if (!secretKey || !secretKey.startsWith('sk_') || secretKey.length > 128)
-    throw new Error('A runtime sponsor signing key is required');
-  const payer = new AccountMemory(secretKey as `sk_${string}`).address;
+  if (!env.PROFILE_CHAIN_NAME_PRIVATE_KEY)
+    throw new Error(
+      'PROFILE_CHAIN_NAME_PRIVATE_KEY is required for Like sponsorship',
+    );
+  const bytes = parseProfilePrivateKeyBytes(env.PROFILE_CHAIN_NAME_PRIVATE_KEY);
+  const secretKey = encode(bytes.subarray(0, 32), Encoding.AccountSecretKey);
+  const payer = new AccountMemory(secretKey).address;
   const release = await loadShortsRelease(env);
   const artifact = await loadShortsArtifact(release, env);
   if ([release.operator, release.treasury].includes(payer))

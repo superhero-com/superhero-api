@@ -1,6 +1,6 @@
 # Zero-payment Likes and network-fee sponsorship
 
-The schema-2 contract accepts nonpayable `like(id, expected_config_version)` calls. A Like transfers zero AE and creates no reward liability. The viewer approves that exact inner transaction in their wallet; a dedicated Superhero account pays its network fee with `PayingForTx`.
+The schema-2 contract accepts nonpayable `like(id, expected_config_version)` calls. A Like transfers zero AE and creates no reward liability. The viewer approves that exact inner transaction in their wallet; the existing chain-name sponsor account pays its network fee with `PayingForTx`.
 
 The sponsor runs inside the normal `superhero-api` NestJS process and uses the API's own PostgreSQL connection settings. It supports `ae_mainnet` and `ae_uat`. `superhero-shorts` does not sign Likes, run this worker or access the API database.
 
@@ -8,14 +8,13 @@ The sponsor runs inside the normal `superhero-api` NestJS process and uses the A
 
 Apply the normal API migrations and configure the existing Shorts release for the selected network. Mainnet uses `AE_NETWORK_ID=ae_mainnet`; testnet uses `AE_NETWORK_ID=ae_uat` and `SHORTS_TESTNET_MVP=1`. Both demo authentication and auto-approval must be off. The bundled release and artifact are sufficient; no configuration file paths are needed.
 
-Add these runtime environment values to the API deployment:
+Enable Likes with this API runtime environment value:
 
 ```dotenv
 SHORTS_LIKE_SPONSOR_ENABLED=true
-SHORTS_LIKE_SPONSOR_SECRET_KEY=<dedicated encoded sk_ signing key>
 ```
 
-The public fee-payer address is derived from the signing key. Fund that basic account on the selected network. It must be separate from the contract owner, pending owner, operator and treasury, and must not be shared by API installations with independent databases. Replicas of one API deployment may share the key because they share the same durable journal and leases. Never put the key in a client environment, image build argument, source control or media container.
+The API reuses `PROFILE_CHAIN_NAME_PRIVATE_KEY`, including its existing supported encoded, hex or base64 format. No additional key or funding wallet is required. The public fee-payer address is derived from that key. Its existing basic account needs sufficient AE on the selected network. It must be separate from the contract owner, pending owner, operator and treasury, and must not be shared by API installations with independent databases. Replicas of one API deployment may share the key because they share the same durable journal and leases. Never put the key in a client environment, image build argument, source control or media container.
 
 No separate database password, role enrollment or worker process is needed. The migration adds an API-owned SQL boundary that runs with the existing API login's privileges. Startup binds the payer to the existing verified `shorts_runtime` deployment. Existing identity, policy, pause and quarantine records are preserved; changing a key or policy cannot silently overwrite an active journal.
 
@@ -57,7 +56,9 @@ An immutable rejection without a persisted outer returns `neverSubmitted=true`. 
 
 Set `SHORTS_LIKE_SPONSOR_ENABLED=false` and restart to stop new admission/signing and rebroadcasts. Retain the key and other configuration so already-signed transactions can still be observed and settled. Re-enabling the environment flag does not clear an explicit database pause or quarantine. The database `paused` flag is a separate operator control and is never cleared by startup.
 
-The journal serializes payer nonces: one reserved/signed transaction remains active until accounting settlement or proven expiry. This prevents competing API replicas from paying twice, but limits throughput to one Like per settlement window per payer. Higher throughput needs an ordered multi-nonce recovery design.
+Name claims, profile rewards and Likes use one normalized wallet queue and a PostgreSQL advisory lock shared by API replicas. Pending or quarantined Like journal entries block other spends after a restart. Name claims defer without consuming their failure retry allowance; Likes defer while another transaction is in the node mempool.
+
+The Like journal serializes payer nonces: one reserved/signed transaction remains active until accounting settlement or proven expiry. This prevents competing API replicas from paying twice, but limits throughput to one Like per settlement window per payer. Higher throughput needs an ordered multi-nonce recovery design.
 
 ## Legacy standalone recovery
 
