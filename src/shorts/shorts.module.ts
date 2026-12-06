@@ -28,6 +28,7 @@ import { ShortsUploadInterceptor } from './shorts-upload.interceptor';
 import {
   DynamicModule,
   MiddlewareConsumer,
+  Logger,
   Module,
   NestModule,
 } from '@nestjs/common';
@@ -64,9 +65,12 @@ import { ShortsCommentsService } from './shorts-comments.service';
 import {
   SHORTS_LIKE_SPONSOR_CONFIG,
   likeSponsorConfig,
+  apiLikeSponsorConfig,
 } from './shorts-like-sponsorship.config';
 import { ShortsLikeSponsorshipRepository } from './shorts-like-sponsorship-repository.service';
 import { ShortsLikeSponsorshipService } from './shorts-like-sponsorship.service';
+import { ShortsLikeSponsorWorker } from './shorts-like-sponsor-worker.service';
+import { ShortsApiLikeSponsorService } from './shorts-api-like-sponsor.service';
 
 // Loaded by the opt-in feature module or the loopback-only development entrypoint.
 @Module({
@@ -166,6 +170,22 @@ export class ShortsTestnetModule implements NestModule {
           ShortsApiPublicationBoundaryModule,
         ],
         providers: [
+          {
+            provide: SHORTS_LIKE_SPONSOR_CONFIG,
+            useFactory: async () => {
+              try {
+                return await apiLikeSponsorConfig();
+              } catch {
+                new Logger('ShortsLikeSponsorship').warn(
+                  'Like sponsorship disabled: configure SHORTS_LIKE_SPONSOR_ENABLED and a dedicated SHORTS_LIKE_SPONSOR_SECRET_KEY. The API remains available.',
+                );
+                return { enabled: false, storage: 'api' };
+              }
+            },
+          },
+          ...(options.operationsOnly
+            ? []
+            : [ShortsLikeSponsorWorker, ShortsApiLikeSponsorService]),
           ShortsHttpPublisherCoordinator,
           ShortsServiceGuard,
           ShortsOriginalRestagingService,

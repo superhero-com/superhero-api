@@ -88,10 +88,13 @@ Streaming, transfer, version readback and storage callbacks all use the shared
 service secret; separate inter-service bearer keys are no longer needed.
 
 Only the isolated publisher receives `SHORTS_OPERATOR_KEY_JSON`, a JSON object
-with `secretKey`. The isolated Like signer similarly receives
-`SHORTS_LIKE_SPONSOR_KEY_JSON`; its public policy uses
-`SHORTS_LIKE_SPONSOR_POLICY_JSON`. Enrollment uses
-`SHORTS_LIKE_SPONSOR_ROLES_JSON` with its existing role schema.
+with `secretKey`. Like fee sponsorship runs inside the API using its existing database pool. Set
+`SHORTS_LIKE_SPONSOR_ENABLED=true` and supply a dedicated encoded `sk_` signing
+key in `SHORTS_LIKE_SPONSOR_SECRET_KEY`. No extra database login, JSON key file,
+standalone process or media-server configuration is required. The public payer
+address is derived from that key. Optional `SHORTS_LIKE_SPONSOR_POLICY_JSON`
+overrides fee-validation and request-rate defaults; transaction and rolling
+spending limits are not used. See [Like sponsorship](LIKE-SPONSORSHIP.md).
 Maintenance processes use their own local storage/cleanup roles as applicable.
 Media-side maintenance calls the API through `SUPERHERO_API_URL` with the shared
 service secret. Never inject every role's secrets into one container.

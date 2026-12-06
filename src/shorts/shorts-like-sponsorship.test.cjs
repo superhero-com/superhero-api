@@ -28,19 +28,19 @@ const coder = new AciContractCallEncoder([{ contract: {
   ],
 } }]);
 const encoded = kind => encode(randomBytes(32), kind);
-async function fixture() {
+async function fixture(network = 'ae_uat') {
   const actor = AccountMemory.generate(), payer = AccountMemory.generate();
   const contract = encoded(Encoding.ContractAddress);
   const unsigned = buildTx({ tag: Tag.ContractCallTx, callerId: actor.address, contractId: contract, abiVersion: 3,
     amount: 0, nonce: 1, ttl: 110, gasLimit: 100000, gasPrice: policy.gasPrice, fee: '300000000000000',
     callData: coder.encodeCall('Shorts', 'like', ['video-id', 3]) });
-  const sign = (tx, options = {}) => actor.signTransaction(tx, { networkId: 'ae_uat', innerTx: true, ...options });
+  const sign = (tx, options = {}) => actor.signTransaction(tx, { networkId: network, innerTx: true, ...options });
   const inner = await sign(unsigned);
   const wrap = async (raw, overrides = {}) => payer.signTransaction(buildTx({
     tag: Tag.PayingForTx, payerId: payer.address, nonce: 4, fee: '300000000000000', tx: raw, ...overrides,
-  }), { networkId: 'ae_uat' });
+  }), { networkId: network });
   const outer = await wrap(inner);
-  const expected = { actor: actor.address, contract, network: 'ae_uat', policy, payer: payer.address };
+  const expected = { actor: actor.address, contract, network, policy, payer: payer.address };
   return { actor, payer, contract, unsigned, inner, outer, expected, sign, wrap };
 }
 function nodeEnvelope(raw) {
@@ -333,8 +333,8 @@ test('recovery reauthorizes and signs exact reserved bytes; persistence precedes
   assert.deepEqual(actions, ['claim', 'authorize', 'release']); assert.equal(broadcast, 1);
 });
 
-test('new sponsorship reserves budget before signing and terminally rejects an unaffordable outer envelope', async t => {
-  for (const tightBudget of [false, true]) await t.test(tightBudget ? 'combined-cost limit rejects before reserve' : 'new envelope reserve precedes sign', async () => {
+test('new sponsorship persists calculated cost before signing without retired spending limits', async t => {
+  for (const tightBudget of [false, true]) await t.test(tightBudget ? 'retired combined-cost limit does not block signing' : 'new envelope reserve precedes sign', async () => {
     const f = await fixture(), actions = [];
     const selectedPolicy = tightBudget ? likeSponsorshipPolicy({ ...policy, maxTransactionCost: '1100001000000000' }) : policy;
     const raw = tightBudget ? await f.sign(buildTx({ ...unpackTx(f.unsigned), fee: policy.maxFee })) : f.inner;
@@ -360,8 +360,7 @@ test('new sponsorship reserves budget before signing and terminally rejects an u
     };
     const attempt = new PublisherAttempt(new AbortController().signal, 5000);
     try {
-      if (tightBudget) { await attempt.run(() => worker.process(attempt)); assert.deepEqual(actions, ['claim', 'reject']); }
-      else { await assert.rejects(attempt.run(() => worker.process(attempt)), /Stop after persistence request/); assert.deepEqual(actions, ['claim', 'reserve', 'sign', 'persist', 'release']); }
+      await assert.rejects(attempt.run(() => worker.process(attempt)), /Stop after persistence request/); assert.deepEqual(actions, ['claim', 'reserve', 'sign', 'persist', 'release']);
     } finally { attempt.close(); }
   });
 });
@@ -434,7 +433,7 @@ test('public-testnet gas price is supported within a bounded combined sponsor re
   const outer = await f.wrap(inner, { fee: '9000000000000000' });
   assert.equal(sponsoredLikeTransaction(outer, inner, { ...f.expected, policy: livePolicy }).cost, '21030000000000000');
   assert.throws(() => likeSponsorshipPolicy({ ...livePolicy, gasPrice: '100000000001' }));
-  assert.throws(() => likeSponsorshipPolicy({ ...livePolicy, maxFee: '10000000000000001' }));
+  assert.throws(() => likeSponsorshipPolicy({ ...livePolicy, maxFee: '100000000000000001' }));
 });
 
 
@@ -496,4 +495,18 @@ test('signed Like proves only its own caller and needs no Studio session', async
   await assert.rejects(guard.canActivate({ ...context, getHandler: () => ({ name: 'dashboard' }) }), /Studio session required/);
   await assert.rejects(new ShortsRateGuard(auth, { ...rates, request: async () => { throw new Error('IP limit'); } }, undefined, service).canActivate(context), /IP limit/);
   await assert.rejects(new ShortsRateGuard(auth, { ...rates, actor: async () => { throw new Error('Wallet limit'); } }, undefined, service).canActivate(context), /Wallet limit/);
+});
+
+for (const network of ['ae_mainnet', 'ae_uat']) test(`sponsored Likes bind both signatures to ${network}`, async () => {
+  const f = await fixture(network);
+  assert.equal(likeInnerTransaction(f.inner,f.expected).actor,f.actor.address);
+  assert.equal(sponsoredLikeTransaction(f.outer,f.inner,f.expected).payerNonce,4);
+  const other = network === 'ae_mainnet' ? 'ae_uat' : 'ae_mainnet';
+  assert.throws(() => likeInnerTransaction(f.inner,{...f.expected,network:other}));
+  assert.throws(() => sponsoredLikeTransaction(f.outer,f.inner,{...f.expected,network:other}));
+});
+test('sponsorship policy strips both retired spending limits', () => {
+  const normalized = likeSponsorshipPolicy({...policy,maxTransactionCost:'1',rollingCostLimit:'1'});
+  assert.equal(Object.hasOwn(normalized,'maxTransactionCost'),false);
+  assert.equal(Object.hasOwn(normalized,'rollingCostLimit'),false);
 });

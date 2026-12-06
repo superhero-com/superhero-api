@@ -1,31 +1,37 @@
 # Zero-payment Likes and network-fee sponsorship
 
-The current schema-2 contract accepts only nonpayable `like(id, expected_config_version)` calls. A Like transfers zero AE and creates no reward liability. A dedicated Superhero account pays the network fee using `PayingForTx`; the viewer still approves the exact inner transaction in their wallet. The fee key has no publishing, ownership or treasury authority. This service accepts `ae_uat` only.
+The schema-2 contract accepts nonpayable `like(id, expected_config_version)` calls. A Like transfers zero AE and creates no reward liability. The viewer approves that exact inner transaction in their wallet; a dedicated Superhero account pays its network fee with `PayingForTx`.
 
-## Configuration and isolated processes
+The sponsor runs inside the normal `superhero-api` NestJS process and uses the API's own PostgreSQL connection settings. It supports `ae_mainnet` and `ae_uat`. `superhero-shorts` does not sign Likes, run this worker or access the API database.
 
-Sponsorship defaults to disabled. It requires the reviewed zero-fee deployment manifest and matching artifact, a wallet that supports inner-transaction signing, and a separately funded basic fee-payer account. The signed Like authenticates the caller for that exact action; no Studio session is required. The API and signer must use identical public release and policy values. Keep their database credentials distinct.
+## Runtime configuration
 
-Both processes require:
+Apply the normal API migrations and configure the existing Shorts release for the selected network. Mainnet uses `AE_NETWORK_ID=ae_mainnet`; testnet uses `AE_NETWORK_ID=ae_uat` and `SHORTS_TESTNET_MVP=1`. Both demo authentication and auto-approval must be off. The bundled release and artifact are sufficient; no configuration file paths are needed.
 
-- `AE_NETWORK_ID=ae_uat`, `SHORTS_TESTNET_MVP=1`; both demo authentication/approval flags disabled.
-- `SHORTS_DEPLOYMENT_JSON` and `SHORTS_CONTRACT_ARTIFACT_JSON` bound to the new deployment and compiled artifact.
-- `SHORTS_LIKE_SPONSOR_POLICY_JSON`: inline JSON object as below.
-- `SHORTS_LIKE_SPONSOR_DATABASE_URL`: a dedicated restricted queue login. The API uses an enrolled `api` login; the signer uses an independently enrolled `signer` login.
-- `SHORTS_LIKE_SPONSOR_ENABLED=true` permits new admission/signing only after database enrollment and unpausing.
+Add these runtime environment values to the API deployment:
 
-Only the signer receives `SHORTS_LIKE_SPONSOR_KEY_JSON`: a runtime JSON value containing its `secretKey`. Never provide this key in the HTTP API, web image or publisher. The signer refuses publisher and private-media credentials. Run the built isolated Nest module with `npm run start:shorts:like-sponsor`; it loads no HTTP server or media services. Supply its environment explicitly; it does not load a shared `.env` file.
+```dotenv
+SHORTS_LIKE_SPONSOR_ENABLED=true
+SHORTS_LIKE_SPONSOR_SECRET_KEY=<dedicated encoded sk_ signing key>
+```
 
-Example policy (amounts are integer decimal strings in aetto):
+The public fee-payer address is derived from the signing key. Fund that basic account on the selected network. It must be separate from the contract owner, pending owner, operator and treasury, and must not be shared by API installations with independent databases. Replicas of one API deployment may share the key because they share the same durable journal and leases. Never put the key in a client environment, image build argument, source control or media container.
+
+No separate database password, role enrollment or worker process is needed. The migration adds an API-owned SQL boundary that runs with the existing API login's privileges. Startup binds the payer to the existing verified `shorts_runtime` deployment. Existing identity, policy, pause and quarantine records are preserved; changing a key or policy cannot silently overwrite an active journal.
+
+Missing or invalid sponsor configuration disables sponsorship without stopping the API or video services. Transient node/database initialization failures retry in the background. An unfunded payer is not advertised as available; funding it can restore availability without restarting. The API deployment workflow forwards the keys listed in `.env.example` from its environment secrets.
+
+## Fees and request limits
+
+The API quotes the current SDK/node gas price and inner/outer fees. The viewer pays zero; the fee payer pays the actual network transaction charges. There is no `maxTransactionCost` or `rollingCostLimit`. The migration removes those retired policy fields while preserving transaction records and costs.
+
+Optional `SHORTS_LIKE_SPONSOR_POLICY_JSON` overrides the following defaults:
 
 ```json
 {
-  "payer": "<dedicated ak_ fee-payer address>",
   "gasLimit": 100000,
-  "gasPrice": "1000000000",
-  "maxFee": "1000000000000000",
-  "maxTransactionCost": "3000000000000000",
-  "rollingCostLimit": "30000000000000000",
+  "gasPrice": "100000000000",
+  "maxFee": "100000000000000000",
   "maxPending": 10,
   "maxActorPerDay": 20,
   "maxRequestsPerDay": 100,
@@ -33,40 +39,30 @@ Example policy (amounts are integer decimal strings in aetto):
 }
 ```
 
-`maxFee` caps each inner and outer fee; `maxTransactionCost` caps their sum plus the inner gas limit multiplied by gas price. Hard bounds additionally limit gas to 200,000, gas price to 100 billion aetto, each fee to 10^16 aetto, total cost to 10^17 aetto, and TTL to 50 key blocks. The whole payer shares its pending, request and 24-hour spending limits across enrolled contracts. Costs remain conservatively reserved for unresolved transactions and for the rolling window after rejected, failed or expired attempts; they are not refunds or estimates of actual gas used. Set platform-wide limits before providing public access: per-wallet limits alone do not prevent Sybil abuse.
+Amounts are integer aetto strings. `gasPrice` and `maxFee` are validation ceilings, not amounts sent to a wallet as fixed fees. The public quote derives from current node pricing, adds fee-size headroom, and stays within those ceilings. Admission checks the signed transaction against that quote. Gas is bounded to 200,000, gas price to 100 billion aetto, each inner/outer fee to 10^17 aetto and TTL to 50 key blocks. These checks prevent callers from substituting inflated transactions. The actual transaction is built and charged using network pricing.
 
-## Explicit database enrollment
+Pending-queue, per-wallet and whole-payer daily request counts remain enforced. IP/global admission runs before signature validation. The payer's request limits apply across its contracts. Cost fields remain in the immutable transaction journal for reconciliation; they no longer enforce a per-transaction or rolling spending budget.
 
-Apply the normal API migrations using the migration administrator. The sponsorship migration creates the queue and `shorts_like_sponsorship(text,jsonb)` boundary, but creates no login, enrolls no principal and enables no payer.
+## Admission and transaction recovery
 
-Using a separate database administrator, provision two nonprivileged login roles, with independent passwords delivered through secret configuration. Each role must have only the database connection, schema usage and execute permission on this one function. Do not grant role memberships, table/column permissions, schema/database creation, ownership, bypass-RLS, superuser, replication, or access to any other application security-definer function. Public grants that imply these privileges also cause startup to fail. Do not reuse the ordinary API, media worker or publisher logins.
+`POST /shorts/like-sponsorships` accepts `{id, videoId, signedInnerTx}`. The signed Like authenticates only this action; no Studio session is needed. The API derives the actor from the signature and verifies the exact network's `-inner_tx` domain, pinned contract, Like method, video, expected configuration version, zero amount, basic account signature, fees and finite TTL. A supplied body address cannot substitute for this proof. Other Studio operations keep their session authentication.
 
-Enrollment consists of these administrator-owned records:
+The public configuration advertises `likeSponsorship.authorization: "signed-like"` only when available. The UUID, signed bytes and inner hash are immutable. After an uncertain acknowledgement, retry the identical request rather than creating a new nonce or transaction.
 
-1. `shorts_like_sponsor_accounts`: the `ae_uat` network, dedicated payer, exact normalized policy object **without** its `payer` property, and `paused=true` initially.
-2. `shorts_like_sponsor_deployments`: verified network, contract, source hash and payer. The corresponding `shorts_runtime` release binding must already exist and match.
-3. `shorts_like_sponsor_principals`: each login's actual `pg_roles.oid` and role name, the matching deployment, its `api` or `signer` kind, and enabled flag. A renamed/recreated login cannot inherit enrollment implicitly.
+The API's worker independently verifies release bytecode, ownership, live configuration, migration state and signatures. It reads the nonce and simulates the exact call at one block hash before signing. Deterministic failure or a nonce gap rejects the request; a transient read failure remains unresolved. A fenced database lease reserves the exact unsigned outer envelope, nonce and cost. Restart reuses that envelope. Signed bytes must be committed before broadcast, and retries only rebroadcast those same bytes.
 
-Verify each process starts with its intended restricted role, reviewed configuration and dedicated account before the administrator explicitly clears the payer's paused flag. No HTTP endpoint changes enrollment, policy, roles or budgets. Back up these tables together with runtime state; do not delete journals or reset nonce/budget history to unblock a request.
+`GET /shorts/like-sponsorships/:innerHash?address=...&contract=...` reports bounded public observations. `tx` is the inner hash and `sponsoredTx` identifies the fee-payer envelope; signed bytes are never returned. Clients complete notifications and refresh the UI on verified successful mined execution, and report mined reverts/errors immediately. They do not wait for the later three-confirmation accounting settlement. A missing transaction or node outage remains unknown.
 
-## Admission and recovery
+An immutable rejection without a persisted outer returns `neverSubmitted=true`. Persisted transactions expire only after stable canonical evidence at least three key blocks past TTL and proof that the payer nonce was not consumed. The retained expiry anchor is checked again on later observations. An unknown consumed nonce or a changed settlement anchor quarantines the payer for reconciliation. Never erase jobs, reset nonce history or replace keys to bypass a pending transaction.
 
-`POST /shorts/like-sponsorships` accepts `{id, videoId, signedInnerTx}` without a bearer session. The API derives the actor from the signed call and verifies its signature; a body address or bearer token cannot replace that proof. It accepts only a canonical single-signature basic-account inner transaction in the `ae_uat-inner_tx` domain, for the pinned contract's exact Like method and requested video, zero amount, bounded gas/fee and finite TTL. IP/global admission precedes signature verification, and verified callers still consume the shared wallet rate limits. Queue, daily-request and payer spending limits remain mandatory. The UUID, signed bytes and inner hash are immutable. Retry the identical request after an uncertain acknowledgement; do not create a new transaction or nonce. This proof never grants a creator session, access to private Studio data, or authority for another transaction.
+Set `SHORTS_LIKE_SPONSOR_ENABLED=false` and restart to stop new admission/signing and rebroadcasts. Retain the key and other configuration so already-signed transactions can still be observed and settled. Re-enabling the environment flag does not clear an explicit database pause or quarantine. The database `paused` flag is a separate operator control and is never cleared by startup.
 
-The public configuration advertises `likeSponsorship.authorization: "signed-like"` only while sponsorship is available. Deploy the supporting API before the client that requires this capability. Older clients may still send their bearer header, but the signed call is the sole authority for sponsorship. Studio endpoints retain their existing session authentication.
+The journal serializes payer nonces: one reserved/signed transaction remains active until accounting settlement or proven expiry. This prevents competing API replicas from paying twice, but limits throughput to one Like per settlement window per payer. Higher throughput needs an ordered multi-nonce recovery design.
 
-The signer independently verifies release bytecode, authority, live configuration, migration state and signatures. It reads account nonce and simulates the exact call at one current block hash before signing. Deterministic failure and nonce gaps reject that request without signing. Transient read failures remain unresolved. A fenced database lease reserves the canonical unsigned outer envelope, payer nonce and maximum cost before signing. Restart reuses that exact envelope. The signed outer must be durably stored before any broadcast; retries only rebroadcast those same bytes.
+## Legacy standalone recovery
 
-`GET /shorts/like-sponsorships/:innerHash?address=...&contract=...` is a bounded public observation endpoint. Its `tx` stays the user-signed inner hash; `sponsoredTx`, when present, identifies the fee-payer envelope. Responses never include signed bytes. Canonical execution checks bind both layers. Clients complete user-facing feedback on verified successful mined execution and report mined reverts/errors as failures; they do not wait for the later `confirmed` status at three confirmations. A missing transaction or node outage remains unknown. Sponsor settlement and recovery retain their separate confirmation-depth policy.
-
-An immutable rejected request with no persisted outer returns `neverSubmitted=true`. This proves the service has not submitted that envelope, not that no signature was ever constructed in worker memory. A persisted outer may be declared expired only after a stable canonical anchor at least three key blocks beyond its TTL, explicit absence/noncanonical inclusion, and proof the payer nonce was unconsumed. The retained `expiryProof` contains `ttl`, `height`, `blockHash` and `payerNonce`. Later reads recheck the historical anchor, so legitimate subsequent payer transactions do not invalidate expiry. If the payer nonce advanced without known canonical settlement, recovery stays blocked for operator reconciliation. These are bounded testnet confirmation assumptions, not protection from arbitrarily deep reorganizations.
-
-To pause admission, set `SHORTS_LIKE_SPONSOR_ENABLED=false` and restart the applicable processes, retaining policy/release/database configuration so existing requests remain observable. A database payer pause blocks new reservations and broadcasts immediately; observation and settlement remain available. Disabling an enrolled principal revokes that login's entire boundary. Never remove its key, binding or journal until outstanding signed transactions have been reconciled.
-
-The conservative queue permits only one active reserved/signed transaction per payer until canonical settlement reaches three confirmations (or proven expiry). This limits a single payer to roughly one Like per confirmation window, regardless of how many HTTP requests are admitted. It is a correctness-first testnet integration, not a production throughput configuration. Increasing concurrent payer nonces requires a separate ordered-journal and recovery design.
+The earlier standalone Nest entrypoints and restricted-role SQL boundary remain for recovery of existing deployments. They are not required by hosted API sponsorship. Their `SHORTS_LIKE_SPONSOR_DATABASE_URL`, `SHORTS_LIKE_SPONSOR_KEY_JSON` and `SHORTS_LIKE_SPONSOR_RECOVERY` settings are rejected by the hosted configuration so it cannot accidentally use a second database or signer. Recovery must preserve the original account, release and journal.
 
 ## Local verification
 
-Run `npm run test:shorts` for signature, transaction, observation and worker checks. Set `SHORTS_TEST_PG_URL` to a dedicated disposable PostgreSQL database on loopback to include real SQL authority and concurrency checks. The database suite requires an administrator that may create random test roles and a random schema; it cleans up only those test-owned objects. Never point it at a shared or production database.
-
-The database suite exercises the actual migration, enrollment and privilege checks, concurrent admission, shared-payer budgets, leases and fencing, immutable nonce reservations, persistence before submission, pause behavior and expiry recovery. Its worker recovery case uses real PostgreSQL commits with a simulated node transport; passing it does not replace a live wallet/node test or establish production throughput.
+Run `npm run test:shorts`. To include real PostgreSQL migrations, authority, concurrent leases and restart recovery, set `SHORTS_TEST_PG_URL` to a disposable loopback database whose test administrator may create random schemas and roles. Never use a shared or production database. Chain transport is simulated in these tests; live wallet testing is still needed after deployment.

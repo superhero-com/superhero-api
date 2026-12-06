@@ -20,6 +20,7 @@ import {
 } from './shorts-like-sponsorship.config';
 import { likeInnerTransaction } from './shorts-like-sponsorship-transaction';
 import { receiptHash } from './shorts-receipts.service';
+import { ShortsLikeSponsorWorker } from './shorts-like-sponsor-worker.service';
 import { shortsLikeMode } from './shorts-release';
 import { proveSponsoredLikeExpiry } from './shorts-sponsored-observation';
 
@@ -34,27 +35,31 @@ export class ShortsLikeSponsorshipService implements OnApplicationBootstrap {
     private readonly chain: ShortsChainService,
     private readonly observations: ShortsWalletTransactionsService,
     @Optional() private readonly availability?: ShortsAvailabilityService,
+    @Optional() private readonly worker?: ShortsLikeSponsorWorker,
   ) {}
   async onApplicationBootstrap() {
-    await shortsStartup(
-      this.availability,
-      'ShortsLikeSponsorshipService',
-      async () => {
-        if (!this.config.release) return;
-        this.binding();
-        if (
-          shortsLikeMode(
-            this.config.release,
-            this.config.artifact,
-            await this.chain.policy(),
-          ) !== 'free'
-        ) {
-          throw new Error('Sponsorship requires the zero-payment Like release');
-        }
-        const binding = await this.repository.call('verify');
-        this.ready = this.config.enabled && binding.kind === 'api';
-      },
+    if (this.config.storage === 'api') return;
+    await shortsStartup(this.availability, 'ShortsLikeSponsorshipService', () =>
+      this.initialize(),
     );
+  }
+  async initialize() {
+    if (!this.config.release) return;
+    this.binding();
+    if (
+      shortsLikeMode(
+        this.config.release,
+        this.config.artifact,
+        await this.chain.policy(),
+      ) !== 'free'
+    ) {
+      throw new Error('Sponsorship requires the zero-payment Like release');
+    }
+    const binding = await this.repository.call('verify');
+    this.ready = this.config.enabled && binding.kind === 'api';
+  }
+  deactivate() {
+    this.ready = false;
   }
   async publicConfig() {
     if (!this.ready) return { enabled: false };
@@ -66,7 +71,16 @@ export class ShortsLikeSponsorshipService implements OnApplicationBootstrap {
     } catch {
       return { enabled: false };
     }
-    const { gasLimit, gasPrice, maxFee, ttlBlocks } = this.config.policy;
+    let pricing = this.config.policy;
+    if (this.config.storage === 'api') {
+      try {
+        if (!this.worker) return { enabled: false };
+        pricing = { ...pricing, ...(await this.worker.quote()) };
+      } catch {
+        return { enabled: false };
+      }
+    }
+    const { gasLimit, gasPrice, maxFee, ttlBlocks } = pricing;
     return {
       enabled: true,
       authorization: 'signed-like' as const,
@@ -129,6 +143,19 @@ export class ShortsLikeSponsorshipService implements OnApplicationBootstrap {
       innerHash: inner.innerHash,
     });
     if (!existing) {
+      if (c.storage === 'api') {
+        if (!this.worker)
+          throw new ServiceUnavailableException(
+            'Like sponsorship is unavailable',
+          );
+        const quote = await this.worker.quote();
+        likeInnerTransaction(request.signedInnerTx, {
+          contract: c.release.contract,
+          network: c.release.network,
+          policy: { ...c.policy, ...quote },
+          videoId: request.videoId,
+        });
+      }
       const [head, policy] = await Promise.all([
         this.chain.readNode(() => this.chain.sdk.api.getCurrentKeyBlock()),
         this.chain.policy(),

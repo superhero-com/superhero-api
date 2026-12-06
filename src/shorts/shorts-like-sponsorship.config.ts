@@ -2,7 +2,7 @@ import {
   assertNoLegacyShortsConfiguration,
   shortsJsonValue,
 } from './shorts-environment';
-import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
+import { AccountMemory, Encoding, isAddressValid } from '@aeternity/aepp-sdk';
 import {
   loadShortsRelease,
   ShortsRelease,
@@ -17,6 +17,8 @@ import {
 export const SHORTS_LIKE_SPONSOR_CONFIG = Symbol('SHORTS_LIKE_SPONSOR_CONFIG');
 export interface LikeSponsorConfig {
   enabled: boolean;
+  storage?: 'api';
+  secretKey?: `sk_${string}`;
   recovery?: boolean;
   release?: ShortsRelease;
   artifact?: ShortsArtifact;
@@ -26,7 +28,7 @@ export interface LikeSponsorConfig {
   keyJson?: string;
 }
 
-/** A separate least-privilege queue login; never add signing keys to the HTTP API. */
+/** Legacy standalone queue configuration, retained for existing journal recovery. */
 export async function likeSponsorConfig(
   worker = false,
   env: NodeJS.ProcessEnv = process.env,
@@ -46,12 +48,14 @@ export async function likeSponsorConfig(
     return { enabled: false };
   }
   if (
-    env.AE_NETWORK_ID !== 'ae_uat' ||
-    env.SHORTS_TESTNET_MVP !== '1' ||
+    !['ae_uat', 'ae_mainnet'].includes(env.AE_NETWORK_ID || '') ||
+    (env.AE_NETWORK_ID === 'ae_uat' && env.SHORTS_TESTNET_MVP !== '1') ||
     env.SHORTS_DEMO_CONNECTED_WALLET === '1' ||
     env.SHORTS_DEMO_AUTO_APPROVE === '1'
   ) {
-    throw new Error('Sponsorship requires authenticated testnet Shorts');
+    throw new Error(
+      'Sponsorship requires an explicit network without demo authentication',
+    );
   }
   const release = await loadShortsRelease(env);
   const artifact = await loadShortsArtifact(release, env);
@@ -61,7 +65,7 @@ export async function likeSponsorConfig(
   );
   const policy = likeSponsorshipPolicy(config);
   if (
-    release.network !== 'ae_uat' ||
+    !['ae_uat', 'ae_mainnet'].includes(release.network) ||
     release.schemaVersion !== 2 ||
     !isAddressValid(config.payer, Encoding.AccountAddress) ||
     [release.operator, release.treasury].includes(config.payer)
@@ -106,5 +110,64 @@ export async function likeSponsorConfig(
     policy,
     databaseUrl,
     keyJson: worker ? env.SHORTS_LIKE_SPONSOR_KEY_JSON : undefined,
+  };
+}
+
+/** Hosted sponsorship is part of the API and uses its existing database pool. */
+export async function apiLikeSponsorConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LikeSponsorConfig> {
+  const enabled = env.SHORTS_LIKE_SPONSOR_ENABLED === 'true';
+  if (!enabled && !env.SHORTS_LIKE_SPONSOR_SECRET_KEY)
+    return { enabled: false, storage: 'api' };
+  assertNoLegacyShortsConfiguration(env);
+  if (
+    env.SHORTS_LIKE_SPONSOR_DATABASE_URL ||
+    env.SHORTS_LIKE_SPONSOR_KEY_JSON ||
+    env.SHORTS_LIKE_SPONSOR_RECOVERY
+  )
+    throw new Error(
+      'API sponsorship uses its normal database and one runtime secret key',
+    );
+  if (
+    !['ae_mainnet', 'ae_uat'].includes(env.AE_NETWORK_ID || '') ||
+    env.SHORTS_DEMO_CONNECTED_WALLET === '1' ||
+    env.SHORTS_DEMO_AUTO_APPROVE === '1'
+  )
+    throw new Error(
+      'Explicit Shorts network without demo authentication required',
+    );
+  const secretKey = env.SHORTS_LIKE_SPONSOR_SECRET_KEY;
+  if (!secretKey || !secretKey.startsWith('sk_') || secretKey.length > 128)
+    throw new Error('A runtime sponsor signing key is required');
+  const payer = new AccountMemory(secretKey as `sk_${string}`).address;
+  const release = await loadShortsRelease(env);
+  const artifact = await loadShortsArtifact(release, env);
+  if ([release.operator, release.treasury].includes(payer))
+    throw new Error('Use a separate sponsorship account');
+  const policy = likeSponsorshipPolicy(
+    env.SHORTS_LIKE_SPONSOR_POLICY_JSON
+      ? shortsJsonValue(
+          env.SHORTS_LIKE_SPONSOR_POLICY_JSON,
+          'SHORTS_LIKE_SPONSOR_POLICY_JSON',
+        )
+      : {
+          gasLimit: 100000,
+          gasPrice: '100000000000',
+          maxFee: '100000000000000000',
+          maxPending: 10,
+          maxActorPerDay: 20,
+          maxRequestsPerDay: 100,
+          ttlBlocks: 20,
+        },
+  );
+  return {
+    enabled,
+    storage: 'api',
+    secretKey: secretKey as `sk_${string}`,
+    payer,
+    release,
+    artifact,
+    policy,
   };
 }

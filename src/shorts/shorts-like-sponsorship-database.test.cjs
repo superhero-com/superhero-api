@@ -1,4 +1,4 @@
-const { ShortsMetadata, ShortsLikeSponsorship } = require('./testing/schema-migrations.cjs');
+const { ShortsMetadata, ShortsLikeSponsorship, ShortsApiLikeSponsorship } = require('./testing/schema-migrations.cjs');
 require('reflect-metadata');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -590,10 +590,13 @@ test('Like sponsorship PostgreSQL authority, concurrency and durable recovery', 
     await rejects(call(f.signer, f.binding, 'recovery_finish', mode), 'SH409');
   });
 
-  await t.test('administrative setup is idempotent, preserves budgets and pause, and rejects role or policy drift', async () => {
+  await t.test('legacy setup after API migration preserves history and pause, and rejects role or policy drift', async () => {
     const { ShortsLikeSponsorSetupService } = require('./shorts-like-sponsor-setup.service');
+    // The earlier cases deliberately cover the original schema; recovery uses the latest migration.
+    await new ShortsApiLikeSponsorship().up(owner);
+    const { likeSponsorshipPolicy } = require('./shorts-like-sponsorship-transaction');
     const service = new ShortsLikeSponsorSetupService(owner);
-    const config = { enabled: false, payer: AccountMemory.generate().address, policy: defaultPolicy,
+    const config = { enabled: false, payer: AccountMemory.generate().address, policy: likeSponsorshipPolicy(defaultPolicy),
       release: { network: 'ae_uat', contract: address(Encoding.ContractAddress), sourceHash: 'a'.repeat(64),
         operator: AccountMemory.generate().address, treasury: AccountMemory.generate().address } };
     await owner.query('INSERT INTO shorts_runtime(network,contract,source_hash,max_pending,max_creator_pending) VALUES($1,$2,$3,100,10)',
