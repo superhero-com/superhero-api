@@ -9,7 +9,14 @@ import { ShortsOptionalStartupModule } from './shorts-optional-startup.module';
 export class ShortsFeatureModule {
   static register(): DynamicModule {
     const configured = shortsHostedConfigured();
-    if (process.env.ENABLE_SHORTS === 'true' && !configured)
+    if (
+      !configured &&
+      [
+        process.env.SHORTS_SERVICE_URL,
+        process.env.SHORTS_SERVICE_ENVIRONMENT,
+        process.env.SHORTS_SERVICE_SECRET,
+      ].some(Boolean)
+    )
       new Logger(ShortsFeatureModule.name).warn(
         'Shorts disabled: required network or media service settings are missing or invalid. Configure the settings in src/shorts/CONFIGURATION.md and restart; the API will continue without Shorts',
       );

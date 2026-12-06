@@ -16,8 +16,6 @@ export interface LikeSponsorshipPolicy {
   gasLimit: number;
   gasPrice: string;
   maxFee: string;
-  maxTransactionCost: string;
-  rollingCostLimit: string;
   maxPending: number;
   maxActorPerDay: number;
   maxRequestsPerDay: number;
@@ -38,18 +36,9 @@ export function likeSponsorshipPolicy(
     !integer(value.maxPending, 100) ||
     !integer(value.maxActorPerDay, 1000) ||
     !integer(value.maxRequestsPerDay, 100000) ||
-    ![
-      value.gasPrice,
-      value.maxFee,
-      value.maxTransactionCost,
-      value.rollingCostLimit,
-    ].every(amount) ||
+    ![value.gasPrice, value.maxFee].every(amount) ||
     BigInt(value.gasPrice) > 100000000000n ||
-    BigInt(value.maxFee) > 10000000000000000n ||
-    BigInt(value.maxTransactionCost) > 100000000000000000n ||
-    BigInt(value.maxFee) + BigInt(value.gasLimit) * BigInt(value.gasPrice) >=
-      BigInt(value.maxTransactionCost) ||
-    BigInt(value.rollingCostLimit) < BigInt(value.maxTransactionCost)
+    BigInt(value.maxFee) > 100000000000000000n
   ) {
     throw new BadRequestException('Invalid Like sponsorship limits');
   }
@@ -57,8 +46,6 @@ export function likeSponsorshipPolicy(
     gasLimit: value.gasLimit,
     gasPrice: value.gasPrice,
     maxFee: value.maxFee,
-    maxTransactionCost: value.maxTransactionCost,
-    rollingCostLimit: value.rollingCostLimit,
     maxPending: value.maxPending,
     maxActorPerDay: value.maxActorPerDay,
     maxRequestsPerDay: value.maxRequestsPerDay,
@@ -117,7 +104,7 @@ export function likeInnerTransaction(
 ) {
   try {
     if (
-      expected.network !== 'ae_uat' ||
+      !['ae_uat', 'ae_mainnet'].includes(expected.network) ||
       typeof raw !== 'string' ||
       raw.length > 8192 ||
       (expected.actor !== undefined &&
@@ -175,7 +162,6 @@ export function likeInnerTransaction(
       throw new Error();
     const cost =
       BigInt(call.fee) + BigInt(call.gasLimit) * BigInt(call.gasPrice);
-    if (cost >= BigInt(expected.policy.maxTransactionCost)) throw new Error();
     return {
       innerHash: buildTxHash(raw as `tx_${string}`),
       actor: call.callerId as string,
@@ -237,7 +223,6 @@ export function sponsoredLikeTransaction(
     )
       throw new Error();
     const cost = BigInt(inner.cost) + BigInt(outer.fee);
-    if (cost > BigInt(expected.policy.maxTransactionCost)) throw new Error();
     return {
       ...inner,
       outerHash: buildTxHash(raw as `tx_${string}`),
@@ -246,7 +231,7 @@ export function sponsoredLikeTransaction(
     };
   } catch {
     throw new BadRequestException(
-      'Sponsor envelope is outside its identity or spending limit',
+      'Sponsor envelope is outside its identity or fee validation bounds',
     );
   }
 }
@@ -281,7 +266,6 @@ export function unsignedSponsoredLikeTransaction(
     )
       throw new Error();
     const cost = BigInt(inner.cost) + BigInt(outer.fee);
-    if (cost > BigInt(expected.policy.maxTransactionCost)) throw new Error();
     return { nonce: outer.nonce as number, cost: cost.toString() };
   } catch {
     throw new BadRequestException(

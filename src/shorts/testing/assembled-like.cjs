@@ -1,32 +1,16 @@
-// Real wallet and payer signatures, API admission and restricted signer journal.
+// Real wallet and payer signatures, API admission and API-owned signer journal.
 // Only external node and middleware responses are controlled by the fixture.
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { AccountMemory, buildTx, buildTxHash, encode, Encoding, Tag } = require('@aeternity/aepp-sdk');
 const { toMdwTx } = require('../../mdw-sync/utils/to-mdw-tx');
-const { ShortsLikeSponsorSetupService } = require('../shorts-like-sponsor-setup.service');
-const { runSponsor, signedEnvelope } = require('./sponsor-process.cjs');
+const { signedEnvelope } = require('./sponsor-process.cjs');
 
-exports.enrollSponsor = async ({ owner, admin, url, schema, roles, deployment }) => {
+exports.enrollSponsor = async () => {
   const payer = AccountMemory.generate();
   const policy = { gasLimit: 100000, gasPrice: '1000000000', maxFee: '1000000000000000',
-    maxTransactionCost: '3000000000000000', rollingCostLimit: '30000000000000000',
     maxPending: 10, maxActorPerDay: 20, maxRequestsPerDay: 100, ttlBlocks: 20 };
-  const config = { ...deployment, payer: payer.address, policy, enabled: false };
-  const credentials = Object.fromEntries(['api','signer'].map(kind => [kind, {
-    role: 'shlike_' + randomUUID().replaceAll('-', ''), password: randomBytes(32).toString('base64url'),
-  }]));
-  await new ShortsLikeSponsorSetupService(owner).enroll(config, credentials);
-  const endpoints = {};
-  for (const [kind, { role, password }] of Object.entries(credentials)) {
-    roles.push({ async dispose() { await admin.query('DROP OWNED BY ' + role); await admin.query('DROP ROLE ' + role); } });
-    const endpoint = new URL(url); endpoint.username = role; endpoint.password = password;
-    await admin.query('ALTER ROLE ' + role + ' SET search_path TO ' + schema);
-    endpoints[kind] = endpoint.href;
-  }
-  await owner.query('UPDATE shorts_like_sponsor_accounts SET paused=false WHERE network=$1 AND payer=$2', [config.release.network, config.payer]);
-  return { policyFile: { payer: payer.address, ...policy }, apiUrl: endpoints.api,
-    signer: { schema, config: { ...config, enabled: true }, payerSecret: payer.secretKey, url: endpoints.signer } };
+  return { policyFile: { payer: payer.address, ...policy }, secret: payer.secretKey };
 };
 
 exports.submitFreeLike = async (f, state, save, codec, log) => {
@@ -35,7 +19,7 @@ exports.submitFreeLike = async (f, state, save, codec, log) => {
   const callData = codec.encodeCall('Shorts', 'like', [id, version]);
   const signLike = nonce => viewer.signTransaction(buildTx({ tag: Tag.ContractCallTx, callerId: viewer.address,
     contractId: scope.contract, abiVersion: 3, amount: 0, nonce, ttl: 110, gasLimit: sponsor.policyFile.gasLimit,
-    gasPrice: sponsor.policyFile.gasPrice, fee: '300000000000000', callData }), { networkId: scope.network, innerTx: true });
+    gasPrice: sponsor.policyFile.gasPrice, callData }), { networkId: scope.network, innerTx: true });
   const signedInnerTx = await signLike(1);
   const innerHash = buildTxHash(signedInnerTx), body = { id: randomUUID(), videoId: id, signedInnerTx };
   const statusUrl = '/like-sponsorships/' + innerHash + '?address=' + viewer.address + '&contract=' + scope.contract;
@@ -46,9 +30,8 @@ exports.submitFreeLike = async (f, state, save, codec, log) => {
   };
   for (const api of [b, c]) assert.equal((await post(api)).sponsorshipStatus, 'queued');
   const blockHash = encode(randomBytes(32), Encoding.MicroBlockHash);
-  const signer = { ...sponsor.signer, actor: viewer.address, microHash: blockHash, keyHash: state.keyHash, minedHeight: state.height + 1, headHeight: state.height };
-  const submitted = await runSponsor(signer);
-  assert.equal(submitted.runtime, process.env.SHORTS_TEST_COMPILED === '1' ? 'compiled' : 'typescript');
+  const signer = { actor: viewer.address, microHash: blockHash, keyHash: state.keyHash, minedHeight: state.height + 1, headHeight: state.height };
+  const submitted = (await b.command('like-sponsor', { input: signer })).result;
   assert.equal(submitted.signatures, 1); assert.equal(submitted.broadcasts, 1);
   const [job] = await owner.query('SELECT raw_outer, outer_hash, broadcast_attempts FROM shorts_like_sponsorship_jobs WHERE inner_hash=$1', [innerHash]);
   assert.equal(job.outer_hash, submitted.broadcastHash); assert.equal(buildTxHash(job.raw_outer), submitted.broadcastHash);
@@ -77,7 +60,7 @@ exports.submitFreeLike = async (f, state, save, codec, log) => {
       log: [log('Liked', inner.callerId, configVersion, videoId)] } } } });
   row.data = { other_plugin: { untouched: true } };
   return { viewer, row, async settle() {
-    const result = await runSponsor({ ...signer, headHeight: state.height, observedOuter: job.raw_outer });
+    const result = (await c.command('like-sponsor', { input: { ...signer, headHeight: state.height, observedOuter: job.raw_outer } })).result;
     assert.equal(result.broadcasts, 0); assert.equal(result.signatures, 0);
     const retry = await post(b);
     assert.equal(retry.sponsorshipStatus, 'confirmed'); assert.equal(retry.sponsoredTx, row.hash);

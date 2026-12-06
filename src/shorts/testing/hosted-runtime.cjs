@@ -1,5 +1,5 @@
 // Full hosted feature wiring for disposable loopback integration tests.
-// Only external chain reads are controlled; no signer or real chain is used.
+// External node transport is controlled; wallet signing and the API sponsor run locally.
 require('reflect-metadata');
 const { runtimeRequire, runtimeEvidence } = require('./fixture-runtime.cjs');
 const assert = require('node:assert/strict');
@@ -31,12 +31,25 @@ const { Global, Module } = require('@nestjs/common');
   const { ShortsHostingService } = runtimeRequire('../shorts-hosting.service');
   const { ShortsGateway } = runtimeRequire('../shorts.gateway');
   const { ShortsStreamingService } = runtimeRequire('../shorts-streaming.service');
+  const { ShortsLikeSponsorWorker } = runtimeRequire('../shorts-like-sponsor-worker.service');
+  const { ShortsApiLikeSponsorService } = runtimeRequire('../shorts-api-like-sponsor.service');
+  const { SHORTS_LIKE_SPONSOR_CONFIG } = runtimeRequire('../shorts-like-sponsorship.config');
+  const { ShortsLikeSponsorshipRepository } = runtimeRequire('../shorts-like-sponsorship-repository.service');
+  const { ProfileSpendQueueService } = runtimeRequire('../../profile/services/profile-spend-queue.service');
+  const { hostedSponsorNode } = require('./hosted-sponsor-node.cjs');
   const { shortsContractPolicy } = runtimeRequire('../shorts-contract-policy');
   const configuration = [{ operator: manifest.operator, max_video_bytes: 100000000, max_comment_chars: 280,
     max_comment_bytes: 1120, comment_cooldown: 0, publishing_enabled: true, likes_enabled: true, comments_enabled: true }, 3];
   const chainState = async () => JSON.parse(await readFile(join(process.env.SHORTS_TEST_FIXTURE_DIR, 'chain.json'), 'utf8'));
   const social = await require('./assembled-social.cjs').socialRuntime(db);
   const module = await Test.createTestingModule({ imports: [DatabaseModule, ...social.imports, ShortsFeatureModule.register()] })
+    .overrideProvider(ShortsLikeSponsorWorker).useFactory({ inject: [SHORTS_LIKE_SPONSOR_CONFIG, ShortsLikeSponsorshipRepository, ProfileSpendQueueService], factory: (config, repository, queue) => {
+      const worker = new ShortsLikeSponsorWorker(config, repository, queue);
+      worker.initialize = async () => { hostedSponsorNode(worker, {}); };
+      // Parent drives deterministic ticks, including the second API replica after mining.
+      worker.start = () => {};
+      return worker;
+    } })
     .overrideProvider(ShortsChainService).useFactory({ inject: [ShortsWorkQueueService], factory: work => ({
       release: manifest,
       state: { ...manifest, shorts: [], receipts: [] }, sharedReceipts: true,
@@ -84,6 +97,7 @@ const { Global, Module } = require('@nestjs/common');
   });
   app.useBodyParser('json', { limit: '2mb', inflate: false });
   app.enableShutdownHooks(); await app.listen(Number(process.env.SHORTS_TEST_API_PORT || 0), '127.0.0.1');
+  await app.get(ShortsApiLikeSponsorService).pending;
   assert.equal(app.get(ShortsStoreService).shared, true);
   assert.throws(() => app.get(ShortsStoreService).db, /unavailable/);
   const shorts = app.get(ShortsService);
@@ -91,6 +105,12 @@ const { Global, Module } = require('@nestjs/common');
   assert.equal(shorts.media.admission.constructor.name, 'ShortsMediaAdmissionService');
   process.on('message', async message => {
     try {
+      if (message?.action === 'like-sponsor') {
+        const worker = app.get(ShortsLikeSponsorWorker);
+        const result = hostedSponsorNode(worker, message.input);
+        await worker.tick();
+        process.send?.({ type: 'command', id: message.id, result }); return;
+      }
       if (message?.action?.startsWith('delivery-')) {
         assert.equal(process.env.SHORTS_TEST_DELIVERY_OPERATIONS, '1');
         const scope = { network: manifest.network, contract: manifest.contract };

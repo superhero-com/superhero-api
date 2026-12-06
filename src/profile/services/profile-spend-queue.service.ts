@@ -1,28 +1,41 @@
 import { encode, Encoding, MemoryAccount } from '@aeternity/aepp-sdk';
-import { Injectable } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { parseProfilePrivateKeyBytes } from './profile-private-key.util';
 
-/**
- * Serializes reward spends per on-chain wallet so concurrent payouts cannot
- * collide on the account nonce and strand a transaction.
- *
- * SCOPE: this guard is PROCESS-LOCAL (an in-memory promise chain). It is
- * sufficient for a single instance. Before arming rewards in a horizontally
- * scaled deployment (multiple pods sharing a reward wallet), front the spend
- * with a cross-process lock (e.g. a Postgres advisory lock keyed by the wallet)
- * or run a single dedicated payout worker — otherwise two pods can broadcast at
- * the same nonce. The DB-atomic claim/`orIgnore` guards still prevent
- * double-PAYING across instances; only nonce serialization is process-local.
- */
+export class SponsorAccountBusyError extends ServiceUnavailableException {
+  constructor() {
+    super('Sponsor account has a transaction in progress; retry shortly');
+  }
+}
+
+/** Shared wallet queue, with a database lock across API replicas and restart guards. */
 @Injectable()
 export class ProfileSpendQueueService {
   private readonly queuesByKey = new Map<string, Promise<void>>();
   private readonly accountsByKey = new Map<string, MemoryAccount>();
   private readonly accountInitErrorsByKey = new Map<string, Error>();
 
+  constructor(
+    @Optional() @Inject(DataSource) private readonly dataSource?: DataSource,
+  ) {}
+
+  get coordinated() {
+    return (
+      this.dataSource?.isInitialized === true &&
+      this.dataSource.options.type === 'postgres'
+    );
+  }
+
   async enqueueSpend(
     privateKey: string,
     work: () => Promise<void>,
+    options: { purpose?: 'shorts-like' } = {},
   ): Promise<void> {
     // Serialize by the NORMALIZED key, not the raw string: two env values that
     // encode the same wallet differently (e.g. a 32-byte seed vs the 64-byte
@@ -31,7 +44,9 @@ export class ProfileSpendQueueService {
     // account nonce and strand a payout.
     const queueKey = this.queueKeyFor(privateKey);
     const currentQueue = this.queuesByKey.get(queueKey) || Promise.resolve();
-    const current = currentQueue.then(work, work);
+    const coordinatedWork = () =>
+      this.withWalletLock(privateKey, work, options.purpose);
+    const current = currentQueue.then(coordinatedWork, coordinatedWork);
     this.queuesByKey.set(
       queueKey,
       current.then(
@@ -40,6 +55,64 @@ export class ProfileSpendQueueService {
       ),
     );
     return current;
+  }
+
+  private async withWalletLock(
+    privateKey: string,
+    work: () => Promise<void>,
+    purpose?: 'shorts-like',
+  ) {
+    // Direct unit-test construction and legacy standalone callers retain the local queue.
+    // The hosted Shorts worker explicitly requires a connected database coordinator.
+    if (!this.dataSource) return work();
+    if (!this.coordinated) throw new SponsorAccountBusyError();
+    const account = this.getRewardAccount(
+      privateKey,
+      'PROFILE_CHAIN_NAME_PRIVATE_KEY',
+    );
+    const key = `superhero-wallet-spend:${account.address}`;
+    const runner = this.dataSource.createQueryRunner();
+    let locked = false;
+    try {
+      await runner.connect();
+      const [lock] = await runner.query(
+        'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked',
+        [key],
+      );
+      locked = lock.locked === true;
+      if (!locked) throw new SponsorAccountBusyError();
+      if (purpose !== 'shorts-like') {
+        const [schema] = await runner.query(
+          "SELECT to_regclass('shorts_like_sponsorship_jobs') IS NOT NULL AS present",
+        );
+        if (schema.present) {
+          const [state] = await runner.query(
+            `SELECT EXISTS(
+            SELECT FROM shorts_like_sponsor_accounts WHERE payer=$1 AND quarantined
+            UNION ALL SELECT FROM shorts_like_sponsorship_jobs WHERE payer=$1 AND status IN ('claimed','signed','recovering')
+          ) AS pending`,
+            [account.address],
+          );
+          // A persisted Like keeps its nonce across process restarts, including lost broadcasts.
+          // The Like worker can enter this lock to settle or expire that exact transaction.
+          if (state.pending) throw new SponsorAccountBusyError();
+        }
+      }
+      await work();
+    } finally {
+      try {
+        if (locked)
+          await runner.query(
+            'SELECT pg_advisory_unlock(hashtextextended($1,0))',
+            [key],
+          );
+      } catch {
+        // Never return a potentially locked session to the application pool.
+        (runner as any).databaseConnection?.connection?.stream?.destroy();
+      } finally {
+        await runner.release();
+      }
+    }
   }
 
   /**

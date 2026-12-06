@@ -49,7 +49,7 @@ test('the media origin requires the shared service credential and environment', 
 test('mainnet uses its bundled contract and rejects testnet flags and demo shortcuts', async () => {
   const { assertShortsNetwork } = require('./shorts-environment');
   const { loadShortsRelease, loadShortsArtifact } = require('./shorts-release');
-  const env = { ENABLE_SHORTS: 'true', AE_NETWORK_ID: 'ae_mainnet', NODE_ENV: 'production' };
+  const env = { AE_NETWORK_ID: 'ae_mainnet', NODE_ENV: 'production' };
   assert.doesNotThrow(() => assertShortsNetwork(env));
   for (const name of ['SHORTS_TESTNET_MVP', 'SHORTS_DEMO_AUTO_APPROVE', 'SHORTS_DEMO_CONNECTED_WALLET'])
     assert.throws(() => assertShortsNetwork({ ...env, [name]: '1' }));

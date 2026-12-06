@@ -29,7 +29,7 @@ separately reviewed release or custom limits, provide complete JSON objects in
 `SHORTS_DEPLOYMENT_JSON`, `SHORTS_CONTRACT_ARTIFACT_JSON` and
 `SHORTS_PUBLISHING_POLICY_JSON`. Invalid overrides disable the optional Shorts
 feature in the API and fail startup in standalone workers. Selecting a
-bundled mainnet release enables hosted indexing against that contract; it does not enable a paused contract or start the isolated publisher. See [publisher setup](PUBLISHER.md) for mainnet preparation and its read-only check. Set `ENABLE_SHORTS=true` and `AE_NETWORK_ID=ae_mainnet`, and remove `SHORTS_TESTNET_MVP=1` and demo settings. Testnet keeps `AE_NETWORK_ID=ae_uat` with `SHORTS_TESTNET_MVP=1`.
+bundled mainnet release enables hosted indexing against that contract; it does not enable a paused contract or start the isolated publisher. See [publisher setup](PUBLISHER.md) for mainnet preparation and its read-only check. Use `AE_NETWORK_ID=ae_mainnet` or `AE_NETWORK_ID=ae_uat`. Hosted Shorts starts automatically when its media URL, environment and shared secret are valid. No enable flag is needed; an old `ENABLE_SHORTS=false` value is ignored. Mainnet still rejects testnet/demo shortcuts.
 
 Inject credentials through the container runtime environment or deployment secret
 manager. Never put them in image build arguments, public client variables or Git.
@@ -88,10 +88,13 @@ Streaming, transfer, version readback and storage callbacks all use the shared
 service secret; separate inter-service bearer keys are no longer needed.
 
 Only the isolated publisher receives `SHORTS_OPERATOR_KEY_JSON`, a JSON object
-with `secretKey`. The isolated Like signer similarly receives
-`SHORTS_LIKE_SPONSOR_KEY_JSON`; its public policy uses
-`SHORTS_LIKE_SPONSOR_POLICY_JSON`. Enrollment uses
-`SHORTS_LIKE_SPONSOR_ROLES_JSON` with its existing role schema.
+with `secretKey`. Like fee sponsorship runs inside the API using its existing database pool. It starts
+automatically with a valid `PROFILE_CHAIN_NAME_PRIVATE_KEY`
+and the same wallet transaction queue as sponsored chain-name claims. No extra database login, JSON key file,
+standalone process or media-server configuration is required. The public payer
+address is derived from that key. Optional `SHORTS_LIKE_SPONSOR_POLICY_JSON`
+overrides fee-validation and request-rate defaults; transaction and rolling
+spending limits are not used. See [Like sponsorship](LIKE-SPONSORSHIP.md).
 Maintenance processes use their own local storage/cleanup roles as applicable.
 Media-side maintenance calls the API through `SUPERHERO_API_URL` with the shared
 service secret. Never inject every role's secrets into one container.

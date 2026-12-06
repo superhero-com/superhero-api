@@ -1,6 +1,11 @@
+import {
+  ProfileSpendQueueService,
+  SponsorAccountBusyError,
+} from '../profile/services/profile-spend-queue.service';
 import { shortsJsonValue } from './shorts-environment';
 import {
   Inject,
+  Optional,
   Injectable,
   Logger,
   OnApplicationBootstrap,
@@ -11,6 +16,8 @@ import {
   AccountMemory,
   AeSdk,
   buildTxAsync,
+  buildTx,
+  unpackTx,
   Contract,
   Node,
   Tag,
@@ -37,7 +44,7 @@ import { shortsContractPolicy } from './shorts-contract-policy';
 import { publisherTransport } from './shorts-publisher-node.service';
 import { PublisherAttempt } from './shorts-publisher-attempt';
 
-/** Isolated fee payer. The HTTP API cannot load this provider or access its key. */
+/** Durable fee payer owned by the API; legacy standalone operation is retained for recovery. */
 @Injectable()
 export class ShortsLikeSponsorWorker
   implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy
@@ -49,22 +56,37 @@ export class ShortsLikeSponsorWorker
   private contract: Contract<any>;
   private timer?: ReturnType<typeof setInterval>;
   private pending?: Promise<void>;
+  private quoteCache?: {
+    at: number;
+    value: {
+      gasLimit: number;
+      gasPrice: string;
+      maxFee: string;
+      ttlBlocks: number;
+    };
+  };
   constructor(
     @Inject(SHORTS_LIKE_SPONSOR_CONFIG)
     private readonly config: LikeSponsorConfig,
     private readonly repository: ShortsLikeSponsorshipRepository,
+    @Optional() private readonly spendQueue?: ProfileSpendQueueService,
   ) {}
   async onModuleInit() {
+    if (this.config.storage === 'api') return;
+    await this.initialize();
+  }
+  async initialize() {
     const c = this.config;
-    if (!c.release || !c.keyJson)
-      throw new Error('Isolated sponsorship configuration required');
+    if (c.storage === 'api' && !this.spendQueue?.coordinated)
+      throw new Error('Shared API wallet coordinator is required');
+    if (!c.release || (!c.keyJson && !c.secretKey))
+      throw new Error('Like sponsorship configuration required');
     try {
-      const key = shortsJsonValue(
-        c.keyJson,
-        'SHORTS_LIKE_SPONSOR_KEY_JSON',
-        4096,
-      );
-      this.account = new AccountMemory(key.secretKey);
+      const secret =
+        c.secretKey ??
+        shortsJsonValue(c.keyJson, 'SHORTS_LIKE_SPONSOR_KEY_JSON', 4096)
+          .secretKey;
+      this.account = new AccountMemory(secret);
     } catch {
       throw new Error('Like sponsor signing key is invalid');
     }
@@ -83,6 +105,70 @@ export class ShortsLikeSponsorWorker
       address: c.release.contract,
     });
     await this.verify();
+  }
+  /** Live fee quote; a viewer never supplies the fee-payer's policy. */
+  async quote() {
+    if (this.quoteCache && this.quoteCache.at > Date.now() - 10000)
+      return this.quoteCache.value;
+    if (!this.node || !this.contract)
+      throw new Error('Sponsor is not initialized');
+    const c = this.config;
+    const unsigned = await buildTxAsync({
+      tag: Tag.ContractCallTx,
+      callerId: c.payer as `ak_${string}`,
+      contractId: c.release.contract,
+      abiVersion: 3,
+      amount: 0,
+      nonce: Number.MAX_SAFE_INTEGER,
+      ttl: Number.MAX_SAFE_INTEGER,
+      absoluteTtl: true,
+      gasLimit: c.policy.gasLimit,
+      callData: this.contract._calldata.encode('Shorts', 'like', [
+        'x'.repeat(128),
+        2n ** 256n - 1n,
+      ]),
+      onNode: this.node,
+    });
+    const inner = unpackTx(unsigned, Tag.ContractCallTx) as any;
+    const envelope = await buildTxAsync({
+      tag: Tag.PayingForTx,
+      payerId: c.payer as `ak_${string}`,
+      nonce: Number.MAX_SAFE_INTEGER,
+      tx: buildTx({
+        tag: Tag.SignedTx,
+        encodedTx: unsigned,
+        signatures: [new Uint8Array(64)],
+      }),
+      onNode: this.node,
+    });
+    const outer = unpackTx(envelope, Tag.PayingForTx) as any;
+    const largest =
+      BigInt(inner.fee) > BigInt(outer.fee)
+        ? BigInt(inner.fee)
+        : BigInt(outer.fee);
+    const maxFee = (largest * 125n + 99n) / 100n;
+    if (
+      BigInt(inner.gasPrice) > BigInt(c.policy.gasPrice) ||
+      maxFee > BigInt(c.policy.maxFee)
+    )
+      throw new Error(
+        'Network fee quote exceeds transaction validation bounds',
+      );
+    const payer = await this.node.getAccountByPubkey(c.payer as `ak_${string}`);
+    if (
+      payer.kind !== 'basic' ||
+      BigInt(payer.balance) <
+        maxFee * 2n + BigInt(c.policy.gasLimit) * BigInt(inner.gasPrice)
+    )
+      throw new Error('Sponsor balance is insufficient');
+    const value = {
+      gasLimit: c.policy.gasLimit,
+      gasPrice: String(inner.gasPrice),
+      maxFee: String(maxFee),
+      ttlBlocks: c.policy.ttlBlocks,
+    };
+    this.quoteCache = { at: Date.now(), value };
+    return value;
   }
   private async verify() {
     const c = this.config;
@@ -112,7 +198,12 @@ export class ShortsLikeSponsorWorker
     return policy;
   }
   onApplicationBootstrap() {
-    if (this.config.recovery) return;
+    if (this.config.storage === 'api') return;
+    this.start();
+  }
+  start() {
+    if (this.config.recovery || this.timer || this.shutdown.signal.aborted)
+      return;
     this.timer = setInterval(() => void this.tick(), 5000);
     this.timer.unref();
     void this.tick();
@@ -125,8 +216,17 @@ export class ShortsLikeSponsorWorker
   tick() {
     if (this.shutdown.signal.aborted) return Promise.resolve();
     if (this.pending) return this.pending;
-    this.pending = this.run()
-      .catch(() => {
+    this.pending = (
+      this.config.storage === 'api'
+        ? this.spendQueue.enqueueSpend(
+            this.config.secretKey,
+            () => this.run(),
+            { purpose: 'shorts-like' },
+          )
+        : this.run()
+    )
+      .catch((error) => {
+        if (error instanceof SponsorAccountBusyError) return;
         // SDK errors may contain signed transactions; never log them.
         this.logger.warn(
           'Like sponsorship deferred; its durable journal remains pending.',
@@ -407,6 +507,13 @@ export class ShortsLikeSponsorWorker
         );
         if (payer.kind !== 'basic')
           throw new Error('Sponsor requires a basic account');
+        if (c.storage === 'api') {
+          const pending = await this.node.getAccountNextNonce(c.payer, {
+            strategy: 'max',
+          });
+          if (pending.nextNonce !== payer.nonce + 1)
+            throw new SponsorAccountBusyError();
+        }
         const nonce = job.prepared_outer
           ? Number(job.prepared_nonce)
           : payer.nonce + 1;

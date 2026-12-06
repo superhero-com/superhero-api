@@ -1,5 +1,4 @@
 export function assertShortsNetwork(env = process.env) {
-  if (env.ENABLE_SHORTS !== 'true') throw new Error('Shorts is disabled');
   if (env.AE_NETWORK_ID === 'ae_mainnet') {
     if (
       env.SHORTS_TESTNET_MVP === '1' ||
@@ -8,10 +7,10 @@ export function assertShortsNetwork(env = process.env) {
     )
       throw new Error('Testnet and demo settings cannot run on mainnet');
   } else if (
-    (env.AE_NETWORK_ID && env.AE_NETWORK_ID !== 'ae_uat') ||
-    env.SHORTS_TESTNET_MVP !== '1'
+    env.AE_NETWORK_ID !== 'ae_uat' &&
+    !(env.AE_NETWORK_ID === undefined && env.SHORTS_TESTNET_MVP === '1')
   ) {
-    throw new Error('Select mainnet or explicitly enabled testnet Shorts');
+    throw new Error('Select AE_NETWORK_ID=ae_mainnet or ae_uat');
   }
 }
 

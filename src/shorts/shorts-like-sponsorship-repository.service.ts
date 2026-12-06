@@ -14,12 +14,13 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { ShortsDatabaseService } from './shorts-database.service';
 import {
   LikeSponsorConfig,
   SHORTS_LIKE_SPONSOR_CONFIG,
 } from './shorts-like-sponsorship.config';
 
-/** One SQL-function boundary; API and signer have separate, explicitly enrolled logins. */
+/** Durable sponsorship journal in the API database; legacy queue roles remain supported. */
 @Injectable()
 export class ShortsLikeSponsorshipRepository
   implements OnModuleInit, OnModuleDestroy
@@ -28,8 +29,10 @@ export class ShortsLikeSponsorshipRepository
   constructor(
     @Inject(SHORTS_LIKE_SPONSOR_CONFIG) readonly config: LikeSponsorConfig,
     @Optional() private readonly availability?: ShortsAvailabilityService,
+    @Optional() private readonly apiDb?: ShortsDatabaseService,
   ) {}
   async onModuleInit() {
+    if (this.config.storage === 'api') return;
     await shortsStartup(
       this.availability,
       'ShortsLikeSponsorshipRepositoryService',
@@ -58,8 +61,61 @@ export class ShortsLikeSponsorshipRepository
       },
     );
   }
+  async initializeHosted() {
+    const c = this.config;
+    if (c.storage !== 'api' || !c.release || !this.apiDb?.isInitialized)
+      throw new Error('API sponsorship database unavailable');
+    await this.apiDb.transaction(async (db) => {
+      const [{ authorized }] = await db.query(
+        'SELECT shorts_api_like_sponsor_authorized(session_user) AS authorized',
+      );
+      if (!authorized)
+        throw new Error('API sponsorship database authority required');
+      const runtime = await db.query(
+        'SELECT source_hash FROM shorts_runtime WHERE network=$1 AND contract=$2 FOR UPDATE',
+        [c.release.network, c.release.contract],
+      );
+      if (
+        runtime.length !== 1 ||
+        runtime[0].source_hash !== c.release.sourceHash
+      )
+        throw new Error('API sponsorship runtime mismatch');
+      await db.query(
+        `INSERT INTO shorts_like_sponsor_accounts(network,payer,policy,paused)
+        VALUES($1,$2,$3::jsonb,false) ON CONFLICT DO NOTHING`,
+        [c.release.network, c.payer, JSON.stringify(c.policy)],
+      );
+      const [account] = await db.query(
+        'SELECT policy=$3::jsonb AS matches FROM shorts_like_sponsor_accounts WHERE network=$1 AND payer=$2 FOR UPDATE',
+        [c.release.network, c.payer, JSON.stringify(c.policy)],
+      );
+      if (!account?.matches)
+        throw new Error(
+          'Sponsorship policy changed; retain the journal and reconcile configuration',
+        );
+      await db.query(
+        `INSERT INTO shorts_like_sponsor_deployments(network,contract,source_hash,payer)
+        VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+        [c.release.network, c.release.contract, c.release.sourceHash, c.payer],
+      );
+      const [binding] = await db.query(
+        'SELECT source_hash,payer FROM shorts_like_sponsor_deployments WHERE network=$1 AND contract=$2 FOR UPDATE',
+        [c.release.network, c.release.contract],
+      );
+      if (
+        binding?.payer !== c.payer ||
+        binding?.source_hash !== c.release.sourceHash
+      )
+        throw new Error('Sponsorship deployment changed; retain the journal');
+    });
+    this.db = this.apiDb;
+    const binding = await this.call('verify');
+    if (binding.apiSponsorVersion !== 1 || binding.kind !== 'api')
+      throw new Error('Apply the API sponsorship migration');
+  }
   async onModuleDestroy() {
-    if (this.db?.isInitialized) await this.db.destroy();
+    if (this.config.storage !== 'api' && this.db?.isInitialized)
+      await this.db.destroy();
   }
   async call(action: string, data: object = {}) {
     const c = this.config;
@@ -67,7 +123,9 @@ export class ShortsLikeSponsorshipRepository
       throw new ServiceUnavailableException('Like sponsorship is unavailable');
     try {
       const [row] = await this.db.query(
-        'SELECT shorts_like_sponsorship($1,$2::jsonb) AS result',
+        this.config.storage === 'api'
+          ? 'SELECT shorts_api_like_sponsorship($1,$2::jsonb) AS result'
+          : 'SELECT shorts_like_sponsorship($1,$2::jsonb) AS result',
         [
           action,
           JSON.stringify({
@@ -98,7 +156,7 @@ export class ShortsLikeSponsorshipRepository
         );
       if (code === 'SH503')
         throw new ServiceUnavailableException(
-          'Like sponsorship is paused or its budget is full',
+          'Like sponsorship is paused or its request queue is full',
         );
       throw error;
     }

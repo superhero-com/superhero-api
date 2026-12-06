@@ -5,7 +5,6 @@ import { serviceKeys } from './shorts-service-protocol';
 
 /** Validate required runtime values before constructing any optional providers. */
 export function shortsHostedConfigured(): boolean {
-  if (process.env.ENABLE_SHORTS !== 'true') return false;
   try {
     assertShortsNetwork();
     if (!['ae_uat', 'ae_mainnet'].includes(process.env.AE_NETWORK_ID || ''))
