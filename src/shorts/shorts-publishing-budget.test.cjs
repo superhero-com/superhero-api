@@ -6,9 +6,16 @@ const { DataSource } = require('typeorm');
 const { AccountMemory } = require('@aeternity/aepp-sdk');
 const { ShortsMetadataService } = require('./shorts-metadata.service');
 const { ShortsPublicationsService } = require('./shorts-publications.service');
-const release = require('./releases/mainnet/release.json');
-const currentPolicy = require('./releases/mainnet/publishing-policy.json');
-const policy = { maxTransactionCost: '3000000000000000', rollingCostLimit: '10000000000000000', ...currentPolicy };
+// Historical migrations match the exact released identity and policy. Do not
+// derive their predecessor fixtures from bundles that change in later releases.
+const release = {
+  network: 'ae_mainnet',
+  contract: 'ct_2p59ch3gniUj5sYjVMuPJRAcGtZUGhagkGfpUfnrXGDeMAZkAx',
+  operator: 'ak_Y9jeroijDae6iwP8Fk9AzzmuQXqVjhsYG9e8cHT1cQL8Yo4S1',
+  sourceHash: '653ba0e3ef396d062390662bce939413d7200aa799814f299c3778f697ef8514',
+};
+const uncappedPolicy = { maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
+const policy = { maxTransactionCost: '3000000000000000', rollingCostLimit: '10000000000000000', ...uncappedPolicy };
 const previous = { ...policy, maxTransactionCost: '2000000000000000' };
 
 test('fee-cap removal preserves both-network journals, function authority, pause state and other policy settings', {
@@ -84,6 +91,19 @@ test('fee-cap removal preserves both-network journals, function authority, pause
     assert.doesNotMatch(definition, /maxTransactionCost|rollingCostLimit/);
     assert.match(definition, /reserved_cost=cost/);
   }
-  await publications.initialize(scope, release.sourceHash, release.operator, currentPolicy);
+  await publications.initialize(scope, release.sourceHash, release.operator, uncappedPolicy);
   await assert.rejects(removal.down(db), /Preserve/);
+  // Follow the real upgrade order through zero-depth publication, preserving
+  // signed history and the other network's customized policy at every step.
+  const beforeImmediate = await db.query('SELECT * FROM shorts_publishing_accounts ORDER BY network');
+  const immediate = new migrations.ShortsImmediatePublication();
+  await db.transaction(manager => immediate.up(manager));
+  await db.transaction(manager => immediate.up(manager));
+  const immediatePolicy = { ...uncappedPolicy, confirmations: 0 };
+  assert.deepEqual(await db.query('SELECT * FROM shorts_publishing_accounts ORDER BY network'),
+    beforeImmediate.map(row => row.network === 'ae_mainnet' ? { ...row, policy: immediatePolicy } : row));
+  assert.deepEqual(await db.query('SELECT * FROM shorts_publication_jobs'), saved);
+  assert.deepEqual(await db.query('SELECT * FROM shorts_publishing_contracts ORDER BY network'), bindings);
+  assert.deepEqual(await functions(), identities);
+  await publications.initialize(scope, release.sourceHash, release.operator, immediatePolicy);
 });

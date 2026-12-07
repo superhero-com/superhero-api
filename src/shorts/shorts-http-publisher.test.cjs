@@ -23,7 +23,8 @@ test('HTTP publisher is lazy and unavailable configuration does not add a startu
   assert.equal(availability.available, true);
 });
 
-for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret HTTP publisher owns no SQL login`, {
+for (const network of ['ae_mainnet', 'ae_uat']) for (const confirmations of [0, 3])
+test(`${network}, depth ${confirmations}: shared-secret HTTP publisher owns no SQL login`, {
   skip: !process.env.SHORTS_TEST_PG_URL, timeout: 60000,
 }, async t => {
   const url = new URL(process.env.SHORTS_TEST_PG_URL); assert.equal(url.hostname, '127.0.0.1');
@@ -48,7 +49,7 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret 
   const account = AccountMemory.generate(), creator = AccountMemory.generate().address;
   const scope = { network, contract: encode(randomBytes(32), Encoding.ContractAddress) };
   const policy = {
-    maxPending: 8, maxCreatorPending: 4, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
+    maxPending: 8, maxCreatorPending: 2, leaseMs: 120000, maxTtlBlocks: 30, confirmations: 3 };
   const deployment = { scope, sourceHash: 'a'.repeat(64), operator: account.address, policy };
   await new ShortsMetadataService(owner).initialize(scope, deployment.sourceHash);
   await new ShortsPublicationsService(owner).initialize(scope, deployment.sourceHash, account.address, policy);
@@ -129,11 +130,41 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret 
   assert.ok(!JSON.stringify(status).includes(raw)); assert.equal(status.status, 'signed');
   assert.equal((await rpc('authorize', identity())).rawTransaction, raw);
   await rpc('pause'); assert.equal(await rpc('authorize', identity()), null);
+  if (confirmations === 0) {
+    for (const patch of [{ confirmations: 7 }, { maxPending: 9 }]) {
+      await owner.query('INSERT INTO shorts_publishing_accounts(network,operator,policy,paused) VALUES($1,$2,$3::jsonb,true)',
+        [network, AccountMemory.generate().address, JSON.stringify({ ...policy, ...patch })]);
+    }
+    const accounts = await owner.query('SELECT * FROM shorts_publishing_accounts ORDER BY operator');
+    const jobs = await owner.query('SELECT * FROM shorts_publication_jobs ORDER BY id');
+    const upgrade = new migrations.ShortsImmediatePublication();
+    for (let repeat = 0; repeat < 2; repeat++) await owner.transaction(manager => upgrade.up(manager));
+    assert.deepEqual(await owner.query('SELECT * FROM shorts_publication_jobs ORDER BY id'), jobs,
+      'upgrade preserves signed bytes, nonce, lease and costs');
+    policy.confirmations = 0;
+    assert.deepEqual(await owner.query('SELECT * FROM shorts_publishing_accounts ORDER BY operator'),
+      accounts.map(row => row.operator === account.address ? { ...row, policy } : row),
+      'only the previous default changes; custom policies and pause state remain intact');
+    await queue.initialize(deployment);
+    assert.equal((await rpc('verify')).paused, true);
+  }
   const proof = { transactionHash: buildTxHash(raw), blockHash: encode(randomBytes(32), Encoding.MicroBlockHash),
-    height: 101, tipHeight: 104, result: 'ok' };
+    height: 101, tipHeight: 101 + confirmations, result: 'ok' };
+  assert.equal((await send(request('settle', { ...identity(), ...proof, tipHeight: proof.tipHeight - 1 }))).status, 409);
   await rpc('settle', { ...identity(), ...proof });
   await rpc('settle', { ...identity(), ...proof });
   assert.equal((await rpc('status', { id: b.id, creator })).status, 'confirmed');
+  const { ShortsApiPublicationService } = require('./shorts-api-publication.service');
+  let canonical = true;
+  const api = new ShortsApiPublicationService({ readNode: op => op(), sdk: { api: {
+    getStatus: async () => ({ networkId: network }),
+    getCurrentKeyBlock: async () => ({ height: proof.tipHeight }),
+    getGenerationByHeight: async height => ({ keyBlock: { height, hash: encode(randomBytes(32), Encoding.KeyBlockHash) },
+      microBlocks: canonical ? [proof.blockHash] : [] }),
+  } } }, queue);
+  api.deployment = deployment;
+  assert.equal((await api.status(b.id, creator)).status, 'confirmed');
+  canonical = false; await assert.rejects(api.status(b.id, creator), { status: 503 });
   await rpc('resume');
   claim = await rpc('claim', { id: a.id });
   await owner.query(`UPDATE shorts_content SET body=jsonb_set(body,'{moderation}','"rejected"') WHERE id=$1`, [a.id]);
@@ -155,6 +186,16 @@ for (const network of ['ae_mainnet', 'ae_uat']) test(`${network}: shared-secret 
   await rpc('reconcile', { ...identity(), intent: claim.intent,
     blockHash: encode(randomBytes(32), Encoding.KeyBlockHash), height: 111, tipHeight: 114 });
   assert.equal((await rpc('status', { id: d.id, creator })).status, 'reconciled');
+  for (const result of ['revert', 'error']) {
+    const failed = await content(); claim = await rpc('claim', { id: failed.id });
+    const nonce = result === 'revert' ? 3 : 4;
+    const rawTransaction = await account.signTransaction(buildTx({ tag: Tag.ContractCallTx, callerId: account.address,
+      contractId: scope.contract, abiVersion: 3, amount: 0, callData: publicationCalldata(claim.intent),
+      nonce, ttl: 110, gasLimit: 100000, gasPrice: 1000000000, fee: '20000000000000000' }), { networkId: network });
+    await rpc('persist', { ...identity(), intent: claim.intent, rawTransaction, accountNonce: nonce - 1, height: 100 });
+    await rpc('settle', { ...identity(), ...proof, transactionHash: buildTxHash(rawTransaction), result });
+    assert.equal((await rpc('status', { id: failed.id, creator })).status, 'reverted');
+  }
   await owner.query(`REVOKE UPDATE ON shorts_publication_jobs FROM ${apiRole.role}`);
   assert.equal((await send(request('verify'))).status, 403);
 });
