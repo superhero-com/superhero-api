@@ -25,7 +25,12 @@ export interface PublishingPolicy {
   confirmations: number;
 }
 
-export function publishingPolicy(policy: PublishingPolicy): PublishingPolicy {
+export function publishingPolicy(
+  policy: Omit<PublishingPolicy, 'confirmations'> & { confirmations?: number },
+): PublishingPolicy {
+  // Zero still requires canonical inclusion and successful execution, not broadcast.
+  const confirmations =
+    policy?.confirmations === undefined ? 0 : policy.confirmations;
   if (
     !policy ||
     !Number.isSafeInteger(policy.maxPending) ||
@@ -40,9 +45,9 @@ export function publishingPolicy(policy: PublishingPolicy): PublishingPolicy {
     !Number.isSafeInteger(policy.maxTtlBlocks) ||
     policy.maxTtlBlocks < 1 ||
     policy.maxTtlBlocks > 1000 ||
-    !Number.isSafeInteger(policy.confirmations) ||
-    policy.confirmations < 3 ||
-    policy.confirmations > 100
+    !Number.isSafeInteger(confirmations) ||
+    confirmations < 0 ||
+    confirmations > 100
   )
     throw new BadRequestException('Invalid publication limits');
   return {
@@ -50,7 +55,7 @@ export function publishingPolicy(policy: PublishingPolicy): PublishingPolicy {
     maxCreatorPending: policy.maxCreatorPending,
     leaseMs: policy.leaseMs,
     maxTtlBlocks: policy.maxTtlBlocks,
-    confirmations: policy.confirmations,
+    confirmations,
   };
 }
 

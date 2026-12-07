@@ -1,5 +1,16 @@
 # Shorts testnet MVP
 
+Publication confirmation depth is configured by `confirmations` in
+`releases/{mainnet,testnet}/publishing-policy.json`. The default is `0`, with no
+environment variable required. Zero means publication completes once the
+transaction is mined with verified successful execution on the canonical chain;
+broadcast alone remains pending, and reverts/errors fail. Values from `1` to `100`
+wait that many additional key blocks. Use the same policy in the API and media
+publisher. The forward migration upgrades the previous bundled depth of `3` while
+preserving custom policies, pause state and existing transaction journals.
+Encoding, polling and HLS preparation still take processing time. Reorg checks
+and separate accounting finality remain in place.
+
 [Direct uploads](DIRECT-UPLOADS.md) send encrypted video chunks from the browser to MinIO,
 with the API handling permissions and completion metadata only.
 
