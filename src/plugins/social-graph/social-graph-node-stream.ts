@@ -21,6 +21,27 @@ export class SocialGraphNodeStream {
     return { hash: block.hash, height: decimal(block.height) };
   }
 
+  /** Nearest block at or before `start` still on the chain, or null when its key
+   * block was replaced or the node no longer knows the way back. */
+  async canonicalAncestor(start: { hash: string; height: string }) {
+    try {
+      const { keyBlock, microBlocks } = await this.node.getGenerationByHeight(
+        Number(start.height),
+      );
+      let hash = start.hash;
+      while (hash !== keyBlock.hash && !microBlocks.includes(hash as any)) {
+        if (!hash.startsWith('mh_')) return null;
+        const header = await this.node.getMicroBlockHeaderByHash(hash as any);
+        if (header.prevKeyHash !== keyBlock.hash) return null;
+        hash = header.prevHash;
+      }
+      return hash;
+    } catch (error) {
+      if ((error as { statusCode?: number })?.statusCode === 404) return null;
+      throw error;
+    }
+  }
+
   async page(
     reader: SocialGraphReader,
     start: { hash: string; height: string },
