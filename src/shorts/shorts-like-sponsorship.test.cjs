@@ -432,6 +432,87 @@ test('unavailable settlement evidence blocks work without manufacturing a reorga
   assert.deepEqual(actions, ['anchor']);
 });
 
+test('an idle tick reads only the last settled block, and every spend still requires the full proof', async t => {
+  const f = await fixture(), identity = sponsoredLikeTransaction(f.outer, f.inner, f.expected);
+  const block = encoded(Encoding.MicroBlockHash), key = encoded(Encoding.KeyBlockHash);
+  const settled = { inner_hash: identity.innerHash, outer_hash: identity.outerHash, raw_inner: f.inner, raw_outer: f.outer,
+    actor: f.actor.address, contract: f.contract, payer_nonce: 4, reserved_cost: identity.cost,
+    status: 'confirmed', block_hash: block, block_height: 100, result: 'ok' };
+  const queued = { inner_hash: 'th_next', lease_token: '00000000-0000-4000-8000-000000000000', fence: '1' };
+  // The next Like from the same payer, already signed. The node never finds the
+  // settled anchor's transaction, so its full proof stays unresolved throughout.
+  const nextInner = await f.sign(buildTx({ ...unpackTx(f.unsigned), ttl: 111 })), nextOuter = await f.wrap(nextInner, { nonce: 5 });
+  const next = sponsoredLikeTransaction(nextOuter, nextInner, { ...f.expected, payerNonce: 5 });
+  const signed = { inner_hash: next.innerHash, outer_hash: next.outerHash, raw_inner: nextInner, raw_outer: nextOuter,
+    actor: f.actor.address, video_id: 'video-id', intent: { nonce: 1, ttl: 111, version: '3' }, payer_nonce: 5,
+    reserved_cost: next.cost, lease_token: queued.lease_token, fence: '1', settlement_history: [] };
+  const run = async ({ anchor = settled, claim, microBlocks = [block], head = 100, mined = false }) => {
+    const actions = [], reads = [];
+    const worker = new ShortsLikeSponsorWorker({ enabled: true, release: { contract: f.contract, network: 'ae_uat' }, policy, payer: f.payer.address }, {
+      call: async action => { actions.push(action);
+        return action === 'anchor' ? { version: 1, job: anchor, quarantined: false } : action === 'claim' ? claim : undefined; },
+    });
+    worker.verify = claim?.raw_outer ? async () => ({ likesEnabled: true, version: '3' })
+      : () => assert.fail('Nothing may proceed without the full proof');
+    worker.account = { signTransaction: () => assert.fail('Nothing may be signed') };
+    const read = (name, fn) => async (...args) => { reads.push(name); return fn(...args); };
+    worker.node = {
+      getStatus: read('status', () => ({ networkId: 'ae_uat' })),
+      getTransactionByHash: read('transaction', hash => {
+        if (!mined || hash !== next.outerHash) throw { statusCode: 404 };
+        return { ...nodeEnvelope(nextOuter), hash, blockHeight: 100, blockHash: block };
+      }),
+      getTransactionInfoByHash: read('info', () => ({ callInfo: { callerId: f.actor.address, contractId: f.contract,
+        callerNonce: 1, height: 100, returnType: 'ok' } })),
+      getCurrentKeyBlock: read('head', () => ({ height: head, hash: key })),
+      getGenerationByHeight: read('generation', height => ({ keyBlock: { height, hash: key }, microBlocks })),
+      getKeyBlockByHeight: read('key', height => ({ height, hash: key })),
+      getAccountByPubkey: read('account', () => ({ kind: 'basic', nonce: 4 })),
+      getAccountByPubkeyAndHash: read('account', () => ({ kind: 'basic', nonce: 4 })),
+      postTransaction: () => assert.fail('Nothing may be broadcast'),
+    };
+    const attempt = new PublisherAttempt(new AbortController().signal, 5000);
+    let error;
+    try { await attempt.run(() => worker.process(attempt)); } catch (e) { error = e; } finally { attempt.close(); }
+    return { actions, reads, error };
+  };
+  await t.test('idle after a settlement', async () => {
+    assert.deepEqual(await run({}), { actions: ['anchor', 'claim'], reads: ['generation'], error: undefined });
+  });
+  await t.test('idle after an expiry', async () => {
+    const anchor = { ...settled, status: 'expired', expiry_proof: { height: 120, blockHash: key } };
+    assert.deepEqual(await run({ anchor }), { actions: ['anchor', 'claim'], reads: ['key'], error: undefined });
+  });
+  await t.test('a dropped block quarantines before any claim', async () => {
+    const { actions, error } = await run({ microBlocks: [] });
+    assert.match(error.message, /unresolved/);
+    assert.deepEqual(actions, ['anchor', 'anchor', 'quarantine']);
+  });
+  await t.test('a replaced expiry block quarantines before any claim', async () => {
+    const anchor = { ...settled, status: 'expired', expiry_proof: { height: 120, blockHash: encoded(Encoding.KeyBlockHash) } };
+    const { actions, error } = await run({ anchor });
+    assert.match(error.message, /unresolved/);
+    assert.deepEqual(actions, ['anchor', 'anchor', 'quarantine']);
+  });
+  await t.test('a claimed job is released unsigned while the proof is unresolved', async () => {
+    const { actions, error } = await run({ claim: queued });
+    assert.match(error.message, /unresolved/);
+    assert.deepEqual(actions, ['anchor', 'claim', 'anchor', 'release']);
+  });
+  await t.test('a signed Like waiting for depth is observed without repeating the full proof', async () => {
+    const { actions, error } = await run({ claim: signed, mined: true });
+    assert.equal(error, undefined);
+    assert.deepEqual(actions, ['anchor', 'claim', 'release']);
+  });
+  for (const [write, chain] of [['settlement', { mined: true, head: 102 }], ['expiry', { head: 114 }], ['rebroadcast', { head: 101 }]]) {
+    await t.test(`a signed Like's ${write} waits for the full proof`, async () => {
+      const { actions, error } = await run({ claim: signed, ...chain });
+      assert.match(error.message, /unresolved/);
+      assert.deepEqual(actions, ['anchor', 'claim', 'anchor', 'release']);
+    });
+  }
+});
+
 test('public-testnet gas price is supported within a bounded combined sponsor reservation', async () => {
   const f = await fixture(), livePolicy = likeSponsorshipPolicy({ ...policy,
     gasPrice: '30300000000', maxFee: '10000000000000000', maxTransactionCost: '100000000000000000', rollingCostLimit: '1000000000000000000' });

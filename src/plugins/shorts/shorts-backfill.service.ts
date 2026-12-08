@@ -19,6 +19,10 @@ import { shortsIndexedContractCall } from '@/shorts/shorts-contract-call';
 // delivery remains the low-latency path; this closes gaps after any interruption.
 @Injectable()
 export class ShortsBackfillService {
+  // Coverage only grows while the process runs, so the shared loop's idle ticks
+  // need no network proof or database read until another generation closes.
+  private coveredHeight = -1;
+
   constructor(
     private readonly db: DataSource,
     private readonly network: ShortsPluginNetworkService,
@@ -32,7 +36,9 @@ export class ShortsBackfillService {
       throw new Error('Invalid middleware tip height');
     // The current generation can still gain microblocks. Never checkpoint it.
     const closedHeight = tipHeight - 1;
+    if (closedHeight <= this.coveredHeight) return;
     let changed = false;
+    let covered = true;
     await this.network.verify();
     await this.index.assertNetwork();
     if (stopped()) return;
@@ -142,7 +148,9 @@ export class ShortsBackfillService {
         );
         changed = true;
       }
+      if (cursor || target < closedHeight) covered = false;
     }
+    if (covered) this.coveredHeight = closedHeight;
     if (changed && !stopped()) await this.gateway.changed();
   }
 }
