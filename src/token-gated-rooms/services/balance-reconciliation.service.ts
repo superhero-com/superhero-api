@@ -9,7 +9,7 @@ import { Contract, Encoded } from '@aeternity/aepp-sdk';
 import { AeSdkService } from '@/ae/ae-sdk.service';
 import { TokenBalance } from '../entities/token-balance.entity';
 import { BalanceIndexerService } from './balance-indexer.service';
-import tgrConfig from '../config/tgr.config';
+import tgrConfig, { isRelayConfigured } from '../config/tgr.config';
 import {
   TGR_QUEUE_NAMES,
   TGR_QUEUE_OWNER,
@@ -25,6 +25,9 @@ export const RECONCILE_BALANCE_QUEUE = prefixQueue(
 
 /** Bull job id used for the single repeatable sweep (so re-adds don't dupe it). */
 export const RECONCILE_BALANCE_REPEAT_JOB = 'reconcile-balance-sweep';
+
+/** Minimum age of a check before it is repeated while no relay is configured. */
+const IDLE_RECHECK_MS = 24 * 60 * 60 * 1000;
 
 /** Cached AEX9 contract instances keyed by token address (reconciliation reads). */
 type ContractInstance = Awaited<ReturnType<typeof Contract.initialize>>;
@@ -99,11 +102,19 @@ export class BalanceReconciliationService implements OnModuleInit {
    */
   async runOnce(): Promise<number> {
     const batchSize = this.config.reconcileBatchSize;
-    const rows = await this.tokenBalanceRepository
+    const query = this.tokenBalanceRepository
       .createQueryBuilder('tb')
       .orderBy('tb.last_reconciled_at', 'ASC', 'NULLS FIRST')
-      .take(batchSize)
-      .getMany();
+      .take(batchSize);
+    // Only rooms read these balances. Without a relay a daily check is enough to
+    // keep them correct for launch.
+    if (!isRelayConfigured(this.config)) {
+      query.where(
+        '(tb.last_reconciled_at IS NULL OR tb.last_reconciled_at < :due)',
+        { due: new Date(Date.now() - IDLE_RECHECK_MS) },
+      );
+    }
+    const rows = await query.getMany();
 
     if (rows.length === 0) {
       return 0;
