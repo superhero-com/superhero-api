@@ -9,7 +9,7 @@ import { SocialGraphReconcileService } from './social-graph-reconcile.service';
 import { SocialGraphCatchupService } from './social-graph-catchup.service';
 import { SocialGraphQueryService } from './social-graph-query.service';
 import { SocialGraphSnapshotService } from './social-graph-snapshot.service';
-import { encodeGraphCursor } from './social-graph-reader';
+import { SocialGraphReader, encodeGraphCursor } from './social-graph-reader';
 import { DataSource } from 'typeorm';
 import {
   findPostgresBinDir,
@@ -958,6 +958,276 @@ const bin = findPostgresBinDir();
           delete process.env.SOCIAL_GRAPH_WORKER_ENABLED;
         else process.env.SOCIAL_GRAPH_WORKER_ENABLED = previous;
       }
+    });
+    describe('when the chain drops micro blocks', () => {
+      const previous = process.env.SOCIAL_GRAPH_WORKER_ENABLED;
+      let generation: { key: string; micros: string[] };
+      let top: { hash: string; height: number };
+      let headers: Record<string, { prevHash: string; prevKeyHash: string }>;
+      let txCounts: Record<string, number>;
+      let follows: string[];
+      let changed: jest.Mock;
+      let assertCanonical: jest.SpyInstance;
+      let worker: SocialGraphWorkerService;
+
+      const checkpoint = async () =>
+        (
+          await db.query(
+            `SELECT generation,state,synced_hash,sync_end_hash FROM social_graph_projection_scopes
+            WHERE contract=$1 ORDER BY generation DESC LIMIT 1`,
+            [scope.contract],
+          )
+        )[0];
+      const runUntilIdle = async () => {
+        for (let pass = 0; pass < 20; pass++)
+          if ((await worker.tick()) === 'idle') return;
+        throw new Error('Worker never became idle');
+      };
+      const closeOn = (micros: string[]) => {
+        generation.micros = micros;
+        top = { hash: 'kh_101', height: 101 };
+      };
+
+      beforeEach(async () => {
+        process.env.SOCIAL_GRAPH_WORKER_ENABLED = 'true';
+        await db.query(
+          `UPDATE social_graph_projection_scopes SET snapshot_hash='kh_100',snapshot_height=100,
+          synced_hash='kh_100',synced_height=100,notify_from_height=100 WHERE contract=$1`,
+          [scope.contract],
+        );
+        generation = { key: 'kh_100', micros: ['mh_1', 'mh_2', 'mh_3'] };
+        top = { hash: 'mh_3', height: 100 };
+        headers = Object.fromEntries(
+          ['kh_100', 'mh_1', 'mh_2'].map((prevHash, index) => [
+            `mh_${index + 1}`,
+            { prevHash, prevKeyHash: 'kh_100' },
+          ]),
+        );
+        txCounts = {};
+        follows = [];
+        const key = (height: number) =>
+          height === 100
+            ? { hash: generation.key, height }
+            : {
+                hash: 'kh_101',
+                height,
+                prevKeyHash: generation.key,
+                prevHash: generation.micros.at(-1) ?? generation.key,
+              };
+        const node: any = {
+          getTopHeader: async () => top,
+          getKeyBlockByHeight: async (height: number) => key(height),
+          getGenerationByHeight: async (height: number) => ({
+            keyBlock: key(height),
+            microBlocks: height === 100 ? generation.micros : [],
+          }),
+          getMicroBlockHeaderByHash: async (hash: string) => {
+            if (!headers[hash])
+              throw Object.assign(new Error('Block not found'), {
+                statusCode: 404,
+              });
+            return { height: 100, ...headers[hash] };
+          },
+          getMicroBlockTransactionsCountByHash: async (hash: string) => ({
+            count: txCounts[hash] ?? 1,
+          }),
+          getMicroBlockTransactionByHashAndIndex: async (
+            blockHash: string,
+            index: number,
+          ) => {
+            const hash = `${blockHash}/${index}`;
+            return {
+              hash,
+              blockHash,
+              blockHeight: 100,
+              tx: {
+                type: follows.includes(hash) ? 'ContractCallTx' : 'SpendTx',
+              },
+            };
+          },
+          getTransactionInfoByHash: async () => ({
+            callInfo: { returnType: 'ok', log: [] },
+          }),
+        };
+        const reader: any = new SocialGraphReader(node, scope as any);
+        reader.verifyIdentity = async () => undefined;
+        reader.decodeLogs = async () => [
+          { index: 0, name: 'Followed', changes: [edge] },
+        ];
+        reader.countsAt = async (address: string) => ({
+          followers: address === edge.to ? '1' : '0',
+          following: address === edge.from ? '1' : '0',
+          blocked: '0',
+        });
+        assertCanonical = jest.spyOn(reader, 'assertCanonical');
+        changed = jest.fn();
+        worker = new SocialGraphWorkerService(
+          db,
+          {
+            isConfigured: () => true,
+            getNode: () => node,
+            getReader: () => reader,
+          } as any,
+          new SocialGraphSnapshotService(db, service),
+          new SocialGraphCatchupService(db, service),
+          new SocialGraphReconcileService(db, service),
+          service,
+          new SocialGraphOutboxService(db, {
+            emitAsync: async () => [true],
+          } as any),
+          {} as any,
+          { changed } as any,
+        );
+      });
+      afterEach(() => {
+        if (previous === undefined)
+          delete process.env.SOCIAL_GRAPH_WORKER_ENABLED;
+        else process.env.SOCIAL_GRAPH_WORKER_ENABLED = previous;
+      });
+
+      it('continues from the surviving parent when no event is at stake', async () => {
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({ synced_hash: 'mh_3' });
+        expect(assertCanonical).toHaveBeenLastCalledWith('mh_3', '100');
+        closeOn(['mh_1']);
+        await expect(worker.tick()).resolves.toBe('progress');
+        expect(await checkpoint()).toEqual({
+          generation: '1',
+          state: 'ready',
+          synced_hash: 'mh_1',
+          sync_end_hash: null,
+        });
+        assertCanonical.mockClear();
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_101',
+        });
+        expect(assertCanonical).not.toHaveBeenCalledWith('kh_100', '100');
+        expect(changed).not.toHaveBeenCalled();
+      });
+
+      it('applies a follow from the block that replaced a dropped one', async () => {
+        await runUntilIdle();
+        headers.mh_fork = { prevHash: 'mh_1', prevKeyHash: 'kh_100' };
+        follows = ['mh_fork/1'];
+        closeOn(['mh_1', 'mh_fork']);
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_101',
+        });
+        expect(
+          await db.query(
+            'SELECT generation,from_address,to_address,kind FROM social_graph_projection_edges',
+          ),
+        ).toEqual([
+          {
+            generation: '1',
+            from_address: edge.from,
+            to_address: edge.to,
+            kind: 'follow',
+          },
+        ]);
+        expect(changed.mock.calls).toEqual([[scope, [edge.from, edge.to]]]);
+      });
+
+      it('falls back to the key block when the whole generation is dropped', async () => {
+        await runUntilIdle();
+        closeOn([]);
+        await worker.tick();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_100',
+        });
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_101',
+        });
+      });
+
+      it('rebuilds when an event was recorded at that height', async () => {
+        follows = ['mh_3/1'];
+        await runUntilIdle();
+        changed.mockClear();
+        closeOn(['mh_1', 'mh_2']);
+        await worker.tick();
+        expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
+        expect(changed).toHaveBeenCalledWith(scope);
+      });
+
+      it('rebuilds when the key block was replaced', async () => {
+        await runUntilIdle();
+        generation = { key: 'kh_fork', micros: ['mh_fork'] };
+        top = { hash: 'mh_fork', height: 100 };
+        await worker.tick();
+        expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
+      });
+
+      it('rebuilds when a key block checkpoint was replaced', async () => {
+        generation = { key: 'kh_fork', micros: [] };
+        top = { hash: 'kh_fork', height: 100 };
+        await worker.tick();
+        expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
+      });
+
+      it('rebuilds when the node forgot the dropped block', async () => {
+        await runUntilIdle();
+        closeOn(['mh_1', 'mh_2']);
+        delete headers.mh_3;
+        await worker.tick();
+        expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
+      });
+
+      it('keeps the checkpoint when the node fails during the walk back', async () => {
+        await runUntilIdle();
+        closeOn(['mh_1', 'mh_2']);
+        const dropped = headers.mh_3;
+        Object.defineProperty(headers, 'mh_3', {
+          configurable: true,
+          get: () => {
+            throw new Error('RPC unavailable');
+          },
+        });
+        await expect(worker.tick()).rejects.toThrow('RPC unavailable');
+        expect(await checkpoint()).toMatchObject({
+          state: 'ready',
+          synced_hash: 'mh_3',
+        });
+        Object.defineProperty(headers, 'mh_3', { value: dropped });
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_101',
+        });
+      });
+
+      it.each([
+        ['restarts the window', [], { state: 'ready', synced_hash: 'kh_100' }],
+        ['rebuilds', ['mh_3/5'], { state: 'rebuilding' }],
+      ])(
+        '%s when its end is dropped halfway, given applied events %j',
+        async (_, applied, expected) => {
+          follows = applied;
+          txCounts = { mh_3: 150 };
+          await worker.tick(); // opens the window up to mh_3
+          await worker.tick(); // applies its first page only
+          expect(await checkpoint()).toMatchObject({ sync_end_hash: 'mh_3' });
+          closeOn(['mh_1', 'mh_2']);
+          await expect(worker.tick()).resolves.toBe(
+            applied.length ? 'progress' : 'retry',
+          );
+          expect(await checkpoint()).toMatchObject(expected);
+          if (applied.length) return;
+          await runUntilIdle();
+          expect(await checkpoint()).toMatchObject({
+            generation: '1',
+            synced_hash: 'kh_101',
+            sync_end_hash: null,
+          });
+        },
+      );
     });
     it('queues only actual live follows and retries scoped delivery without replay duplication', async () => {
       await db.query(
