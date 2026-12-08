@@ -132,6 +132,40 @@ for (const key of ['contract_id', 'scope', 'direction', 'limit']) test(`backfill
   assert.ok(!queries.some(sql => sql.includes('SET cursor=$2')));
 });
 
+test('backfill stays idle until another generation closes, but never skips unfinished coverage', async () => {
+  // Eleven pages cover generations 0-9; a run reads at most ten.
+  let verified = 0, pages = 11, offline = false;
+  const state = { complete: false, covered_height: -1, from_height: null, target_height: null, cursor: null };
+  const db = { getRepository: () => ({}), query: async (sql, args) => {
+    if (sql.startsWith('SELECT')) return [{ ...state }];
+    if (sql.includes('SET complete=false,from_height')) Object.assign(state, { complete: false, from_height: args[1], target_height: args[2], cursor: args[3] });
+    if (sql.includes('SET cursor=$2')) Object.assign(state, { cursor: args[1], complete: args[2] },
+      args[2] && { covered_height: args[3], from_height: null, target_height: null });
+    return [];
+  } };
+  const network = { verify: async () => { verified++; }, bindings: () => ({ middleware: 'https://mdw.invalid/mdw' }),
+    json: async () => {
+      if (offline) throw new Error('offline');
+      pages--;
+      return { data: [], next: pages > 0 ? `/v3/contracts/logs?contract_id=ct_fixture&direction=forward&limit=100&scope=gen:0-9&cursor=${pages}` : null };
+    } };
+  const index = { assertNetwork: async () => {}, contracts: () => [{ $options: { address: 'ct_fixture' } }] };
+  const backfill = new ShortsBackfillService(db, network, index, {}, { changed: async () => {} });
+  await backfill.run(10, () => false);
+  assert.equal(state.complete, false); assert.ok(state.cursor);
+  // Neither the page limit nor a failure may mark the range covered.
+  offline = true; await assert.rejects(backfill.run(10, () => false), /offline/);
+  // The resumed range ends at 9, so the generation closed meanwhile needs another run.
+  offline = false; await backfill.run(11, () => false);
+  assert.equal(state.covered_height, 9);
+  await backfill.run(11, () => false);
+  assert.equal(state.covered_height, 10); assert.equal(verified, 4);
+  await backfill.run(11, () => false); await backfill.run(10, () => false);
+  assert.equal(verified, 4);
+  await backfill.run(12, () => false);
+  assert.equal(state.covered_height, 11); assert.equal(verified, 5);
+});
+
 test('update identity uses the verified release network rather than a testnet literal', () => {
   const { ShortsIndexService } = require('./shorts-index.service');
   for (const network of ['ae_uat', 'ae_mainnet']) {

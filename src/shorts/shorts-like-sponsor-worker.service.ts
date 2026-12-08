@@ -245,15 +245,20 @@ export class ShortsLikeSponsorWorker
       attempt.close();
     }
   }
-  /** Every spend extends a verified canonical prefix; a missing node response never releases it. */
-  private async verifyAnchor(
-    attempt: PublisherAttempt,
-  ): Promise<number | undefined> {
+  private async readAnchor(attempt: PublisherAttempt) {
     const anchor = await this.repository.call('anchor');
     attempt.check();
     if (anchor.quarantined && !this.config.recovery) return undefined;
     if (!Number.isSafeInteger(anchor.version) || anchor.version < 0)
       throw new Error('Invalid sponsor anchor version');
+    return anchor;
+  }
+  /** Every spend extends a verified canonical prefix; a missing node response never releases it. */
+  private async verifyAnchor(
+    attempt: PublisherAttempt,
+  ): Promise<number | undefined> {
+    const anchor = await this.readAnchor(attempt);
+    if (!anchor) return undefined;
     const job = anchor.job;
     if (!job) return anchor.version;
     const c = this.config;
@@ -275,7 +280,6 @@ export class ShortsLikeSponsorWorker
       outer.cost !== job.reserved_cost
     )
       throw new Error('Sponsor anchor journal changed');
-    let changed = false;
     if (job.status === 'expired') {
       const proof = await proveSponsoredLikeExpiry(
         this.node,
@@ -289,12 +293,7 @@ export class ShortsLikeSponsorWorker
         },
         job.expiry_proof,
       );
-      if (!proof) {
-        const block = await this.node.getKeyBlockByHeight(
-          job.expiry_proof.height,
-        );
-        changed = block.hash !== job.expiry_proof.blockHash;
-      } else return anchor.version;
+      if (proof) return anchor.version;
     } else {
       const observed = await observeSponsoredLike(
         this.node,
@@ -312,13 +311,10 @@ export class ShortsLikeSponsorWorker
         observed.result === job.result
       )
         return anchor.version;
-      const generation = await this.node.getGenerationByHeight(
-        Number(job.block_height),
-      );
-      changed = !generation.microBlocks.includes(job.block_hash);
     }
+    const canonical = await this.isAnchorCanonical(job);
     attempt.check();
-    if (changed)
+    if (!canonical)
       await this.repository.call('quarantine', {
         anchorVersion: anchor.version,
         reason: 'anchor_changed',
@@ -326,6 +322,29 @@ export class ShortsLikeSponsorWorker
     throw new Error(
       'Sponsor canonical prefix is unresolved; new signatures are blocked',
     );
+  }
+  private async isAnchorCanonical(job: any): Promise<boolean> {
+    if (job.status === 'expired') {
+      const { height, blockHash } = job.expiry_proof;
+      const block = await this.node.getKeyBlockByHeight(height);
+      return block.hash === blockHash;
+    }
+    const generation = await this.node.getGenerationByHeight(
+      Number(job.block_height),
+    );
+    return generation.microBlocks.includes(job.block_hash);
+  }
+  /** Every tick must notice a settled Like leaving the chain: quarantine is what
+   * keeps other payouts off its nonce. This never authorizes a spend; verifyAnchor
+   * still runs before anything is reserved, signed, broadcast or settled. */
+  private async checkAnchorBlock(
+    attempt: PublisherAttempt,
+  ): Promise<number | undefined> {
+    const anchor = await this.readAnchor(attempt);
+    if (!anchor?.job) return anchor?.version;
+    const canonical = await this.isAnchorCanonical(anchor.job);
+    attempt.check();
+    return canonical ? anchor.version : this.verifyAnchor(attempt);
   }
   async finishRecovery() {
     if (!this.config.recovery)
@@ -361,7 +380,7 @@ export class ShortsLikeSponsorWorker
     try {
       attempt.check();
       const began = performance.now();
-      anchorVersion = await this.verifyAnchor(attempt);
+      anchorVersion = await this.checkAnchorBlock(attempt);
       if (anchorVersion === undefined) return;
       job = await this.repository.call(
         c.recovery ? 'claim_recovery' : 'claim',
@@ -371,6 +390,12 @@ export class ShortsLikeSponsorWorker
       if (c.recovery && !job.raw_outer)
         throw new Error('Recovery never creates new signatures');
       attempt.lease(began, 60000);
+      // A signed Like proves the anchor again before it is settled, expired or rebroadcast.
+      if (!job.raw_outer) {
+        anchorVersion = await this.verifyAnchor(attempt);
+        if (anchorVersion === undefined)
+          throw new Error('Sponsor quarantined after claim');
+      }
       const policy = await this.verify();
       attempt.check();
       const expected = {
