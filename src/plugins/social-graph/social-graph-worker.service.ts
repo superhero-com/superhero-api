@@ -124,6 +124,22 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
     this.unsubscribers = [];
   }
 
+  /** Nearly every key block drops the last micro block or two. Without graph events
+   * in them the stored graph is still right, so only the checkpoint moves. */
+  private async rewind(
+    scope: ProjectionScope,
+  ): Promise<'progress' | 'retry' | undefined> {
+    const start = await this.projection.eventFreeCheckpoint(scope);
+    if (!start) return undefined;
+    const hash = await new SocialGraphNodeStream(
+      this.graph.getNode(),
+    ).canonicalAncestor(start);
+    if (!hash || !(await this.projection.rewind(scope, start.hash, hash)))
+      return undefined;
+    // Unmoved: the window's end was dropped, or node replicas disagree. Back off briefly.
+    return hash === start.hash ? 'retry' : 'progress';
+  }
+
   async tick(): Promise<'idle' | 'progress' | 'retry'> {
     if (
       process.env.SOCIAL_GRAPH_WORKER_ENABLED === 'false' ||
@@ -164,21 +180,17 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
         await this.gateway.changed(scope);
         return 'progress';
       }
-      await reader.assertCanonical(
-        latest.snapshot_hash,
-        latest.snapshot_height,
-      );
-      if (latest.synced_hash)
-        await reader.assertCanonical(latest.synced_hash, latest.synced_height);
+      // The checkpoint descends from the snapshot, so it vouches for both.
+      const start = {
+        hash: latest.synced_hash ?? latest.snapshot_hash,
+        height: latest.synced_height ?? latest.snapshot_height,
+      };
+      await reader.assertCanonical(start.hash, start.height);
       if (latest.state === 'importing') {
         await this.snapshots.step(scope, reader);
         return 'progress';
       }
       const stream = new SocialGraphNodeStream(node);
-      const start = {
-        hash: latest.synced_hash ?? latest.snapshot_hash,
-        height: latest.synced_height ?? latest.snapshot_height,
-      };
       if (latest.sync_end_height == null) {
         const top = await node.getTopHeader();
         if (BigInt(top.height) < BigInt(start.height))
@@ -262,6 +274,8 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
           (error instanceof Error &&
             error.message === 'Snapshot is no longer canonical'))
       ) {
+        const rewound = await this.rewind(scope);
+        if (rewound) return rewound;
         await this.projection.invalidateAfterReorg(scope);
         await this.gateway.changed(scope);
         return 'progress';
