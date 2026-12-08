@@ -1,6 +1,7 @@
 import {
   ACTIVE_NETWORK,
   WEB_SOCKET_CHANNELS,
+  WEB_SOCKET_RECONNECT_TIMEOUT,
   WEB_SOCKET_SUBSCRIBE,
   WEB_SOCKET_UNSUBSCRIBE,
 } from '@/configs';
@@ -77,7 +78,10 @@ describe('WebSocketService', () => {
   });
 
   it('should initialize WebSocket connection on creation', () => {
-    expect(WebSocket).toHaveBeenCalledWith(ACTIVE_NETWORK.websocketUrl);
+    expect(WebSocket).toHaveBeenCalledWith(
+      ACTIVE_NETWORK.websocketUrl,
+      expect.anything(),
+    );
     expect(mockWsClient.on).toHaveBeenCalledWith('open', expect.any(Function));
   });
   it('keeps node block notifications separate from middleware consumers before and after reconnect', async () => {
@@ -160,11 +164,60 @@ describe('WebSocketService', () => {
     );
   });
 
-  it('should handle WebSocket close event and attempt reconnection', () => {
-    service.isWsConnected = true;
-    (service as any).handleWebsocketClose();
-    expect(service.isWsConnected).toBe(false);
-    expect(WebSocket).toHaveBeenCalledWith(ACTIVE_NETWORK.websocketUrl);
+  describe('after the connection closes', () => {
+    let reconnecting: WebSocketService;
+
+    const emit = (event: string, data?: string) => eventListeners[event](data);
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      reconnecting = new WebSocketService();
+      (WebSocket as any).mockClear();
+    });
+
+    afterEach(() => {
+      reconnecting.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('reconnects at once, then every 2 s until a pong proves the connection', () => {
+      emit('close');
+      expect(reconnecting.isConnected()).toBe(false);
+      jest.advanceTimersByTime(0);
+      expect(WebSocket).toHaveBeenCalledTimes(1);
+
+      for (const attempts of [2, 3]) {
+        // A rejected connection still opens first.
+        emit('open');
+        emit('close');
+        jest.advanceTimersByTime(1999);
+        expect(WebSocket).toHaveBeenCalledTimes(attempts - 1);
+        jest.advanceTimersByTime(1);
+        expect(WebSocket).toHaveBeenCalledTimes(attempts);
+      }
+
+      emit('pong', JSON.stringify({ payload: { id: genUuid() } }));
+      emit('close');
+      jest.advanceTimersByTime(0);
+      expect(WebSocket).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not reconnect after shutdown', () => {
+      emit('close');
+      reconnecting.onModuleDestroy();
+      jest.advanceTimersByTime(60_000);
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+
+    it('does not report connected when a failed setup is retried on a closed socket', () => {
+      reconnecting.subscribeForConnection(() => {
+        throw new Error('setup failed');
+      });
+      emit('open');
+      reconnecting.disconnect();
+      jest.advanceTimersByTime(WEB_SOCKET_RECONNECT_TIMEOUT);
+      expect(reconnecting.isConnected()).toBe(false);
+    });
   });
 
   it('should subscribe to a channel and return an unsubscribe function', () => {

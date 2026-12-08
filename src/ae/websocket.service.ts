@@ -21,6 +21,10 @@ import {
 import { Cron } from '@nestjs/schedule';
 import { CronExpression } from '@nestjs/schedule';
 
+// Short and flat, not a growing backoff: live events sent while we are
+// disconnected, such as incoming transfers, are lost.
+const RECONNECT_DELAY_MS = 2000;
+
 type PingI = {
   id: string;
   timestamp: number;
@@ -33,7 +37,8 @@ export class WebSocketService implements OnModuleDestroy {
   subscribersQueue: IMiddlewareWebSocketSubscriptionMessage[] = [];
   isWsConnected = false;
   reconnectInterval: NodeJS.Timeout;
-  private openPollInterval?: NodeJS.Timeout;
+  private reconnectTimer?: NodeJS.Timeout;
+  private reconnectAtOnce = true;
   private readonly subscriptionRequests = new Map<
     string,
     IMiddlewareWebSocketSubscriptionMessage
@@ -61,22 +66,7 @@ export class WebSocketService implements OnModuleDestroy {
     this.setupReconnectionCheck();
   }
 
-  async handleWebsocketOpen() {
-    await new Promise((resolve) => {
-      // Tracked on the instance (not a bare local) so `onModuleDestroy` can
-      // clear it even if the socket never reaches OPEN (e.g. no network
-      // access in a test/CI environment) — otherwise this polls forever and
-      // keeps the process alive. `.unref()` so it never blocks exit either way.
-      this.openPollInterval = setInterval(() => {
-        if (this.wsClient.readyState === WebSocket.OPEN) {
-          clearInterval(this.openPollInterval);
-          this.openPollInterval = undefined;
-          resolve(true);
-        }
-      }, 100);
-      this.openPollInterval.unref?.();
-    });
-
+  handleWebsocketOpen() {
     this.isWsConnected = true;
     try {
       this.subscribersQueue.forEach((message) => {
@@ -85,7 +75,8 @@ export class WebSocketService implements OnModuleDestroy {
       this.connectionSubscribers.forEach((callback) => callback());
     } catch (error) {
       const timer = setTimeout(() => {
-        this.handleWebsocketOpen();
+        // If the socket dropped meanwhile, the next open event does this.
+        if (this.isWsConnected) this.handleWebsocketOpen();
       }, WEB_SOCKET_RECONNECT_TIMEOUT);
       timer.unref?.();
     }
@@ -93,7 +84,10 @@ export class WebSocketService implements OnModuleDestroy {
 
   private handleWebsocketClose() {
     this.isWsConnected = false;
-    this.reconnect();
+    const delay = this.reconnectAtOnce ? 0 : RECONNECT_DELAY_MS;
+    this.reconnectAtOnce = false;
+    this.reconnectTimer = setTimeout(() => this.reconnect(), delay);
+    this.reconnectTimer.unref?.();
   }
 
   isConnected(): boolean {
@@ -288,6 +282,7 @@ export class WebSocketService implements OnModuleDestroy {
 
   disconnect() {
     this.isWsConnected = false;
+    clearTimeout(this.reconnectTimer);
     try {
       if (this.wsClient?.readyState === WebSocket.OPEN) {
         this.subscribersQueue.forEach((message) => {
@@ -300,6 +295,8 @@ export class WebSocketService implements OnModuleDestroy {
       this.logger.debug('disconnect error (safe to ignore)', error);
     } finally {
       this.wsClient?.removeAllListeners();
+      // Closing a socket mid-handshake emits 'error', fatal without a listener.
+      this.wsClient?.on('error', () => undefined);
       this.wsClient?.close();
     }
   }
@@ -309,12 +306,16 @@ export class WebSocketService implements OnModuleDestroy {
       this.disconnect();
     }
 
-    this.wsClient = new WebSocket(url);
+    this.wsClient = new WebSocket(url, {
+      handshakeTimeout: WEB_SOCKET_RECONNECT_TIMEOUT,
+    });
     this.wsClient.on('error', (err) => this.logger.error('ws error', err));
     this.wsClient.on('open', this.boundOpen);
     this.wsClient.on('close', this.boundClose);
     this.wsClient.on('message', this.boundMessage);
     this.wsClient.on('pong', (data: any) => {
+      // The middleware rejects after 'open', so only a pong proves it kept us.
+      this.reconnectAtOnce = true;
       try {
         const parsedData = JSON.parse(data.toString());
         const pingId = parsedData?.payload?.id;
@@ -333,10 +334,6 @@ export class WebSocketService implements OnModuleDestroy {
 
   onModuleDestroy() {
     clearInterval(this.reconnectInterval);
-    if (this.openPollInterval) {
-      clearInterval(this.openPollInterval);
-      this.openPollInterval = undefined;
-    }
     this.disconnect();
   }
 
