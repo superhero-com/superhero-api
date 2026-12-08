@@ -145,7 +145,11 @@ d('GET /posts?followed_by (integration)', () => {
         {
           provide: SocialGraphService,
           useValue: new SocialGraphService(
-            { sdk: { getContext: () => ({ onNode: {} }) } } as any,
+            {
+              sdk: {
+                getContext: () => ({ onNode: { $host: 'http://localhost' } }),
+              },
+            } as any,
             new SocialGraphQueryService(ds),
           ),
         },

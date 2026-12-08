@@ -8,7 +8,6 @@ import {
 import { WebSocketService } from '@/ae/websocket.service';
 import { SocialGraphGateway } from './social-graph.gateway';
 import { DataSource } from 'typeorm';
-import { AeSdkService } from '@/ae/ae-sdk.service';
 import { SocialGraphService } from './social-graph.service';
 import { SocialGraphSnapshotService } from './social-graph-snapshot.service';
 import { SocialGraphCatchupService } from './social-graph-catchup.service';
@@ -36,7 +35,6 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
   private unsubscribers: (() => void)[] = [];
   constructor(
     private readonly db: DataSource,
-    private readonly ae: AeSdkService,
     private readonly graph: SocialGraphService,
     private readonly snapshots: SocialGraphSnapshotService,
     private readonly catchup: SocialGraphCatchupService,
@@ -140,6 +138,7 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
     let locked = false;
     let lockName: string | undefined;
     try {
+      const node = this.graph.getNode();
       const reader = this.graph.getReader();
       await reader.verifyIdentity();
       lockName = `social-graph:${reader.identity.network}:${reader.identity.contract}`;
@@ -175,13 +174,13 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
         await this.snapshots.step(scope, reader);
         return 'progress';
       }
-      const stream = new SocialGraphNodeStream(this.ae.sdk.getContext().onNode);
+      const stream = new SocialGraphNodeStream(node);
       const start = {
         hash: latest.synced_hash ?? latest.snapshot_hash,
         height: latest.synced_height ?? latest.snapshot_height,
       };
       if (latest.sync_end_height == null) {
-        const top = await this.ae.sdk.getContext().onNode.getTopHeader();
+        const top = await node.getTopHeader();
         if (BigInt(top.height) < BigInt(start.height))
           throw new GraphReorgError('Node tip moved behind the checkpoint');
         if (top.hash === start.hash) {
@@ -194,9 +193,7 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
             hint.height >= Number(start.height) &&
             hint.expires > Date.now()
           ) {
-            const generation = await this.ae.sdk
-              .getContext()
-              .onNode.getGenerationByHeight(hint.height);
+            const generation = await node.getGenerationByHeight(hint.height);
             const startIndex = generation.microBlocks.indexOf(
               start.hash as any,
             );

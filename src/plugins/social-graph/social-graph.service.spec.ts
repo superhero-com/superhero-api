@@ -19,7 +19,9 @@ describe('Social graph selection', () => {
   });
   const create = () =>
     new SocialGraphService(
-      { sdk: { getContext: () => ({ onNode: {} }) } } as any,
+      {
+        sdk: { getContext: () => ({ onNode: { $host: 'http://localhost' } }) },
+      } as any,
       {} as any,
     );
   it('stays disabled without a contract or with incomplete network configuration', async () => {
@@ -115,7 +117,6 @@ describe('Social graph selection', () => {
     const graph = { isConfigured: () => false };
     const worker = new SocialGraphWorkerService(
       db as any,
-      {} as any,
       graph as any,
       {} as any,
       {} as any,
