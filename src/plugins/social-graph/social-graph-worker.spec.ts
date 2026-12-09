@@ -21,7 +21,6 @@ describe('Social graph event-driven scheduling', () => {
     };
     worker = new SocialGraphWorkerService(
       {} as any,
-      {} as any,
       { isConfigured: () => true } as any,
       {} as any,
       {} as any,

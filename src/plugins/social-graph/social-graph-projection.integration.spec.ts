@@ -775,8 +775,11 @@ const bin = findPostgresBinDir();
       };
       const worker = new SocialGraphWorkerService(
         db,
-        {} as any,
-        { isConfigured: () => true, getReader: () => reader } as any,
+        {
+          isConfigured: () => true,
+          getNode: () => ({}),
+          getReader: () => reader,
+        } as any,
         {} as any,
         {} as any,
         {} as any,
@@ -883,8 +886,11 @@ const bin = findPostgresBinDir();
         const make = () =>
           new SocialGraphWorkerService(
             db,
-            { sdk: { getContext: () => ({ onNode: node }) } } as any,
-            { isConfigured: () => true, getReader: () => reader } as any,
+            {
+              isConfigured: () => true,
+              getNode: () => node,
+              getReader: () => reader,
+            } as any,
             new SocialGraphSnapshotService(db, service),
             new SocialGraphCatchupService(db, service),
             new SocialGraphReconcileService(db, service),
