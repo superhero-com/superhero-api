@@ -1,17 +1,19 @@
-import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleInit, Type } from '@nestjs/common';
 import { MODULE_CONFIG_TOKEN } from './bull-board.constants';
-import { BullMetadataAccessor } from '@nestjs/bull/dist/bull-metadata.accessor';
-import { DiscoveryService, ModuleRef } from '@nestjs/core';
+import { DiscoveryService, ModuleRef, Reflector } from '@nestjs/core';
 import { InstanceWrapper } from '@nestjs/core/injector/instance-wrapper';
 import { getQueueToken } from '@nestjs/bull';
 import { Queue } from 'bull';
-import { NO_QUEUE_FOUND } from '@nestjs/bull/dist/bull.messages';
 import { BullAdapter } from '@bull-board/api/bullAdapter';
 import {
   BullAdapterOptions,
   BullBoardModuleConfig,
   QueueConfig,
 } from './interfaces/config.interfaces';
+
+// Where `@Processor()` keeps its queue options. @nestjs/bull 12 no longer
+// exports the accessor that read it.
+const BULL_QUEUE_METADATA = 'bull:module_queue';
 
 @Injectable()
 export class BullBoardService implements OnModuleInit {
@@ -22,7 +24,7 @@ export class BullBoardService implements OnModuleInit {
     private readonly moduleConfig: BullBoardModuleConfig,
     private readonly moduleRef: ModuleRef,
     private readonly discoveryService: DiscoveryService,
-    private readonly metadataAccessor: BullMetadataAccessor,
+    private readonly reflector: Reflector,
   ) {}
 
   onModuleInit() {
@@ -74,7 +76,7 @@ export class BullBoardService implements OnModuleInit {
     const providers: InstanceWrapper[] = this.discoveryService
       .getProviders()
       .filter((wrapper: InstanceWrapper) =>
-        this.metadataAccessor.isQueueComponent(
+        this.isQueueComponent(
           // NOTE: Regarding the ternary statement below,
           // - The condition `!wrapper.metatype` is because when we use `useValue`
           // the value of `wrapper.metatype` will be `null`.
@@ -95,15 +97,22 @@ export class BullBoardService implements OnModuleInit {
 
     return providers.map((wrapper: InstanceWrapper) => {
       const { instance, metatype } = wrapper;
-      const { name: queueName } =
-        this.metadataAccessor.getQueueComponentMetadata(
-          // NOTE: We are relying on `instance.constructor` to properly support
-          // `useValue` and `useFactory` providers besides `useClass`.
-          instance.constructor || metatype,
-        );
+      const { name: queueName } = this.getQueueComponentMetadata(
+        // NOTE: We are relying on `instance.constructor` to properly support
+        // `useValue` and `useFactory` providers besides `useClass`.
+        instance.constructor || metatype,
+      );
 
       return this.getQueue(queueName);
     });
+  }
+
+  private isQueueComponent(target: Type | undefined): boolean {
+    return !!target && !!this.getQueueComponentMetadata(target);
+  }
+
+  private getQueueComponentMetadata(target: Type): { name?: string } {
+    return this.reflector.get(BULL_QUEUE_METADATA, target);
   }
 
   private getQueue(queueName: string): Queue {
@@ -112,7 +121,11 @@ export class BullBoardService implements OnModuleInit {
         strict: false,
       });
     } catch (err) {
-      this.logger.error(NO_QUEUE_FOUND(queueName));
+      this.logger.error(
+        queueName
+          ? `No Queue was found with the given name (${queueName}). Check your configuration.`
+          : 'No Queue was found. Check your configuration.',
+      );
       throw err;
     }
   }

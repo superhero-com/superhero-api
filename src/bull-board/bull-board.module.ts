@@ -1,7 +1,6 @@
 import { createBullBoard } from '@bull-board/api';
 import { ExpressAdapter } from '@bull-board/express';
 import { BullModule } from '@nestjs/bull';
-import { BullMetadataAccessor } from '@nestjs/bull/dist/bull-metadata.accessor';
 import { DynamicModule, Logger, Module } from '@nestjs/common';
 import { ApplicationConfig, DiscoveryModule } from '@nestjs/core';
 import {
@@ -58,7 +57,6 @@ export class BullBoardModule {
           inject: [ApplicationConfig],
         },
         BullBoardService,
-        BullMetadataAccessor,
       ],
       imports: [BullModule, DiscoveryModule],
     };

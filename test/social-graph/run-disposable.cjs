@@ -42,6 +42,7 @@ const { findPostgresBinDir, startPostgres } = require('../reward-e2e/postgres');
     child = spawn(
       process.execPath,
       [
+        '--experimental-vm-modules',
         require.resolve('jest/bin/jest'),
         '--runInBand',
         'src/plugins/social-graph',

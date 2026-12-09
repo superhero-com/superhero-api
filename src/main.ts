@@ -16,6 +16,7 @@ import {
 } from './configs/allowed-origins';
 import { resolveTrustProxyValue } from './configs/trust-proxy';
 import { registerProcessGuards } from './process-guards';
+import { registerRootNotFoundHandler } from './root-not-found';
 import {
   JOURNEY_INGEST_PATH,
   journeyIngestBodyHandlers,
@@ -130,6 +131,8 @@ async function bootstrap() {
   // a graceful shutdown — they leak until the process is force-killed.
   app.enableShutdownHooks();
 
+  await app.init();
+  registerRootNotFoundHandler(app);
   await app.listen(process.env.APP_PORT ?? 3000);
 }
 
