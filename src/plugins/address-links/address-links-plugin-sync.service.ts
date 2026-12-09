@@ -262,7 +262,7 @@ export class AddressLinksPluginSyncService extends BasePluginSyncService {
   private async ensureAccount(address: string): Promise<void> {
     const exists = await this.accountRepo.findOne({
       where: { address },
-      select: ['address'],
+      select: { address: true },
     });
     if (!exists) {
       this.logger.log(`Creating account row for ${address}`);

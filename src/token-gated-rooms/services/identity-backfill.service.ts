@@ -153,7 +153,7 @@ export class IdentityBackfillService implements OnApplicationBootstrap {
   ): Promise<Map<string, string | undefined>> {
     const accounts = await this.accountRepo.find({
       where: addresses.map((address) => ({ address })),
-      select: ['address', 'links'],
+      select: { address: true, links: true },
     });
     const provider = this.identityService.provider;
     const map = new Map<string, string | undefined>();

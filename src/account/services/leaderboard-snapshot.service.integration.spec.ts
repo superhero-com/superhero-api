@@ -270,7 +270,7 @@ d('LeaderboardSnapshotService (integration)', () => {
         .mockImplementation(async function (
           this: EntityManager,
           sql: string,
-          params?: any[],
+          params?: Parameters<EntityManager['query']>[1],
         ) {
           const rows = await query.call(this, sql, params);
           if (!landed && sql.includes('per_block')) {

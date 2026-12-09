@@ -22,7 +22,6 @@ export class ProfileMediaDatabase
   ) {
     super({
       ...source.options,
-      name: 'profile-media',
       entities: [],
       migrations: [],
       subscribers: [],

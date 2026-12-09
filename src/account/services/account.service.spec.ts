@@ -166,7 +166,7 @@ describe('AccountService', () => {
 
       expect(accountRepository.find).toHaveBeenCalledWith({
         where: { address: expect.anything() },
-        select: ['address', 'chain_name'],
+        select: { address: true, chain_name: true },
       });
       expect(result).toEqual({
         [ADDR_A]: 'alice.chain',

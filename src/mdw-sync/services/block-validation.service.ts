@@ -131,7 +131,7 @@ export class BlockValidationService {
           block_height: blockHeight,
           hash: Not(In(refetchedTxHashes)),
         },
-        select: ['hash'], // Only select hash field to minimize memory usage
+        select: { hash: true }, // Only select hash field to minimize memory usage
       });
       const transactionsToRemove = storedTxs.map((tx) => tx.hash);
 
