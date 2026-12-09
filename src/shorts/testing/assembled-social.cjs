@@ -58,7 +58,8 @@ exports.socialRuntime = async db => {
   const { SocialGraphGateway } = runtimeRequire('../../plugins/social-graph/social-graph.gateway');
   const { ProfileReadService } = runtimeRequire('../../profile/services/profile-read.service');
   const queries = new SocialGraphQueryService(db);
-  const service = new SocialGraphService({ sdk: { getContext: () => ({ onNode: node }) } }, queries);
+  const service = new SocialGraphService({}, queries);
+  service.getNode = () => node;
   const reader = service.getReader();
   // Keep bytecode/network verification real. Only chain dry-run results are
   // supplied here, as in the Shorts chain fixture. SQL query services stay real.
