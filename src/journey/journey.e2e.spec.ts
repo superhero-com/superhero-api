@@ -43,6 +43,7 @@ import {
   journeyIngestBodyHandlers,
 } from './journey-body-parser';
 import { JourneyIngestBuffer } from './journey-ingest.buffer';
+import { ENTRY_PAGES_LIMIT } from './journey-paths';
 import { JourneyQueryService } from './journey-query.service';
 import { resolveJourneyRange } from './journey-range';
 import { JourneyRateLimiter } from './journey-rate-limiter';
@@ -506,6 +507,252 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
     });
   });
 
+  describe('entry paths', () => {
+    const range = resolveJourneyRange(
+      '2026-10-01',
+      '2026-10-30',
+      new Date('2026-10-30T12:00:00Z'),
+    );
+
+    /** `count` visits through `pages`, each on its own id starting with `tag`. */
+    const visits = (tag: string, count: number, ...pages: string[]) =>
+      Array.from({ length: count }, (_, k) =>
+        pages.map((page, i): [string, string, string, string] => [
+          `${tag}-${String(k).padStart(4, '0')}-4000-8000-000000000000`,
+          'page_view',
+          page,
+          `2026-10-12T10:0${i}:00Z`,
+        ]),
+      ).flat();
+
+    it('splits visits on a 30 minute gap and follows each entry', async () => {
+      await insert([
+        // A visit 1: / -> /trends -> /trends/tokens/:tokenName
+        [A, 'page_view', '/', '2026-10-10T10:00:00Z'],
+        [A, 'page_view', '/trends', '2026-10-10T10:01:00Z'],
+        [A, 'page_view', '/trends/tokens/:tokenName', '2026-10-10T10:02:00Z'],
+        // Not a page view: never part of a path.
+        [A, 'token_view', '/trends/tokens/:tokenName', '2026-10-10T10:02:00Z'],
+        // A visit 2 after a 2 h gap: /users/:address, ends.
+        [A, 'page_view', '/users/:address', '2026-10-10T12:05:00Z'],
+        // B: / -> /trends -> ends
+        [B, 'page_view', '/', '2026-10-11T09:00:00Z'],
+        [B, 'page_view', '/trends', '2026-10-11T09:03:00Z'],
+        // C: / only
+        [C, 'page_view', '/', '2026-10-11T11:00:00Z'],
+        // D: outside the range
+        [D, 'page_view', '/', '2026-10-31T01:00:00Z'],
+      ]);
+
+      const all = await queries.getPaths(range, 3, null);
+      expect(all.visits).toBe(4);
+      expect(all.entries).toEqual([
+        { page: '/', visits: 3 },
+        { page: '/users/:address', visits: 1 },
+      ]);
+      const node = (id: string) => all.nodes.find((n) => n.id === id);
+      expect(node('1:/')).toMatchObject({ visits: 3, ended: 1 });
+      expect(node('2:/trends')).toMatchObject({ visits: 2, ended: 1 });
+      expect(node('3:/trends/tokens/:tokenName')).toMatchObject({
+        visits: 1,
+        ended: 1,
+      });
+      expect(node('1:/users/:address')).toMatchObject({ visits: 1, ended: 1 });
+      expect(all.links).toEqual([
+        { source: '1:/', target: '2:/trends', visits: 2 },
+        {
+          source: '2:/trends',
+          target: '3:/trends/tokens/:tokenName',
+          visits: 1,
+        },
+      ]);
+
+      // Two steps: A's visit went on past step 2, so it did not end there.
+      const short = await queries.getPaths(range, 2, null);
+      expect(short.nodes.find((n) => n.id === '2:/trends')).toMatchObject({
+        visits: 2,
+        ended: 1,
+      });
+
+      const fromProfile = await queries.getPaths(range, 3, '/users/:address');
+      expect(fromProfile.visits).toBe(1);
+      expect(fromProfile.nodes.map((n) => n.id)).toEqual(['1:/users/:address']);
+      // The entry list still covers every entry page.
+      expect(fromProfile.entries).toHaveLength(2);
+      expect(fromProfile).toMatchObject({
+        allVisits: 1,
+        onePageVisits: 1,
+        pctOnePage: 100,
+      });
+
+      // One-page visits: C (/ only) and A's /users/:address visit.
+      expect(all).toMatchObject({
+        skipOnePage: false,
+        allVisits: 4,
+        onePageVisits: 2,
+        pctOnePage: 50,
+      });
+      const skipped = await queries.getPaths(range, 3, null, true);
+      expect(skipped).toMatchObject({
+        skipOnePage: true,
+        visits: 2,
+        allVisits: 4,
+        onePageVisits: 2,
+      });
+      expect(skipped.visits).toBe(skipped.allVisits - skipped.onePageVisits);
+      expect(skipped.nodes.find((n) => n.id === '1:/')).toMatchObject({
+        visits: 2,
+        ended: 0,
+      });
+      expect(skipped.nodes.some((n) => n.page === '/users/:address')).toBe(
+        false,
+      );
+      // The picker counts only visits that went on, and drops pages with none.
+      expect(skipped.entries).toEqual([{ page: '/', visits: 2 }]);
+
+      // Both filters, as the dashboard asks after a click on an entry page.
+      // The summary still counts every visit from that entry.
+      const fromRoot = await queries.getPaths(range, 3, '/', true);
+      expect(fromRoot).toMatchObject({
+        visits: 2,
+        allVisits: 3,
+        onePageVisits: 1,
+        pctOnePage: 33.3,
+      });
+      expect(fromRoot.entries).toEqual([{ page: '/', visits: 2 }]);
+      // No visit from /users/:address went on: an empty graph, and the
+      // picker leaves the page out.
+      const profileOnly = await queries.getPaths(
+        range,
+        3,
+        '/users/:address',
+        true,
+      );
+      expect(profileOnly).toMatchObject({
+        visits: 0,
+        nodes: [],
+        allVisits: 1,
+        onePageVisits: 1,
+      });
+      expect(profileOnly.entries).toEqual([{ page: '/', visits: 2 }]);
+    });
+
+    // A reload starts a new journey id, so the same page twice in a row is a
+    // move between two pages of one route, such as two posts.
+    it('counts two pages of one route in a row as two steps', async () => {
+      await insert([
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:00Z'],
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:10Z'],
+        [B, 'page_view', '/post/:slug', '2026-10-10T11:00:00Z'],
+      ]);
+      const report = await queries.getPaths(range, 2, null, true);
+      expect(report).toMatchObject({
+        visits: 1,
+        allVisits: 2,
+        onePageVisits: 1,
+      });
+      expect(report.links).toEqual([
+        { source: '1:/post/:slug', target: '2:/post/:slug', visits: 1 },
+      ]);
+    });
+
+    it('starts a new visit only after a gap of more than 30 minutes', async () => {
+      await insert([
+        [A, 'page_view', '/', '2026-10-10T10:00:00Z'],
+        [A, 'page_view', '/trends', '2026-10-10T10:30:00Z'],
+        [B, 'page_view', '/', '2026-10-10T10:00:00Z'],
+        [B, 'page_view', '/trends', '2026-10-10T10:30:00.001Z'],
+      ]);
+      const report = await queries.getPaths(range, 2, null);
+      expect(report.allVisits).toBe(3);
+      expect(report.links).toEqual([
+        { source: '1:/', target: '2:/trends', visits: 1 },
+      ]);
+    });
+
+    it('picks the top pages of a step after the entry filter', async () => {
+      // From /x, step 2 is /p1 (7 visits) down to /p7 (1). From /y, /p7 is
+      // the most common step 2 page overall.
+      const rows = [1, 2, 3, 4, 5, 6, 7].flatMap((i) =>
+        visits(`1000000${i}`, 8 - i, '/x', `/p${i}`),
+      );
+      await insert([...rows, ...visits('20000000', 10, '/y', '/p7')]);
+      const report = await queries.getPaths(range, 2, '/x');
+      expect(
+        report.nodes.filter((n) => n.step === 2).map((n) => [n.page, n.visits]),
+      ).toEqual([
+        ['/p1', 7],
+        ['/p2', 6],
+        ['/p3', 5],
+        ['/p4', 4],
+        ['/p5', 3],
+        ['/p6', 2],
+        ['Other pages', 1],
+      ]);
+    });
+
+    it('picks the top entry pages after hiding one-page visits', async () => {
+      // /solo is the most common entry, but none of its visits go on.
+      const rows = [1, 2, 3, 4, 5, 6, 7].flatMap((i) =>
+        visits(`1000000${i}`, 8 - i, `/e${i}`, '/next'),
+      );
+      await insert([...rows, ...visits('20000000', 10, '/solo')]);
+      const report = await queries.getPaths(range, 2, null, true);
+      expect(
+        report.nodes.filter((n) => n.step === 1).map((n) => [n.page, n.visits]),
+      ).toEqual([
+        ['/e1', 7],
+        ['/e2', 6],
+        ['/e3', 5],
+        ['/e4', 4],
+        ['/e5', 3],
+        ['/e6', 2],
+        ['Other pages', 1],
+      ]);
+    });
+
+    it('lists the most visited entry pages up to the limit and counts every visit', async () => {
+      // One more entry page than the list holds. /z sorts last by name but has
+      // the most visits, so it must lead.
+      const rows = Array.from({ length: ENTRY_PAGES_LIMIT }, (_, i) =>
+        visits(
+          `3${String(i).padStart(7, '0')}`,
+          1,
+          `/e${String(i).padStart(2, '0')}`,
+        ),
+      ).flat();
+      await insert([...rows, ...visits('40000000', 2, '/z')]);
+      const report = await queries.getPaths(range, 2, null);
+      expect(report.entries).toHaveLength(ENTRY_PAGES_LIMIT);
+      expect(report.entries[0]).toEqual({ page: '/z', visits: 2 });
+      expect(report.entries.map((e) => e.page)).not.toContain(
+        `/e${ENTRY_PAGES_LIMIT - 1}`,
+      );
+      expect(report).toMatchObject({
+        allVisits: ENTRY_PAGES_LIMIT + 2,
+        onePageVisits: ENTRY_PAGES_LIMIT + 2,
+      });
+    });
+
+    it('groups pages past the top ones per step as Other pages', async () => {
+      const rows: [string, string, string, string][] = [];
+      const pages = ['/a', '/b', '/c', '/d', '/e', '/f', '/g', '/h'];
+      pages.forEach((page, i) => {
+        // /a gets 8 visits, /h gets 1.
+        for (let n = 0; n < pages.length - i; n++) {
+          const id = `${String(i + 1).repeat(8)}-${String(n).padStart(4, '0')}-4000-8000-000000000000`;
+          rows.push([id, 'page_view', page, '2026-10-12T10:00:00Z']);
+        }
+      });
+      await insert(rows);
+      const report = await queries.getPaths(range, 2, null);
+      const step1 = report.nodes.filter((n) => n.step === 1);
+      expect(step1).toHaveLength(7);
+      expect(step1[6]).toMatchObject({ page: 'Other pages', visits: 3 });
+      expect(report.visits).toBe(36);
+    });
+  });
+
   describe('retention', () => {
     it('deletes rows older than 180 days and keeps the rest', async () => {
       const old = new Date(Date.now() - 181 * 24 * 3600 * 1000).toISOString();
@@ -531,6 +778,7 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
     it.each([
       '/api/analytics/journey/funnel',
       '/api/analytics/journey/pages',
+      '/api/analytics/journey/paths',
       '/api/analytics/journey/preview',
     ])('answers a signed-out fetch to %s with 401', async (path) => {
       await request(server()).get(path).set(FETCH).expect(401);
@@ -582,12 +830,43 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
         end_date: '2026-10-30',
       });
 
+      const paths = await request(server())
+        .get('/api/analytics/journey/paths?depth=3&entry=/trends')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(paths.body).toMatchObject({
+        depth: 3,
+        entry: '/trends',
+        visits: 0,
+      });
+
+      await request(server())
+        .get('/api/analytics/journey/paths?depth=9')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(400);
+
+      await request(server())
+        .get('/api/analytics/journey/paths?skip_one_page=maybe')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(400);
+
+      const skipped = await request(server())
+        .get('/api/analytics/journey/paths?skip_one_page=true')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(skipped.body).toMatchObject({ skipOnePage: true, visits: 0 });
+
       const page = await request(server())
         .get('/api/analytics/journey/preview')
         .set(NAVIGATE)
         .set('Cookie', cookie)
         .expect(200);
       expect(page.text).toContain('Biggest drop-offs');
+      expect(page.text).toContain('Journey from entry');
       expect(page.text).toContain('No journey events in this range yet.');
       expect(page.text).toContain('href="/api/analytics/journey/preview"');
     });
