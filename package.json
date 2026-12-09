@@ -59,7 +59,7 @@
     "class-validator": "^0.15.1",
     "compression": "^1.8.2",
     "dex-contracts-v2": "github:aeternity/dex-contracts-v2",
-    "dotenv": "^17.4.2",
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "graphql": "^16.15.0",
     "graphql-query-complexity": "^2.0.0",
@@ -78,8 +78,8 @@
     "rxjs": "^7.8.2",
     "socket.io": "^4.8.4",
     "typeorm": "^1.1.4",
-    "uuid": "11.1.1",
-    "web-push": "^3.6.7",
+    "uuid": "14.0.3",
+    "web-push": "^4.0.0",
     "ws": "^8.23.1"
   },
   "devDependencies": {
@@ -94,7 +94,7 @@
     "@types/web-push": "^3.6.4",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
-    "eslint": "^9.39.5",
+    "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-prettier": "^5.5.7",
     "globals": "^17.15.0",
