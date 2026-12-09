@@ -10,6 +10,7 @@ import { Test } from '@nestjs/testing';
 import Bull from 'bull';
 import request from 'supertest';
 import { BullBoardModule } from './bull-board.module';
+import { BullBoardService } from './bull-board.service';
 import { BullBoardSettings } from './bull-board.settings';
 
 const QUEUE = 'example';
@@ -54,6 +55,11 @@ describe('Bull Board (real HTTP)', () => {
   it('is not mounted when disabled', async () => {
     app = await startApp({ enabled: false });
     await request(app.getHttpServer()).get('/api/bull-board/').expect(404);
+  });
+
+  it('finds the queue of each @Processor() class', async () => {
+    app = await startApp({ enabled: true });
+    expect(app.get(BullBoardService)['getQueues']()).toEqual([queue]);
   });
 
   describe('with credentials', () => {

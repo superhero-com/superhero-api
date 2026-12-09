@@ -16,6 +16,7 @@ import {
 } from './configs/allowed-origins';
 import { resolveTrustProxyValue } from './configs/trust-proxy';
 import { registerProcessGuards } from './process-guards';
+import { registerRootNotFoundHandler } from './root-not-found';
 import {
   JOURNEY_INGEST_PATH,
   journeyIngestBodyHandlers,
@@ -144,6 +145,8 @@ async function bootstrap() {
   // re-sending the signal, whose default termination may be ignored by PID 1.
   app.enableShutdownHooks(undefined, { useProcessExit: true });
 
+  await app.init();
+  registerRootNotFoundHandler(app);
   await app.listen(process.env.APP_PORT ?? 3000);
 }
 
