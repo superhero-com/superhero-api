@@ -25,6 +25,18 @@ const MAX_PASSWORD_LENGTH = 256;
 const USERNAME_PATTERN = /^[a-z0-9._-]{3,64}$/;
 
 /**
+ * argon2 0.28's defaults, which every stored hash uses. The library's newer,
+ * heavier defaults would make the unknown-username decoy in `login()` slower
+ * than verifying a real hash, and that difference reveals which names exist.
+ */
+export const PASSWORD_HASH_OPTIONS: argon2.Options = {
+  type: argon2.argon2id,
+  memoryCost: 4096,
+  timeCost: 3,
+  parallelism: 1,
+};
+
+/**
  * A string discriminant, not a boolean `ok`. This repo compiles with
  * `strictNullChecks: false`, under which TypeScript does not narrow a union on
  * a boolean literal — every branch would see the success shape and the callers
@@ -123,7 +135,7 @@ export class AffiliationDashboardAuthService {
 
     // Hash before taking the lock: Argon2id is deliberately slow, and holding a
     // cluster-wide lock across it would serialise that cost too.
-    const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
+    const passwordHash = await argon2.hash(password, PASSWORD_HASH_OPTIONS);
 
     let adminId: number;
     try {
@@ -177,7 +189,7 @@ export class AffiliationDashboardAuthService {
     if (!admin) {
       // Spend comparable work on an unknown username so the response time does
       // not separate "no such operator" from "wrong password".
-      await argon2.hash(password || '', { type: argon2.argon2id });
+      await argon2.hash(password || '', PASSWORD_HASH_OPTIONS);
       return { status: 'invalid' };
     }
 
