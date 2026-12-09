@@ -72,4 +72,53 @@ d('PairService.syncPairFromChain (integration)', () => {
       },
     ]);
   });
+
+  it('counts each pair transactions when listing and when fetching one pair', async () => {
+    const pairs = db.dataSource.getRepository(Pair);
+    await db.dataSource.getRepository(DexToken).save([
+      { address: 'ct_a', name: 'A', symbol: 'A', decimals: 18 },
+      { address: 'ct_b', name: 'B', symbol: 'B', decimals: 18 },
+    ]);
+    await pairs.save([
+      {
+        address: 'ct_busy',
+        token0: { address: 'ct_a' },
+        token1: { address: 'ct_b' },
+      },
+      {
+        address: 'ct_idle',
+        token0: { address: 'ct_b' },
+        token1: { address: 'ct_a' },
+      },
+    ]);
+    await db.dataSource.getRepository(PairTransaction).save(
+      ['th_1', 'th_2', 'th_3'].map((tx_hash) => ({
+        tx_hash,
+        tx_type: 'swap_exact_tokens_for_tokens',
+        pair: { address: 'ct_busy' },
+      })),
+    );
+    const service = new PairService(pairs, {} as any);
+
+    const page = await service.findAll(
+      { page: 1, limit: 10 },
+      'transactions_count',
+      'DESC',
+      undefined,
+      'ct_a',
+    );
+    expect(
+      page.items.map((pair: any) => [pair.address, pair.transactions_count]),
+    ).toEqual([
+      ['ct_busy', 3],
+      ['ct_idle', 0],
+    ]);
+    expect(
+      ((await service.findByAddress('ct_idle')) as any).transactions_count,
+    ).toBe(0);
+    expect(
+      ((await service.findByAddress('ct_busy')) as any).transactions_count,
+    ).toBe(3);
+    expect(await service.findByAddress('ct_missing')).toBeNull();
+  });
 });

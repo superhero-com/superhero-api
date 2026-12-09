@@ -78,7 +78,7 @@ export class AffiliationController {
 
         const affiliation = await manager.findOne(Affiliation, {
           where: { code },
-          relations: ['codes'],
+          relations: { codes: true },
         });
 
         if (!affiliation) {

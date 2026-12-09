@@ -311,7 +311,7 @@ export class RelaySubscriberService
   private async loadShardGroupIds(): Promise<Set<string>> {
     const rows = await this.tokenRepo.find({
       where: { nostr_room_state: 'created' },
-      select: ['sale_address', 'nostr_group_id'],
+      select: { sale_address: true, nostr_group_id: true },
     });
     const set = new Set<string>();
     for (const row of rows) {
@@ -430,7 +430,7 @@ export class RelaySubscriberService
       // (we never want to reprocess it).
       const room = await this.roomRepo.findOne({
         where: { sale_address: gid },
-        select: ['sale_address', 'symbol', 'deleted'],
+        select: { sale_address: true, symbol: true, deleted: true },
       });
       if (!room || room.deleted) {
         this.logger.debug(`event for unknown/deleted room ${gid}; dropped`);
@@ -602,7 +602,7 @@ export class RelaySubscriberService
   ): Promise<string[]> {
     const rows = await this.membershipRepo.find({
       where: { sale_address: saleAddress, relay_state: 'added' },
-      select: ['member_address', 'member_pubkey'],
+      select: { member_address: true, member_pubkey: true },
     });
     const out: string[] = [];
     const seen = new Set<string>();

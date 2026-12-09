@@ -38,7 +38,7 @@ describe('Security dependency override compatibility', () => {
     expect(v5('www.example.com', v5.DNS)).toBe(
       '2ed6657d-e927-568b-95e1-2665a8aea6a2',
     );
-    for (const consumer of ['bull', '@metamask/utils', 'typeorm']) {
+    for (const consumer of ['bull', '@metamask/utils']) {
       const uuid = createRequire(require.resolve(consumer))('uuid');
       expect(validate(uuid.v4())).toBe(true);
     }

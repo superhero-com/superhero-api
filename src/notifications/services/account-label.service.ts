@@ -20,7 +20,7 @@ export class AccountLabelService {
     try {
       const account = await this.accountRepository.findOne({
         where: { address },
-        select: ['address', 'chain_name'],
+        select: { address: true, chain_name: true },
       });
       if (account?.chain_name) {
         return account.chain_name;

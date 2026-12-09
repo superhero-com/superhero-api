@@ -7,7 +7,6 @@ describe('PairService', () => {
   const makeQb = () => {
     const qb: any = {};
     qb.leftJoinAndSelect = jest.fn(() => qb);
-    qb.loadRelationCountAndMap = jest.fn(() => qb);
     qb.orderBy = jest.fn(() => qb);
     qb.andWhere = jest.fn(() => qb);
     return qb;

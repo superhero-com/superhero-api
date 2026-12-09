@@ -119,7 +119,7 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
   private async registerPollFromPersistedTx(tx: Tx): Promise<void> {
     const persisted = await this.txRepository.findOne({
       where: { hash: tx.hash },
-      select: ['hash', 'data'],
+      select: { hash: true, data: true },
     });
     const persistedPollAddress: string | undefined = (persisted?.data as any)?.[
       this.pluginName
@@ -519,7 +519,7 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
 
           const existing = await this.txRepository.findOne({
             where: { hash },
-            select: ['hash'],
+            select: { hash: true },
           });
           if (existing) {
             skippedCount += 1;

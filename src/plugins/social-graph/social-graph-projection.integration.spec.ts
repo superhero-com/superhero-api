@@ -477,7 +477,7 @@ const bin = findPostgresBinDir();
         'ak_a',
       );
       const rows = await db.query(
-        ...db.driver.escapeQueryWithParameters(sql, params, {}),
+        ...db.driver.escapeQueryWithParameters(sql, params),
       );
       expect(rows.map((row) => row.to_address)).toEqual(['ak_c']);
       expect(() => queries.followingSubquery(scope, 'ak_a OR 1=1')).toThrow(
