@@ -288,7 +288,7 @@ export class BlockSyncService {
 
         if (dispatchToPlugins && batchHashes.length > 0) {
           const existing = await this.txRepository.find({
-            select: ['hash', 'logs', 'data'],
+            select: { hash: true, logs: true, data: true },
             where: { hash: In(batchHashes) },
           });
           const pluginDataByHash = new Map(

@@ -131,7 +131,7 @@ export class RoomMessageNotifyProcessor {
     try {
       const token = await this.tokenRepo.findOne({
         where: { sale_address: saleAddress },
-        select: ['sale_address', 'symbol'],
+        select: { sale_address: true, symbol: true },
       });
       return token?.symbol ?? undefined;
     } catch {

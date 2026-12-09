@@ -34,7 +34,12 @@ export class Topic {
   })
   post_count: number;
 
-  @ManyToMany(() => Post, (post) => post.topics)
+  // The post_topics.topic_id FK as BaseSchema created it. TypeORM 1 would
+  // otherwise default it to CASCADE and synchronize would rewrite it.
+  @ManyToMany(() => Post, (post) => post.topics, {
+    onDelete: 'NO ACTION',
+    onUpdate: 'NO ACTION',
+  })
   posts: Post[];
 
   @OneToOne(() => Token, {

@@ -152,7 +152,7 @@ export class DeviceService {
   async getActiveTokens(address: string): Promise<string[]> {
     const rows = await this.deviceRepository.find({
       where: { address },
-      select: ['expo_push_token'],
+      select: { expo_push_token: true },
     });
     return rows.map((r) => r.expo_push_token);
   }

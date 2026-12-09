@@ -71,7 +71,6 @@ export class ShortsDatabaseService
       throw new Error('Shorts requires a primary PostgreSQL connection');
     super({
       ...source.options,
-      name: 'shorts-workloads',
       entities: [],
       subscribers: [],
       migrations: [],

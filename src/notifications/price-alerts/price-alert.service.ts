@@ -91,7 +91,7 @@ export class PriceAlertService {
     }
     const saleAddresses = [...new Set(rows.map((r) => r.sale_address))];
     const tokens = await this.tokens.find({
-      select: ['sale_address', 'symbol'],
+      select: { sale_address: true, symbol: true },
       where: { sale_address: In(saleAddresses) },
     });
     const symbols = new Map(tokens.map((t) => [t.sale_address, t.symbol]));
@@ -114,7 +114,7 @@ export class PriceAlertService {
   ): Promise<PriceAlertView> {
     PriceAlertService.assertValidTarget(targetAe);
     const token = await this.tokens.findOne({
-      select: ['sale_address', 'symbol', 'price'],
+      select: { sale_address: true, symbol: true, price: true },
       where: { sale_address: saleAddress },
     });
     if (!token) {
