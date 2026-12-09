@@ -2,7 +2,8 @@ import { createECDH } from 'crypto';
 import https from 'https';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
-import webpush, {
+import * as webpush from 'web-push';
+import {
   Headers,
   PushSubscription,
   RequestDetails,

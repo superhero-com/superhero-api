@@ -2,7 +2,8 @@ import { createECDH, randomBytes } from 'crypto';
 import http from 'http';
 import https from 'https';
 import { AddressInfo } from 'net';
-import webpush, { WebPushError } from 'web-push';
+import * as webpush from 'web-push';
+import { WebPushError } from 'web-push';
 import { DEFAULT_PUSH_SERVICE_HOSTS } from './push-endpoint';
 import {
   MAX_PUSH_RESPONSE_BYTES,
