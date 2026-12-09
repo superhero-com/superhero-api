@@ -4,8 +4,9 @@ import {
   OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { Encoded } from '@aeternity/aepp-sdk';
+import { Encoded, Node } from '@aeternity/aepp-sdk';
 import { AeSdkService } from '@/ae/ae-sdk.service';
+import { createSocialGraphNode } from './social-graph-node';
 import { SocialGraphReader, decimal } from './social-graph-reader';
 import { SocialGraphQueryService } from './social-graph-query.service';
 
@@ -21,6 +22,7 @@ export function safeGraphNumber(value: unknown): number {
 @Injectable()
 export class SocialGraphService implements OnModuleInit {
   private readonly logger = new Logger(SocialGraphService.name);
+  private node?: Node;
   private reader?: SocialGraphReader;
   constructor(
     private readonly ae: AeSdkService,
@@ -45,6 +47,11 @@ export class SocialGraphService implements OnModuleInit {
     await this.getReader().verifyIdentity();
   }
 
+  getNode(): Node {
+    this.node ??= createSocialGraphNode(this.ae.sdk.getContext().onNode.$host);
+    return this.node;
+  }
+
   getReader(): SocialGraphReader {
     if (this.reader) return this.reader;
     const contract = process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS?.trim();
@@ -57,7 +64,7 @@ export class SocialGraphService implements OnModuleInit {
       throw new ServiceUnavailableException(
         'Invalid social contract configuration',
       );
-    this.reader = new SocialGraphReader(this.ae.sdk.getContext().onNode, {
+    this.reader = new SocialGraphReader(this.getNode(), {
       contract: contract as Encoded.ContractAddress,
       network,
     });

@@ -58,7 +58,6 @@ describe('Optional social graph startup', () => {
       };
       const worker = new SocialGraphWorkerService(
         db as any,
-        ae as any,
         graph,
         {} as any,
         {} as any,
