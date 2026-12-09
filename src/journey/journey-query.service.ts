@@ -8,6 +8,15 @@ import {
   JourneyFunnel,
 } from './journey.constants';
 import { JourneyRange } from './journey-range';
+import {
+  buildPathGraph,
+  buildPathSql,
+  ENTRY_PAGES_LIMIT,
+  PATH_PAGES_PER_STEP,
+  PathReport,
+  PathRow,
+} from './journey-paths';
+import { pct } from './journey-percent';
 
 export type FunnelStepReport = {
   index: number;
@@ -65,12 +74,9 @@ export type PageFlowReport = {
 /** Pages returned by the page-flow query, worst exits first. */
 export const PAGE_FLOW_LIMIT = 50;
 
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
-function pct(part: number, whole: number): number {
-  return whole > 0 ? round1((part / whole) * 100) : 0;
+function jsonRows(value: unknown): any[] {
+  if (typeof value === 'string') return JSON.parse(value);
+  return Array.isArray(value) ? value : [];
 }
 
 export function findJourneyFunnel(id?: string): JourneyFunnel | null {
@@ -298,6 +304,44 @@ export class JourneyQueryService {
     };
   }
 
+  async getPaths(
+    range: JourneyRange,
+    depth: number,
+    entry: string | null,
+    skipOnePage = false,
+  ): Promise<PathReport> {
+    const [row] = await this.dataSource.query(buildPathSql(depth), [
+      range.from,
+      range.to,
+      JOURNEY_LIMITS.VISIT_GAP_MINUTES,
+      depth,
+      entry,
+      PATH_PAGES_PER_STEP,
+      skipOnePage,
+      ENTRY_PAGES_LIMIT,
+    ]);
+    const pathRows: PathRow[] = jsonRows(row?.paths).map((path) => ({
+      pages: Array.from({ length: depth }, (_, i) => path[`p${i + 1}`] ?? null),
+      continued: path.continued === true,
+      visits: Number(path.visits),
+    }));
+    const allVisits = Number(row?.all_visits ?? 0);
+    const onePageVisits = Number(row?.one_page_visits ?? 0);
+    return {
+      range: { start_date: range.start_date, end_date: range.end_date },
+      entry,
+      skipOnePage,
+      entries: jsonRows(row?.entries).map((e) => ({
+        page: e.page,
+        visits: Number(e.visits),
+      })),
+      allVisits,
+      onePageVisits,
+      pctOnePage: pct(onePageVisits, allVisits),
+      ...buildPathGraph(pathRows, depth),
+    };
+  }
+
   async getPageFlow(range: JourneyRange): Promise<PageFlowReport> {
     const rows = await this.dataSource.query(PAGE_FLOW_SQL, [
       range.from,
@@ -311,10 +355,7 @@ export class JourneyQueryService {
       pages: (rows as any[]).map((row) => {
         const views = Number(row.views);
         const exits = Number(row.exits);
-        const next =
-          typeof row.next_pages === 'string'
-            ? JSON.parse(row.next_pages)
-            : row.next_pages || [];
+        const next = jsonRows(row.next_pages);
         return {
           page: row.page,
           views,

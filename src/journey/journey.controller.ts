@@ -26,6 +26,11 @@ import {
   listJourneyFunnels,
 } from './journey-query.service';
 import { resolveJourneyRange } from './journey-range';
+import {
+  resolveEntryPage,
+  resolvePathDepth,
+  resolveSkipOnePage,
+} from './journey-paths';
 import { DEFAULT_JOURNEY_FUNNEL_ID } from './journey.constants';
 
 /**
@@ -110,6 +115,28 @@ export class JourneyDashboardController {
     @Query('end_date') endDate?: string,
   ) {
     return this.queries.getPageFlow(resolveJourneyRange(startDate, endDate));
+  }
+
+  @Get('paths')
+  @ApiQuery({ name: 'start_date', type: 'string', required: false })
+  @ApiQuery({ name: 'end_date', type: 'string', required: false })
+  @ApiQuery({ name: 'depth', type: 'number', required: false })
+  @ApiQuery({ name: 'entry', type: 'string', required: false })
+  @ApiQuery({ name: 'skip_one_page', type: 'boolean', required: false })
+  @ApiOperation({ operationId: 'getJourneyPaths' })
+  async paths(
+    @Query('start_date') startDate?: string,
+    @Query('end_date') endDate?: string,
+    @Query('depth') depth?: string,
+    @Query('entry') entry?: string,
+    @Query('skip_one_page') skipOnePage?: string,
+  ) {
+    return this.queries.getPaths(
+      resolveJourneyRange(startDate, endDate),
+      resolvePathDepth(depth),
+      resolveEntryPage(entry),
+      resolveSkipOnePage(skipOnePage),
+    );
   }
 
   @Get('preview')
