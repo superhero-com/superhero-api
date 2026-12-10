@@ -103,6 +103,7 @@ test('public cursors never reveal the position of private local drafts', async (
 
 test('current policy, publication state and canonical media identity are rechecked after chain reads', async () => {
   for (const mutation of [
+    s => { s.adminHidden = true; },
     s => { s.moderation = 'rejected'; },
     s => { s.publication = 'withdrawn'; },
     s => { s.safety = { status: 'error' }; },

@@ -383,6 +383,8 @@ export class ShortsService {
           reviewReason: s.reviewReason,
           reviewedTopic: s.reviewedTopic,
           reviewHistory: s.reviewHistory,
+          adminHidden: !!s.adminHidden,
+          visibilityHistory: s.visibilityHistory,
           description: s.description,
           language: s.language,
           synthetic: s.synthetic,

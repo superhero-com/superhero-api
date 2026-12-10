@@ -15,6 +15,15 @@ export interface ShortRecord {
     >;
   };
   publication?: 'pending' | 'published' | 'withdrawn';
+  /** Reversible admin restriction, independent of review and chain publication. */
+  adminHidden?: boolean;
+  visibilityHistory?: {
+    at: number;
+    operator: string;
+    databaseRole: string;
+    reason: string;
+    hidden: boolean;
+  }[];
   safety?: import('./shorts-safety.service').VisualSafety;
   visualReviewHash?: string;
   scanGeneration?: string;
