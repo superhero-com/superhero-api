@@ -137,17 +137,22 @@ export class SocialGraphProjectionService {
     );
   }
 
-  /** Where to resume after a reorg, unless an event since then may be orphaned. */
-  async eventFreeCheckpoint(
+  /** Where to resume after a reorg, with the transactions whose events were applied
+   * at or after its height, at most `limit + 1` of them. */
+  async reorgCheckpoint(
     scope: ProjectionScope,
-  ): Promise<{ hash: string; height: string } | undefined> {
+    limit: number,
+  ): Promise<
+    { hash: string; height: string; transactions: string[] } | undefined
+  > {
     const rows = await this.db.query(
-      `SELECT COALESCE(synced_hash,snapshot_hash) AS hash,COALESCE(synced_height,snapshot_height)::text AS height
-      FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3
-      AND state IN ('ready','catching-up') AND NOT EXISTS(SELECT 1 FROM social_graph_projection_events e
+      `SELECT COALESCE(synced_hash,snapshot_hash) AS hash,COALESCE(synced_height,snapshot_height)::text AS height,
+      ARRAY(SELECT DISTINCT e.tx_hash FROM social_graph_projection_events e
         WHERE e.network=s.network AND e.contract=s.contract AND e.generation=s.generation
-        AND e.height>=COALESCE(s.synced_height,s.snapshot_height))`,
-      [scope.network, scope.contract, scope.generation],
+        AND e.height>=COALESCE(s.synced_height,s.snapshot_height) LIMIT $4) AS transactions
+      FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3
+      AND state IN ('ready','catching-up')`,
+      [scope.network, scope.contract, scope.generation, limit + 1],
     );
     return rows[0];
   }
