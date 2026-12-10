@@ -1037,6 +1037,7 @@ const bin = findPostgresBinDir();
       let follows: string[];
       let changed: jest.Mock;
       let assertCanonical: jest.SpyInstance;
+      let reader: any;
       let worker: SocialGraphWorkerService;
 
       const checkpoint = async () =>
@@ -1118,7 +1119,7 @@ const bin = findPostgresBinDir();
             callInfo: { returnType: 'ok', log: [] },
           }),
         };
-        const reader: any = new SocialGraphReader(node, scope as any);
+        reader = new SocialGraphReader(node, scope as any);
         reader.verifyIdentity = async () => undefined;
         reader.decodeLogs = async () => [
           { index: 0, name: 'Followed', changes: [edge] },
@@ -1224,6 +1225,71 @@ const bin = findPostgresBinDir();
         await worker.tick();
         expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
         expect(changed).toHaveBeenCalledWith(scope);
+      });
+
+      it('deletes the replaced generation once its rebuild is live', async () => {
+        follows = ['mh_3/1'];
+        await runUntilIdle();
+        // mh_fork replaced mh_3 and holds the follow again, so the snapshot has it.
+        closeOn(['mh_1', 'mh_2', 'mh_fork']);
+        reader.policy = async () => ({
+          height: '101',
+          block_hash: 'kh_101',
+          importing: false,
+        });
+        reader.page = async () => ({
+          network: scope.network,
+          contract: scope.contract,
+          block_hash: 'kh_101',
+          items: [{ Follow: [edge.from, edge.to] }],
+          next_cursor: null,
+          end_cursor: '1',
+        });
+        await runUntilIdle();
+        const queries = new SocialGraphQueryService(db);
+        expect(
+          await queries.counts(
+            await queries.ready(scope.network, scope.contract),
+            edge.to,
+          ),
+        ).toMatchObject({ generation: '2', followers: '1' });
+        expect(
+          await db.query(
+            'SELECT generation,state FROM social_graph_projection_scopes WHERE contract=$1',
+            [scope.contract],
+          ),
+        ).toEqual([{ generation: '2', state: 'ready' }]);
+        expect(
+          await db.query(
+            'SELECT DISTINCT generation FROM social_graph_projection_edges WHERE contract=$1',
+            [scope.contract],
+          ),
+        ).toEqual([{ generation: '2' }]);
+        // Kept: a follow re-included after the rebuild would otherwise notify twice.
+        expect(
+          await db.query(
+            'SELECT generation,delivered FROM social_graph_projection_outbox',
+          ),
+        ).toEqual([{ generation: '1', delivered: true }]);
+      });
+
+      it('stays idle when pruning fails', async () => {
+        await runUntilIdle();
+        const prune = jest
+          .spyOn(service, 'prune')
+          .mockRejectedValueOnce(new Error('simulated prune failure'));
+        const logged = jest
+          .spyOn((worker as any).logger, 'error')
+          .mockImplementation();
+        try {
+          await expect(worker.tick()).resolves.toBe('idle');
+          expect(logged).toHaveBeenCalledWith(
+            'Social graph prune failed',
+            expect.any(Error),
+          );
+        } finally {
+          prune.mockRestore();
+        }
       });
 
       it('rebuilds when the key block was replaced', async () => {
@@ -1383,6 +1449,58 @@ const bin = findPostgresBinDir();
           await db.query('SELECT delivered FROM social_graph_projection_outbox')
         )[0].delivered,
       ).toBe(false);
+    });
+
+    it('prunes older generations of one contract, oldest first and a batch at a time, and keeps the outbox', async () => {
+      await db.query(
+        "INSERT INTO social_graph_projection_scopes(network,contract,generation,state) VALUES('ae_dev','ct_source',2,'ready'),('ae_dev','ct_source',3,'ready')",
+      );
+      for (const [contract, generation] of [
+        ['ct_source', '1'],
+        ['ct_source', '2'],
+        ['ct_source', '3'],
+        ['ct_destination', '1'],
+      ]) {
+        const tx = `th_${contract}_${generation}`;
+        await service.applyEvent(
+          { network: scope.network, contract, generation },
+          event(tx),
+          [edge],
+        );
+        await db.query(
+          "INSERT INTO social_graph_projection_rates(network,contract,generation,address,last_follow_height) VALUES($1,$2,$3,'ak_a',100)",
+          [scope.network, contract, generation],
+        );
+        await db.query(
+          "INSERT INTO social_graph_projection_outbox(network,contract,generation,tx_hash,event_index,height,follower,followed) VALUES($1,$2,$3,$4,0,100,'ak_a','ak_b')",
+          [scope.network, contract, generation, tx],
+        );
+      }
+      const expectLeft = async (tables: string[], generations: string[]) => {
+        for (const table of tables) {
+          const rows = await db.query(
+            `SELECT DISTINCT contract||':'||generation AS generation FROM social_graph_projection_${table} ORDER BY 1`,
+          );
+          expect({ table, generations: rows.map((r) => r.generation) }).toEqual(
+            { table, generations },
+          );
+        }
+      };
+      const tables = ['scopes', 'edges', 'counts', 'dirty', 'events', 'rates'];
+      const current = { ...scope, generation: '3' };
+      await service.prune(current, 1);
+      await expectLeft(tables, [
+        'ct_destination:1',
+        'ct_source:2',
+        'ct_source:3',
+      ]);
+      await service.prune(current, 100);
+      await service.prune(current, 100);
+      await expectLeft(tables, ['ct_destination:1', 'ct_source:3']);
+      await expectLeft(
+        ['outbox'],
+        ['ct_destination:1', 'ct_source:1', 'ct_source:2', 'ct_source:3'],
+      );
     });
 
     it('keeps live reads consistent while indexing complete transactions within a generation', async () => {
