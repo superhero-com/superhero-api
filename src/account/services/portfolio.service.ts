@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import BigNumber from 'bignumber.js';
+import { LRUCache } from 'lru-cache';
 import moment, { Moment } from 'moment';
 import { DataSource, Repository } from 'typeorm';
 import { TokenHolder } from '@/tokens/entities/token-holders.entity';
@@ -14,6 +15,7 @@ import { AeSdkService } from '@/ae/ae-sdk.service';
 import { CoinGeckoService } from '@/ae/coin-gecko.service';
 import { CoinHistoricalPriceService } from '@/ae-pricing/services/coin-historical-price.service';
 import { ACTIVE_NETWORK, AETERNITY_COIN_ID } from '@/configs';
+import { TOTAL_BLOCKS_TO_HAVE_STABLE_DATA } from '@/configs/constants';
 import { toAe } from '@aeternity/aepp-sdk';
 import { batchTimestampToAeHeight } from '@/utils/getBlochHeight';
 import {
@@ -129,6 +131,10 @@ export class PortfolioService {
    * separate slow historical-state request.
    */
   private readonly BALANCE_BUCKET_SIZE = 300;
+  /** Balances at settled heights never change, so every request can reuse them. */
+  private readonly settledBalances = new LRUCache<string, string>({
+    max: 20_000,
+  });
   private readonly accountPubkeyPointerKey = 'account_pubkey';
 
   constructor(
@@ -278,6 +284,10 @@ export class PortfolioService {
     };
 
     const balanceCache = new Map<number, Promise<string>>();
+    // Heights come from indexed blocks and transactions, so the highest is at or below the tip.
+    const settledHeight =
+      blockHeights.reduce((max, height) => Math.max(max, height), 0) -
+      TOTAL_BLOCKS_TO_HAVE_STABLE_DATA;
     const data = await mapWithConcurrency(
       timestamps,
       this.snapshotConcurrency,
@@ -289,11 +299,12 @@ export class PortfolioService {
         );
         const blockHeight = blockHeights[index];
 
-        // Balance still requires an external AE node call per unique block height
+        // One node read per balance bucket; settled buckets reuse earlier requests' reads.
         const aeBalancePromise = this.getCachedBalance(
           balanceCache,
           resolvedAddress,
           blockHeight,
+          settledHeight,
         );
 
         const tokensPnl = pnlMap.get(blockHeight) ?? emptyPnl;
@@ -617,6 +628,7 @@ export class PortfolioService {
     cache: Map<number, Promise<string>>,
     address: string,
     blockHeight: number,
+    settledHeight: number,
   ): Promise<string> {
     // Snap to the nearest lower multiple of BALANCE_BUCKET_SIZE so that
     // all block heights within the same 300-block window share one AE node
@@ -631,8 +643,23 @@ export class PortfolioService {
       return cached;
     }
 
+    const settledKey =
+      bucketHeight <= settledHeight ? `${address}:${bucketHeight}` : undefined;
+    const settled = settledKey
+      ? this.settledBalances.get(settledKey)
+      : undefined;
+    if (settled !== undefined) {
+      const promise = Promise.resolve(settled);
+      cache.set(bucketHeight, promise);
+      return promise;
+    }
+
     const promise = this.aeSdkService.sdk
       .getBalance(address as any, { height: bucketHeight } as any)
+      .then((balance) => {
+        if (settledKey) this.settledBalances.set(settledKey, balance);
+        return balance;
+      })
       .catch((error) => {
         this.logger.warn(
           `Failed to fetch balance for ${address} at height ${bucketHeight}`,
