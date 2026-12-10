@@ -327,6 +327,76 @@ describe('PortfolioService', () => {
     expect(calledHeights).toEqual(expect.arrayContaining([0, 300]));
   });
 
+  describe('settled balances', () => {
+    // Buckets 600 and 900 sit at least 100 blocks below the top height 1250; bucket 1200 does not.
+    const setup = () => {
+      const created = createService();
+      (batchTimestampToAeHeight as jest.Mock).mockImplementation(
+        async (timestamps: number[]) => {
+          const heights = [600, 950, 1250];
+          return new Map(timestamps.map((ts, i) => [ts, heights[i]]));
+        },
+      );
+      created.coinGeckoService.getHistoricalPrice.mockResolvedValue([
+        [Date.UTC(2026, 0, 1), 1],
+      ]);
+      created.coinGeckoService.getPriceData.mockResolvedValue({ usd: 1 });
+      created.bclPnlService.calculateTokenPnlsBatch.mockResolvedValue(
+        new Map(),
+      );
+      const history = (address = 'ak_test') =>
+        created.service.getPortfolioHistory(address, {
+          startDate: moment.utc('2026-01-01T00:00:00.000Z'),
+          endDate: moment.utc('2026-01-03T00:00:00.000Z'),
+          interval: 86400,
+        });
+      const heights = () =>
+        created.aeSdkService.sdk.getBalance.mock.calls.map(
+          ([address, opts]: [string, any]) => `${address}@${opts.height}`,
+        );
+      return { ...created, history, heights };
+    };
+
+    it('reads only the unsettled bucket again on the next request', async () => {
+      const { aeSdkService, history, heights } = setup();
+      aeSdkService.sdk.getBalance.mockImplementation(
+        async (_address: string, { height }: { height: number }) =>
+          `${height}000000000000000000`,
+      );
+
+      const first = await history();
+      const second = await history();
+
+      expect(heights()).toEqual([
+        'ak_test@600',
+        'ak_test@900',
+        'ak_test@1200',
+        'ak_test@1200',
+      ]);
+      expect(second.map((s) => s.ae_balance)).toEqual([600, 900, 1200]);
+      expect(second).toEqual(first);
+
+      await history('ak_other');
+      expect(heights().slice(4)).toEqual([
+        'ak_other@600',
+        'ak_other@900',
+        'ak_other@1200',
+      ]);
+    });
+
+    it('does not keep a failed read', async () => {
+      const { aeSdkService, history, heights } = setup();
+      aeSdkService.sdk.getBalance.mockRejectedValue(new Error('down'));
+      await expect(history()).rejects.toThrow(ServiceUnavailableException);
+
+      aeSdkService.sdk.getBalance.mockReset();
+      aeSdkService.sdk.getBalance.mockResolvedValue('1000000000000000000');
+      await history();
+
+      expect(heights()).toEqual(['ak_test@600', 'ak_test@900', 'ak_test@1200']);
+    });
+  });
+
   it('calls calculateDailyPnlBatch with per-day windows when range PNL is requested', async () => {
     const { service, aeSdkService, coinGeckoService, bclPnlService } =
       createService();
