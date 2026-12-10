@@ -180,9 +180,8 @@ export class Token {
   })
   total_supply: BigNumber;
 
-  // Middleware's AEX9 `event_supply`, tracked off the token's Mint/Burn/
-  // Transfer event log; persisted so the token page can stop calling
-  // `{mdw}/v3/aex9/{address}` from the browser just to read this field.
+  // No longer written: the sync read a key the middleware never sends, so this
+  // was always null. Kept so token responses keep the field.
   @Column({
     type: 'numeric',
     nullable: true,
