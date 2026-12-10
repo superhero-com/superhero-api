@@ -252,4 +252,111 @@ describe('CommunityRoomStatePlugin', () => {
     expect(allow.get('ct_m2')).toBe('ct_s2');
     expect(allow.size).toBe(2);
   });
+
+  it('refreshAllowlist reads each sale from the chain once', async () => {
+    const { plugin, roomState, roomRepo } = makePlugin();
+    roomRepo.find.mockResolvedValue([
+      { sale_address: 'ct_s1' },
+      { sale_address: 'ct_s2' },
+    ]);
+    roomState.resolveManagementAddress.mockImplementation(async (sale) =>
+      sale.replace('ct_s', 'ct_m'),
+    );
+
+    await plugin.refreshAllowlist(true);
+    await plugin.refreshAllowlist(true);
+    roomRepo.find.mockResolvedValue([
+      { sale_address: 'ct_s1' },
+      { sale_address: 'ct_s2' },
+      { sale_address: 'ct_s3' },
+    ]);
+    await plugin.refreshAllowlist(true);
+
+    expect(
+      roomState.resolveManagementAddress.mock.calls.map(([sale]) => sale),
+    ).toEqual(['ct_s1', 'ct_s2', 'ct_s3']);
+    expect([...plugin.getManagementAllowlist()]).toEqual([
+      ['ct_m1', 'ct_s1'],
+      ['ct_m2', 'ct_s2'],
+      ['ct_m3', 'ct_s3'],
+    ]);
+  });
+
+  it('refreshAllowlist reads a failed or empty sale again on the next refresh', async () => {
+    const { plugin, roomState, roomRepo } = makePlugin();
+    roomRepo.find.mockResolvedValue([
+      { sale_address: 'ct_s1' },
+      { sale_address: 'ct_s2' },
+    ]);
+    roomState.resolveManagementAddress
+      .mockRejectedValueOnce(new Error('node timeout'))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce('ct_m1')
+      .mockResolvedValueOnce('ct_m2');
+
+    await plugin.refreshAllowlist(true);
+    expect(plugin.getManagementAllowlist().size).toBe(0);
+    await plugin.refreshAllowlist(true);
+
+    expect(roomState.resolveManagementAddress).toHaveBeenCalledTimes(4);
+    expect([...plugin.getManagementAllowlist()]).toEqual([
+      ['ct_m1', 'ct_s1'],
+      ['ct_m2', 'ct_s2'],
+    ]);
+  });
+
+  it('onReorg re-reads only the sales whose create tx was rolled back', async () => {
+    const { plugin, roomState, roomRepo, tokenRepo } = makePlugin();
+    roomRepo.find.mockResolvedValue([
+      { sale_address: 'ct_s1' },
+      { sale_address: 'ct_s2' },
+    ]);
+    roomState.resolveManagementAddress
+      .mockResolvedValueOnce('ct_m1')
+      .mockResolvedValueOnce('ct_m2')
+      .mockResolvedValueOnce('ct_m1_fork');
+    await plugin.refreshAllowlist(true);
+    tokenRepo.find.mockResolvedValue([
+      { sale_address: 'ct_s1', create_tx_hash: 'th_1' },
+    ] as Token[]);
+
+    await plugin.onReorg(['th_1']);
+
+    expect(
+      roomState.resolveManagementAddress.mock.calls.map(([sale]) => sale),
+    ).toEqual(['ct_s1', 'ct_s2', 'ct_s1']);
+    expect([...plugin.getManagementAllowlist()]).toEqual([
+      ['ct_m1_fork', 'ct_s1'],
+      ['ct_m2', 'ct_s2'],
+    ]);
+  });
+
+  it('does not keep a read that was in flight during a reorg', async () => {
+    const { plugin, roomState, roomRepo, tokenRepo } = makePlugin();
+    roomRepo.find.mockResolvedValue([{ sale_address: 'ct_s1' }]);
+    let finishOldRead: (management: string) => void = () => undefined;
+    roomState.resolveManagementAddress
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishOldRead = resolve;
+        }),
+      )
+      .mockResolvedValueOnce('ct_m1_fork');
+    tokenRepo.find.mockResolvedValue([
+      { sale_address: 'ct_s1', create_tx_hash: 'th_1' },
+    ] as Token[]);
+
+    const oldRefresh = plugin.refreshAllowlist(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(roomState.resolveManagementAddress).toHaveBeenCalledTimes(1);
+    await plugin.onReorg(['th_1']);
+    finishOldRead('ct_m1_old');
+    await oldRefresh;
+    await plugin.refreshAllowlist(true);
+
+    expect(roomState.resolveManagementAddress).toHaveBeenCalledTimes(2);
+    expect([...plugin.getManagementAllowlist()]).toEqual([
+      ['ct_m1_fork', 'ct_s1'],
+    ]);
+  });
 });

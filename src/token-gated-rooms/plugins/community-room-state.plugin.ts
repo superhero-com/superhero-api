@@ -68,6 +68,11 @@ export class CommunityRoomStatePlugin
   /** Allowlist of known `CommunityManagement` addresses → their token sale_address. */
   private managementAllowlist = new Map<string, string>();
   private lastAllowlistRefreshMs = 0;
+  // create_community fixes a sale's management address, so only a reorg of that
+  // create can change it. Without this every refresh re-reads every room.
+  private readonly managementBySale = new Map<string, string>();
+  // Bumped by onReorg: a read started before the reorg may be from the old fork.
+  private managementCacheEpoch = 0;
 
   constructor(
     @InjectRepository(Tx)
@@ -261,8 +266,9 @@ export class CommunityRoomStatePlugin
 
   /**
    * Rebuild the management-address allowlist from the `community_room` rows that
-   * resolved to a community. We re-derive each room's management address via the
-   * factory so the set stays correct without persisting it separately.
+   * resolved to a community. Each room's management address comes from the
+   * factory once per process (`managementBySale`), so the set stays correct
+   * without persisting it separately.
    *
    * Kept cheap by only resolving rooms flagged `is_community = true` (the [TG]
    * defaults rows carry no management contract). `force` bypasses the TTL guard.
@@ -301,11 +307,22 @@ export class CommunityRoomStatePlugin
     this.logger.debug(`allowlist refreshed: ${next.size} management contracts`);
   }
 
-  /** Resolve a management address; delegates to the shared read service. */
+  /** A sale's management address, read from the chain once per process. */
   private async resolveManagement(
     saleAddress: string,
   ): Promise<string | undefined> {
-    return this.roomStateService.resolveManagementAddress(saleAddress);
+    const known = this.managementBySale.get(saleAddress);
+    if (known) {
+      return known;
+    }
+    const epoch = this.managementCacheEpoch;
+    const managementAddress =
+      await this.roomStateService.resolveManagementAddress(saleAddress);
+    // A failed or empty read is retried on the next refresh, as before.
+    if (managementAddress && epoch === this.managementCacheEpoch) {
+      this.managementBySale.set(saleAddress, managementAddress);
+    }
+    return managementAddress;
   }
 
   /** Test/introspection helper for the allowlist. */
@@ -365,6 +382,10 @@ export class CommunityRoomStatePlugin
     this.logger.log(
       `[${this.name}] reorg: recomputing ${affectedTokens.length} affected community room(s)`,
     );
+    this.managementCacheEpoch++;
+    for (const token of affectedTokens) {
+      this.managementBySale.delete(token.sale_address);
+    }
     const affectedSales: string[] = [];
     for (const token of affectedTokens) {
       try {
