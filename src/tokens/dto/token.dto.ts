@@ -100,7 +100,11 @@ export class TokenDto {
   @ApiProperty()
   total_supply: string;
 
-  @ApiProperty({ nullable: true })
+  @ApiProperty({
+    nullable: true,
+    deprecated: true,
+    description: 'Always null. Use total_supply.',
+  })
   circulating_supply: string | null;
 
   @ApiProperty()
