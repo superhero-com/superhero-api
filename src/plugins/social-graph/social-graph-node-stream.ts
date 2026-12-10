@@ -21,8 +21,9 @@ export class SocialGraphNodeStream {
     return { hash: block.hash, height: decimal(block.height) };
   }
 
-  /** Nearest block at or before `start` still on the chain, or null when its key
-   * block was replaced or the node no longer knows the way back. */
+  /** Nearest block at or before `start` still on the chain, with the micro blocks
+   * of its generation up to it, or null when its key block was replaced or the
+   * node no longer knows the way back. */
   async canonicalAncestor(start: { hash: string; height: string }) {
     try {
       const { keyBlock, microBlocks } = await this.node.getGenerationByHeight(
@@ -35,9 +36,23 @@ export class SocialGraphNodeStream {
         if (header.prevKeyHash !== keyBlock.hash) return null;
         hash = header.prevHash;
       }
-      return hash;
+      const kept = microBlocks.slice(0, microBlocks.indexOf(hash) + 1);
+      return { hash, kept };
     } catch (error) {
       if ((error as { statusCode?: number })?.statusCode === 404) return null;
+      throw error;
+    }
+  }
+
+  /** Whether the transaction is mined in one of `blocks`. A dropped transaction is
+   * back in the mempool, mined elsewhere, or unknown (404). */
+  async minedIn(tx: string, blocks: string[]) {
+    try {
+      return blocks.includes(
+        (await this.node.getTransactionByHash(tx)).blockHash,
+      );
+    } catch (error) {
+      if ((error as { statusCode?: number })?.statusCode === 404) return false;
       throw error;
     }
   }

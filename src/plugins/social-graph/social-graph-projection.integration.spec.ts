@@ -951,6 +951,10 @@ const bin = findPostgresBinDir();
           getTransactionInfoByHash: jest
             .fn()
             .mockResolvedValue({ callInfo: { returnType: 'ok', log: [] } }),
+          // Asked only after the reorg below, which sent th_worker back to the mempool.
+          getTransactionByHash: jest
+            .fn()
+            .mockResolvedValue({ blockHash: 'none', blockHeight: -1 }),
         };
         const make = () =>
           new SocialGraphWorkerService(
@@ -1037,6 +1041,7 @@ const bin = findPostgresBinDir();
       let follows: string[];
       let changed: jest.Mock;
       let assertCanonical: jest.SpyInstance;
+      let node: any;
       let reader: any;
       let worker: SocialGraphWorkerService;
 
@@ -1084,7 +1089,7 @@ const bin = findPostgresBinDir();
                 prevKeyHash: generation.key,
                 prevHash: generation.micros.at(-1) ?? generation.key,
               };
-        const node: any = {
+        node = {
           getTopHeader: async () => top,
           getKeyBlockByHeight: async (height: number) => key(height),
           getGenerationByHeight: async (height: number) => ({
@@ -1118,6 +1123,13 @@ const bin = findPostgresBinDir();
           getTransactionInfoByHash: async () => ({
             callInfo: { returnType: 'ok', log: [] },
           }),
+          // A transaction from a dropped block is back in the mempool.
+          getTransactionByHash: async (hash: string) => {
+            const blockHash = hash.split('/')[0];
+            return generation.micros.includes(blockHash)
+              ? { hash, blockHash, blockHeight: 100 }
+              : { hash, blockHash: 'none', blockHeight: -1 };
+          },
         };
         reader = new SocialGraphReader(node, scope as any);
         reader.verifyIdentity = async () => undefined;
@@ -1217,14 +1229,100 @@ const bin = findPostgresBinDir();
         });
       });
 
-      it('rebuilds when an event was recorded at that height', async () => {
-        follows = ['mh_3/1'];
+      it('keeps the graph when the blocks with the follows survived', async () => {
+        follows = ['mh_1/1', 'mh_2/1'];
+        await runUntilIdle();
+        changed.mockClear();
+        closeOn(['mh_1', 'mh_2']);
+        await expect(worker.tick()).resolves.toBe('progress');
+        expect(await checkpoint()).toEqual({
+          generation: '1',
+          state: 'ready',
+          synced_hash: 'mh_2',
+          sync_end_hash: null,
+        });
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_101',
+        });
+        expect(
+          await db.query(
+            'SELECT generation,tx_hash FROM social_graph_projection_events ORDER BY tx_hash',
+          ),
+        ).toEqual([
+          { generation: '1', tx_hash: 'mh_1/1' },
+          { generation: '1', tx_hash: 'mh_2/1' },
+        ]);
+        expect(changed).not.toHaveBeenCalled();
+      });
+
+      it('rebuilds when one follow survived and another was dropped', async () => {
+        follows = ['mh_2/1', 'mh_3/1'];
         await runUntilIdle();
         changed.mockClear();
         closeOn(['mh_1', 'mh_2']);
         await worker.tick();
         expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
         expect(changed).toHaveBeenCalledWith(scope);
+      });
+
+      it.each([
+        ['back in the mempool', { blockHash: 'none', blockHeight: -1 }],
+        ['mined again after the surviving parent', { blockHash: 'mh_fork' }],
+        [
+          'unknown to the node',
+          Object.assign(new Error('Transaction not found'), {
+            statusCode: 404,
+          }),
+        ],
+      ])(
+        'rebuilds when the block with the follow was dropped and the follow is %s',
+        async (_, answer) => {
+          follows = ['mh_3/1'];
+          await runUntilIdle();
+          changed.mockClear();
+          node.getTransactionByHash = async () => {
+            if (answer instanceof Error) throw answer;
+            return answer;
+          };
+          closeOn(['mh_1', 'mh_2', 'mh_fork']);
+          await worker.tick();
+          expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
+          expect(changed).toHaveBeenCalledWith(scope);
+        },
+      );
+
+      it('rebuilds without asking the node when many follows are at stake', async () => {
+        txCounts = { mh_2: 11 };
+        follows = Array.from({ length: 11 }, (_, i) => `mh_2/${i + 1}`);
+        await runUntilIdle();
+        const lookups = jest.spyOn(node, 'getTransactionByHash');
+        closeOn(['mh_1', 'mh_2']);
+        await worker.tick();
+        expect(await checkpoint()).toMatchObject({ state: 'rebuilding' });
+        expect(lookups).not.toHaveBeenCalled();
+      });
+
+      it('keeps the checkpoint when the node fails during the follow check', async () => {
+        follows = ['mh_2/1'];
+        await runUntilIdle();
+        closeOn(['mh_1', 'mh_2']);
+        const lookup = node.getTransactionByHash;
+        node.getTransactionByHash = async () => {
+          throw new Error('RPC unavailable');
+        };
+        await expect(worker.tick()).rejects.toThrow('RPC unavailable');
+        expect(await checkpoint()).toMatchObject({
+          state: 'ready',
+          synced_hash: 'mh_3',
+        });
+        node.getTransactionByHash = lookup;
+        await runUntilIdle();
+        expect(await checkpoint()).toMatchObject({
+          generation: '1',
+          synced_hash: 'kh_101',
+        });
       });
 
       it('deletes the replaced generation once its rebuild is live', async () => {
@@ -1341,6 +1439,9 @@ const bin = findPostgresBinDir();
       it.each([
         ['restarts the window', [], { state: 'ready', synced_hash: 'kh_100' }],
         ['rebuilds', ['mh_3/5'], { state: 'rebuilding' }],
+        // mh_2 survives, but restarting the window would read its follow again,
+        // which catch-up refuses as a replay.
+        ['rebuilds', ['mh_2/1'], { state: 'rebuilding' }],
       ])(
         '%s when its end is dropped halfway, given applied events %j',
         async (_, applied, expected) => {
