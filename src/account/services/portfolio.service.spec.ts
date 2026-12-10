@@ -283,7 +283,7 @@ describe('PortfolioService', () => {
     ).rejects.toThrow(ServiceUnavailableException);
   });
 
-  it('buckets block heights to multiples of 300 to share getBalance calls', async () => {
+  it('buckets older block heights to multiples of 300 and reads the newest one exactly', async () => {
     const { service, aeSdkService, coinGeckoService, bclPnlService } =
       createService();
 
@@ -320,22 +320,20 @@ describe('PortfolioService', () => {
     });
 
     expect(snapshots).toHaveLength(4);
-    expect(aeSdkService.sdk.getBalance).toHaveBeenCalledTimes(2);
+    expect(aeSdkService.sdk.getBalance).toHaveBeenCalledTimes(3);
     const calledHeights = aeSdkService.sdk.getBalance.mock.calls.map(
       ([, opts]: [any, any]) => opts.height,
     );
-    expect(calledHeights).toEqual(expect.arrayContaining([0, 300]));
+    expect(calledHeights).toEqual(expect.arrayContaining([0, 300, 599]));
   });
 
-  describe('settled balances', () => {
-    // Buckets 600 and 900 sit at least 100 blocks below the top height 1250; bucket 1200 does not.
-    const setup = () => {
+  describe('balance reads', () => {
+    // Buckets 600 and 900 sit at least 100 blocks below the newest height 1250; bucket 1200 does not.
+    const setup = (heights = [600, 950, 1210, 1250]) => {
       const created = createService();
       (batchTimestampToAeHeight as jest.Mock).mockImplementation(
-        async (timestamps: number[]) => {
-          const heights = [600, 950, 1250];
-          return new Map(timestamps.map((ts, i) => [ts, heights[i]]));
-        },
+        async (timestamps: number[]) =>
+          new Map(timestamps.map((ts, i) => [ts, heights[i]])),
       );
       created.coinGeckoService.getHistoricalPrice.mockResolvedValue([
         [Date.UTC(2026, 0, 1), 1],
@@ -344,48 +342,55 @@ describe('PortfolioService', () => {
       created.bclPnlService.calculateTokenPnlsBatch.mockResolvedValue(
         new Map(),
       );
+      const startDate = moment.utc('2026-01-01T00:00:00.000Z');
       const history = (address = 'ak_test') =>
         created.service.getPortfolioHistory(address, {
-          startDate: moment.utc('2026-01-01T00:00:00.000Z'),
-          endDate: moment.utc('2026-01-03T00:00:00.000Z'),
+          startDate,
+          endDate: startDate.clone().add(heights.length - 1, 'days'),
           interval: 86400,
         });
-      const heights = () =>
+      const readHeights = () =>
         created.aeSdkService.sdk.getBalance.mock.calls.map(
           ([address, opts]: [string, any]) => `${address}@${opts.height}`,
         );
-      return { ...created, history, heights };
+      return { ...created, history, readHeights };
     };
+    const aeAtHeight = async (
+      _address: string,
+      { height }: { height: number },
+    ) => `${height}000000000000000000`;
+    const nodeError = (statusCode: number) =>
+      Object.assign(new Error(`node answered ${statusCode}`), { statusCode });
 
-    it('reads only the unsettled bucket again on the next request', async () => {
-      const { aeSdkService, history, heights } = setup();
-      aeSdkService.sdk.getBalance.mockImplementation(
-        async (_address: string, { height }: { height: number }) =>
-          `${height}000000000000000000`,
-      );
+    it('reads the unsettled bucket and the newest height again on the next request', async () => {
+      const { aeSdkService, history, readHeights } = setup();
+      aeSdkService.sdk.getBalance.mockImplementation(aeAtHeight);
 
       const first = await history();
       const second = await history();
 
-      expect(heights()).toEqual([
+      expect(readHeights()).toEqual([
         'ak_test@600',
         'ak_test@900',
         'ak_test@1200',
+        'ak_test@1250',
         'ak_test@1200',
+        'ak_test@1250',
       ]);
-      expect(second.map((s) => s.ae_balance)).toEqual([600, 900, 1200]);
+      expect(second.map((s) => s.ae_balance)).toEqual([600, 900, 1200, 1250]);
       expect(second).toEqual(first);
 
       await history('ak_other');
-      expect(heights().slice(4)).toEqual([
+      expect(readHeights().slice(6)).toEqual([
         'ak_other@600',
         'ak_other@900',
         'ak_other@1200',
+        'ak_other@1250',
       ]);
     });
 
     it('does not keep a failed read', async () => {
-      const { aeSdkService, history, heights } = setup();
+      const { aeSdkService, history, readHeights } = setup();
       aeSdkService.sdk.getBalance.mockRejectedValue(new Error('down'));
       await expect(history()).rejects.toThrow(ServiceUnavailableException);
 
@@ -393,7 +398,72 @@ describe('PortfolioService', () => {
       aeSdkService.sdk.getBalance.mockResolvedValue('1000000000000000000');
       await history();
 
-      expect(heights()).toEqual(['ak_test@600', 'ak_test@900', 'ak_test@1200']);
+      expect(readHeights()).toEqual([
+        'ak_test@600',
+        'ak_test@900',
+        'ak_test@1200',
+        'ak_test@1250',
+      ]);
+    });
+
+    it('falls back to the bucket start when the node has not reached the newest height', async () => {
+      const { aeSdkService, history, readHeights } = setup();
+      aeSdkService.sdk.getBalance.mockImplementation(
+        async (address: string, opts: { height: number }) => {
+          if (opts.height === 1250) throw nodeError(404);
+          return aeAtHeight(address, opts);
+        },
+      );
+
+      const snapshots = await history();
+
+      expect(snapshots.map((s) => s.ae_balance)).toEqual([
+        600, 900, 1200, 1200,
+      ]);
+      // The fallback shares the bucket read of the snapshot at 1210.
+      expect(readHeights()).toEqual([
+        'ak_test@600',
+        'ak_test@900',
+        'ak_test@1200',
+        'ak_test@1250',
+      ]);
+    });
+
+    // A lone snapshot is the profile headline's request shape.
+    it.each([
+      [1250, 1200],
+      [1200, 900],
+    ])(
+      'answers a lone snapshot at %i from an older bucket while the node stays behind',
+      async (newest, fallback) => {
+        const { aeSdkService, history, readHeights } = setup([newest]);
+        aeSdkService.sdk.getBalance.mockImplementation(
+          async (address: string, opts: { height: number }) => {
+            if (opts.height >= newest) throw nodeError(404);
+            return aeAtHeight(address, opts);
+          },
+        );
+
+        const snapshots = await history();
+
+        expect(snapshots.map((s) => s.ae_balance)).toEqual([fallback]);
+        expect(readHeights()).toEqual([
+          `ak_test@${newest}`,
+          `ak_test@${fallback}`,
+        ]);
+      },
+    );
+
+    it('does not fall back on other node errors at the newest height', async () => {
+      const { aeSdkService, history } = setup();
+      aeSdkService.sdk.getBalance.mockImplementation(
+        async (address: string, opts: { height: number }) => {
+          if (opts.height === 1250) throw nodeError(502);
+          return aeAtHeight(address, opts);
+        },
+      );
+
+      await expect(history()).rejects.toThrow(ServiceUnavailableException);
     });
   });
 
