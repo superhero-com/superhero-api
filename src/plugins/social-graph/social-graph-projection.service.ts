@@ -170,6 +170,28 @@ export class SocialGraphProjectionService {
     return rows.length > 0;
   }
 
+  /** Nothing reads a generation once a newer one exists. The outbox stays: its key
+   * has no generation, which is what stops a rebuild from notifying a follow twice. */
+  async prune(scope: ProjectionScope, limit: number): Promise<void> {
+    await this.db.query(
+      `WITH superseded AS (SELECT generation FROM social_graph_projection_scopes
+        WHERE network=$1 AND contract=$2 AND generation<$3 ORDER BY generation LIMIT $4),
+      edges AS (DELETE FROM social_graph_projection_edges t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      counts AS (DELETE FROM social_graph_projection_counts t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      dirty AS (DELETE FROM social_graph_projection_dirty t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      events AS (DELETE FROM social_graph_projection_events t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      rates AS (DELETE FROM social_graph_projection_rates t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation)
+      DELETE FROM social_graph_projection_scopes t USING superseded s
+      WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation`,
+      [scope.network, scope.contract, scope.generation, limit],
+    );
+  }
+
   async invalidateAfterReorg(scope: ProjectionScope): Promise<void> {
     // Deletions cannot be reversed from edge rows. Fail closed and rebuild a new
     // generation at a canonical snapshot, then replay; never resurrect legacy rows.
