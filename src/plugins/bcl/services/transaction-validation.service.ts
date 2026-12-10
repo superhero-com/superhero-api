@@ -140,7 +140,7 @@ export class TransactionValidationService {
 
     // buy/sell must target an already known sale address
     // (prevents processing unrelated contracts that happen to expose same methods)
-    const knownToken = await this.tokenRepository.exist({
+    const knownToken = await this.tokenRepository.exists({
       where: { sale_address: saleAddress },
     });
     if (!knownToken) {

@@ -24,6 +24,7 @@ import {
 } from '@/plugins/popular-ranking.interface';
 import { POPULAR_RANKING_CONTRIBUTOR } from '@/plugins/plugin.tokens';
 import type { PostLanguageFilter } from '../utils/post-language.util';
+import { paginateByAuthorDiversity } from '../utils/author-diversity-pagination';
 
 export type PopularWindow = '24h' | '7d' | 'all';
 
@@ -202,36 +203,6 @@ export class PopularRankingService implements OnModuleDestroy {
     return `${'type' in item ? item.type : 'post'}:${item.id}`;
   }
 
-  private diversifyRankedItems<T extends Post | PopularRankingContentItem>(
-    items: T[],
-    limit: number,
-  ): T[] {
-    if (!POPULAR_RANKING_CONFIG.AUTHOR_DIVERSITY.ENABLED || limit <= 0) {
-      return items.slice(0, limit);
-    }
-
-    const selected: T[] = [];
-    const deferred: T[] = [];
-    const selectedAuthors = new Set<string>();
-
-    for (const item of items) {
-      const authorKey = this.getDiversityAuthorKey(item);
-      if (!selectedAuthors.has(authorKey)) {
-        selected.push(item);
-        selectedAuthors.add(authorKey);
-
-        if (selected.length === limit) {
-          return selected;
-        }
-        continue;
-      }
-
-      deferred.push(item);
-    }
-
-    return selected.concat(deferred.slice(0, limit - selected.length));
-  }
-
   private paginateDiversifiedRankedItems<
     T extends Post | PopularRankingContentItem,
   >(items: T[], limit: number, offset: number): T[] {
@@ -239,25 +210,9 @@ export class PopularRankingService implements OnModuleDestroy {
       return items.slice(offset, offset + limit);
     }
 
-    const targetEnd = offset + limit;
-    const selectedItems: T[] = [];
-    let remainingItems = items;
-
-    while (selectedItems.length < targetEnd && remainingItems.length > 0) {
-      const pageItems = this.diversifyRankedItems(remainingItems, limit);
-      if (pageItems.length === 0) {
-        break;
-      }
-
-      selectedItems.push(...pageItems);
-
-      const selectedIds = new Set(pageItems.map((item) => item.id));
-      remainingItems = remainingItems.filter(
-        (item) => !selectedIds.has(item.id),
-      );
-    }
-
-    return selectedItems.slice(offset, targetEnd);
+    return paginateByAuthorDiversity(items, limit, offset, (item) =>
+      this.getDiversityAuthorKey(item),
+    );
   }
 
   private getVerifiedPopularIds(
@@ -650,6 +605,10 @@ export class PopularRankingService implements OnModuleDestroy {
         ]);
         return { items, totalItems };
       }
+      // Past the end the page is empty anyway; don't hydrate every ranked post.
+      if (offset >= verifiedIds.length) {
+        return { items: [], totalItems: verifiedIds.length };
+      }
 
       const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
       const hydrated = await this.hydrateRankedItems(
@@ -669,6 +628,9 @@ export class PopularRankingService implements OnModuleDestroy {
       weightOverrides,
       language,
     );
+    if (offset >= scored.length) {
+      return { items: [], totalItems: scored.length, scoredItems: scored };
+    }
     const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
     const paginatedIds = scored
       .slice(0, candidateEnd)
@@ -1278,72 +1240,14 @@ export class PopularRankingService implements OnModuleDestroy {
     return decayed - this.computeStalePenalty(input);
   }
 
-  async explain(
-    window: PopularWindow,
-    limit = 20,
-    offset = 0,
+  // Takes the items the page returned, so debug=1 describes exactly that page
+  // and never runs the ranking a second time.
+  explain(
+    items: readonly (Post | PopularRankingContentItem)[],
     weightOverrides?: PopularRankingWeightOverrides,
-    precomputedScored?: PopularScoreItem[],
-    language?: PostLanguageFilter,
   ) {
     const personalized = this.hasWeightOverrides(weightOverrides);
-    const appliedWeights = personalized
-      ? this.resolveWeights(weightOverrides)
-      : this.resolveWeights();
-
-    let items: (Post | PopularRankingContentItem)[];
-
-    if (personalized) {
-      const scored =
-        precomputedScored ??
-        (await this.buildScoredItems(
-          window,
-          this.getDefaultMaxCandidates(window),
-          weightOverrides,
-          language,
-        ));
-      const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-      const ids = scored.slice(0, candidateEnd).map((item) => item.postId);
-      const candidateItems = await this.hydrateRankedItems(window, ids);
-      items = this.paginateDiversifiedRankedItems(
-        candidateItems,
-        limit,
-        offset,
-      );
-    } else {
-      const key = this.getRedisKey(window);
-      const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-      const ids = await this.redis.zrevrange(key, 0, candidateEnd - 1);
-      if (ids.length) {
-        const candidateItems = await this.hydrateRankedItems(window, ids);
-        items = this.paginateDiversifiedRankedItems(
-          candidateItems,
-          limit,
-          offset,
-        );
-      } else {
-        const fallbackQb = this.postRepository
-          .createQueryBuilder('post')
-          .where('post.is_hidden = false')
-          .andWhere('post.post_id IS NULL');
-        if (language) {
-          fallbackQb.andWhere('post.language = :language', { language });
-        }
-        items = await fallbackQb
-          .orderBy('post.created_at', 'DESC')
-          .limit(limit)
-          .getMany();
-      }
-    }
-
-    // The ranked-cache read above is language-agnostic; drop items that don't
-    // match the active filter (and plugin items, which have no language) so the
-    // debug view mirrors the served page.
-    if (language) {
-      items = items.filter(
-        (item) => 'language' in item && item.language === language,
-      );
-    }
+    const appliedWeights = this.resolveWeights(weightOverrides);
 
     return items.map((item) => ({
       id: item.id,

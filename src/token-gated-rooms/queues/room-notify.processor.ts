@@ -109,7 +109,7 @@ export class RoomNotifyProcessor {
     try {
       const event = await this.eventRepo.findOne({
         where: { id: accessEventId },
-        select: ['id', 'notified_at'],
+        select: { id: true, notified_at: true },
       });
       return !!event?.notified_at;
     } catch {
@@ -141,7 +141,7 @@ export class RoomNotifyProcessor {
     try {
       const token = await this.tokenRepo.findOne({
         where: { sale_address: saleAddress },
-        select: ['sale_address', 'symbol'],
+        select: { sale_address: true, symbol: true },
       });
       return token?.symbol ?? undefined;
     } catch {

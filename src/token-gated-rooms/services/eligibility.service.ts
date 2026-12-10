@@ -197,7 +197,7 @@ export class EligibilityService {
     try {
       const rows = await this.membershipRepo.find({
         where: { member_address: address },
-        select: ['sale_address'],
+        select: { sale_address: true },
       });
       const saleAddresses = [...new Set(rows.map((r) => r.sale_address))];
       for (const saleAddress of saleAddresses) {
@@ -305,7 +305,7 @@ export class EligibilityService {
     //    the per-member recompute below never re-reads token_balance (perf).
     const holders = await this.tokenBalanceRepo.find({
       where: { token_address: room.token_address },
-      select: ['holder_address', 'balance'],
+      select: { holder_address: true, balance: true },
     });
     const balanceByAddress = new Map<string, BigNumber>();
     for (const holder of holders) {

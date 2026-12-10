@@ -479,18 +479,15 @@ export class PostsController {
       interactionsPerHour,
     };
     try {
-      const {
-        items: rankedItems,
-        totalItems,
-        scoredItems,
-      } = await this.popularRankingService.getPopularPostsPage(
-        window,
-        limit,
-        offset,
-        undefined,
-        weightOverrides,
-        language,
-      );
+      const { items: rankedItems, totalItems } =
+        await this.popularRankingService.getPopularPostsPage(
+          window,
+          limit,
+          offset,
+          undefined,
+          weightOverrides,
+          language,
+        );
       const totalPages = Math.ceil(totalItems / limit);
 
       const rankedPostIds = rankedItems
@@ -540,13 +537,9 @@ export class PostsController {
         },
       };
       if (debug === 1) {
-        response.debug = await this.popularRankingService.explain(
-          window,
-          limit,
-          offset,
+        response.debug = this.popularRankingService.explain(
+          rankedItems,
           weightOverrides,
-          scoredItems,
-          language,
         );
       }
       return response;

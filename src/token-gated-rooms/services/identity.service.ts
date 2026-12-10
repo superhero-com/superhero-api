@@ -105,7 +105,7 @@ export class IdentityService {
 
     const account = await this.accountRepo.findOne({
       where: { address },
-      select: ['address', 'links'],
+      select: { address: true, links: true },
     });
     const hex = normalizePubkey(account?.links?.[this.provider]);
     if (!hex) return null;
@@ -142,7 +142,7 @@ export class IdentityService {
 
     const accounts = await this.accountRepo.find({
       where: { address: In(uncached) },
-      select: ['address', 'links'],
+      select: { address: true, links: true },
     });
     const accountByAddress = new Map(
       accounts.map((account) => [account.address, account]),
@@ -241,7 +241,7 @@ export class IdentityService {
 
     const account = await this.accountRepo.findOne({
       where: { address },
-      select: ['address', 'links'],
+      select: { address: true, links: true },
     });
     const hex = normalizePubkey(account?.links?.[this.provider]);
 

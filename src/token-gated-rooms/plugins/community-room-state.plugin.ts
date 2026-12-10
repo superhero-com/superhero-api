@@ -276,7 +276,7 @@ export class CommunityRoomStatePlugin
 
     const communityRooms = await this.communityRoomRepository.find({
       where: { is_community: true },
-      select: ['sale_address'],
+      select: { sale_address: true },
     });
     if (communityRooms.length === 0) {
       return;

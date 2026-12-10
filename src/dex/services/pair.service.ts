@@ -65,8 +65,7 @@ export class PairService {
       .createQueryBuilder('pair')
       .leftJoinAndSelect('pair.token0', 'token0')
       .leftJoinAndSelect('pair.token1', 'token1')
-      .leftJoinAndSelect('pair.summary', 'summary')
-      .loadRelationCountAndMap('pair.transactions_count', 'pair.transactions');
+      .leftJoinAndSelect('pair.summary', 'summary');
 
     if (orderBy) {
       if (orderBy === 'transactions_count') {
@@ -100,18 +99,51 @@ export class PairService {
 
     // Bound page/limit (clamp, not reject) so the DEX list endpoints behave
     // consistently and a caller cannot force an unbounded scan + sort.
-    return paginate(query, clampPaginationOptions(options));
+    const page = await paginate(query, clampPaginationOptions(options));
+    await this.attachTransactionCounts(page.items);
+    return page;
   }
 
   async findByAddress(address: string): Promise<Pair> {
-    return this.pairRepository
+    const pair = await this.pairRepository
       .createQueryBuilder('pair')
       .leftJoinAndSelect('pair.token0', 'token0')
       .leftJoinAndSelect('pair.token1', 'token1')
       .leftJoinAndSelect('pair.summary', 'summary')
-      .loadRelationCountAndMap('pair.transactions_count', 'pair.transactions')
       .where('pair.address = :address', { address })
       .getOne();
+    if (pair) {
+      await this.attachTransactionCounts([pair]);
+    }
+    return pair;
+  }
+
+  /**
+   * Sets `transactions_count` the way TypeORM 0.3's removed
+   * `loadRelationCountAndMap` did: one grouped count for the whole page.
+   */
+  private async attachTransactionCounts(pairs: Pair[]): Promise<void> {
+    if (!pairs.length) {
+      return;
+    }
+    const rows: { address: string; count: string }[] =
+      await this.pairRepository.manager
+        .createQueryBuilder()
+        .select('pt.pair_address', 'address')
+        .addSelect('COUNT(*)', 'count')
+        .from('pair_transactions', 'pt')
+        .where('pt.pair_address IN (:...addresses)', {
+          addresses: [...new Set(pairs.map((pair) => pair.address))],
+        })
+        .groupBy('pt.pair_address')
+        .getRawMany();
+    const counts = new Map(
+      rows.map((row) => [row.address, parseInt(row.count, 10)]),
+    );
+    for (const pair of pairs) {
+      (pair as Pair & { transactions_count: number }).transactions_count =
+        counts.get(pair.address) ?? 0;
+    }
   }
 
   async findByFromTokenAndToToken(

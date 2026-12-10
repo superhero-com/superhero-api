@@ -1,15 +1,4 @@
 import { createRequire } from 'node:module';
-import {
-  mkdtempSync,
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  rmSync,
-  createReadStream,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import request from 'supertest';
 import multer from 'multer';
@@ -27,6 +16,7 @@ import {
   Resolver,
 } from '@nestjs/graphql';
 import { ApolloDriver, ApolloDriverConfig } from '@nestjs/apollo';
+import { PASSWORD_HASH_OPTIONS } from '../affiliation/services/affiliation-dashboard-auth.service';
 
 @ObjectType()
 class CompatItem {
@@ -48,42 +38,23 @@ describe('Security dependency override compatibility', () => {
     expect(v5('www.example.com', v5.DNS)).toBe(
       '2ed6657d-e927-568b-95e1-2665a8aea6a2',
     );
-    for (const consumer of ['bull', '@metamask/utils', 'typeorm']) {
+    for (const consumer of ['bull', '@metamask/utils']) {
       const uuid = createRequire(require.resolve(consumer))('uuid');
       expect(validate(uuid.v4())).toBe(true);
     }
   });
-  it('preserves native Argon2 hash/verify and node-pre-gyp streaming extraction', async () => {
-    const hash = await argon2.hash('disposable-test-input', {
-      memoryCost: 1024,
-      timeCost: 2,
-      parallelism: 1,
-    });
+  it('verifies hashes stored by argon2 0.28 and hashes with their parameters', async () => {
+    // Made by argon2 0.28.7 with the dashboard's options.
+    const stored =
+      '$argon2id$v=19$m=4096,t=3,p=1$QUtpyTvXAuQ3Y8F3BDtBTg$0h11Re0cIfz1r2tNnwM9RCfn1VR4xMHabaX0C+Hyi+s';
+    expect(await argon2.verify(stored, 'disposable-test-input')).toBe(true);
+    expect(await argon2.verify(stored, 'different-input')).toBe(false);
+    const hash = await argon2.hash(
+      'disposable-test-input',
+      PASSWORD_HASH_OPTIONS,
+    );
+    expect(hash).toMatch(/^\$argon2id\$v=19\$m=4096,t=3,p=1\$/);
     expect(await argon2.verify(hash, 'disposable-test-input')).toBe(true);
-    expect(await argon2.verify(hash, 'different-input')).toBe(false);
-    const tar = createRequire(require.resolve('@mapbox/node-pre-gyp'))('tar');
-    const directory = mkdtempSync(join(tmpdir(), 'social-dependency-compat-'));
-    try {
-      const source = join(directory, 'source'),
-        output = join(directory, 'out');
-      mkdirSync(join(source, 'package'), { recursive: true });
-      mkdirSync(output);
-      writeFileSync(
-        join(source, 'package', 'fixture.txt'),
-        'native-package-fixture',
-      );
-      const archive = join(directory, 'fixture.tgz');
-      await tar.create({ cwd: source, gzip: true, file: archive }, ['package']);
-      await pipeline(
-        createReadStream(archive),
-        tar.extract({ cwd: output, strip: 1 }),
-      );
-      expect(readFileSync(join(output, 'fixture.txt'), 'utf8')).toBe(
-        'native-package-fixture',
-      );
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
   });
   it('retains multipart upload and file-size rejection behavior', async () => {
     const app = express();

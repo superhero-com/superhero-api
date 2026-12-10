@@ -1,10 +1,10 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { TokensService } from '@/tokens/tokens.service';
-import { NotFoundException } from '@nestjs/common';
+import { INestApplication, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { paginate, Pagination } from 'nestjs-typeorm-paginate';
+import request from 'supertest';
 import { Repository } from 'typeorm';
 import { Transaction } from '../entities/transaction.entity';
 import { TransactionsController } from './transactions.controller';
@@ -19,11 +19,12 @@ describe('TransactionsController', () => {
   let transactionsRepository: Repository<Transaction>;
   let tokenService: TokensService;
   let communityFactoryService: CommunityFactoryService;
+  let module: TestingModule;
 
   beforeEach(async () => {
     (paginate as jest.Mock).mockReset();
 
-    const module: TestingModule = await Test.createTestingModule({
+    module = await Test.createTestingModule({
       controllers: [TransactionsController],
       providers: [
         {
@@ -218,6 +219,63 @@ describe('TransactionsController', () => {
         },
       });
       expect(paginate).not.toHaveBeenCalled();
+    });
+
+    describe('page and limit over HTTP', () => {
+      let app: INestApplication;
+      const get = (query = '') =>
+        request(app.getHttpServer()).get(`/transactions${query}`);
+
+      beforeEach(async () => {
+        app = module.createNestApplication({ logger: false });
+        await app.init();
+      });
+
+      afterEach(async () => {
+        await app.close();
+      });
+
+      it('defaults to page 1 and a limit at the cap', async () => {
+        (paginate as jest.Mock).mockResolvedValue({ items: [], meta: {} });
+        jest
+          .spyOn(transactionsRepository, 'createQueryBuilder')
+          .mockReturnValue({
+            orderBy: jest.fn().mockReturnThis(),
+            where: jest.fn().mockReturnThis(),
+            leftJoin: jest.fn().mockReturnThis(),
+          } as any);
+
+        await get().expect(200);
+
+        expect(paginate).toHaveBeenCalledWith(expect.anything(), {
+          page: 1,
+          limit: 100,
+        });
+      });
+
+      it('rejects an out-of-range page or limit before any lookup', async () => {
+        const createQueryBuilder = jest.spyOn(
+          transactionsRepository,
+          'createQueryBuilder',
+        );
+
+        for (const query of [
+          'limit=101',
+          'limit=10000000',
+          'limit=0',
+          'limit=-1',
+          'page=0',
+        ]) {
+          await get(`?${query}`).expect(400);
+          await get(`?token_address=test_token&${query}`).expect(400);
+        }
+        expect(createQueryBuilder).not.toHaveBeenCalled();
+        expect(tokenService.getToken).not.toHaveBeenCalled();
+        expect(
+          communityFactoryService.getCurrentFactory,
+        ).not.toHaveBeenCalled();
+        expect(paginate).not.toHaveBeenCalled();
+      });
     });
   });
 

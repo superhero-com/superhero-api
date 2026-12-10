@@ -7,6 +7,9 @@ import { Transaction } from '@/transactions/entities/transaction.entity';
 // Walking a whale's tens of thousands of tokens otherwise stalls requests for
 // most of a second; about 20 ms of work fits in this many.
 const TOKENS_PER_EVENT_LOOP_TURN = 1000;
+// Same idea, for the per-window rows of the daily PnL batch.
+const DAILY_PNL_ROWS_PER_EVENT_LOOP_TURN = 10_000;
+const SNAPSHOT_TS_TOLERANCE_MS = 1000;
 
 export interface DailyPnlWindow {
   /** Unix epoch milliseconds — upper bound of the day window (exclusive) */
@@ -1042,25 +1045,49 @@ export class BclPnlService {
     `;
   }
 
-  private mapDailyPnlBatch(
+  private async mapDailyPnlBatch(
     rows: Array<Record<string, any>>,
     windows: DailyPnlWindow[],
-  ): Map<number, TokenPnlResult> {
-    // Group rows by snapshot_ts_ms
+  ): Promise<Map<number, TokenPnlResult>> {
     const rowsByTs = new Map<number, Array<Record<string, any>>>();
     for (const w of windows) {
       rowsByTs.set(w.snapshotTs, []);
     }
+    // The float8 round trip can shift snapshot_ts_ms by a few ms, so a row
+    // takes the first window (in caller order) within the tolerance.
+    const windowOrder = new Map(
+      [...rowsByTs.keys()].map((ts, index) => [ts, index]),
+    );
+    const sortedTs = [...rowsByTs.keys()].sort((a, b) => a - b);
+    let rowsSinceYield = 0;
     for (const row of rows) {
+      if (++rowsSinceYield >= DAILY_PNL_ROWS_PER_EVENT_LOOP_TURN) {
+        rowsSinceYield = 0;
+        await yieldToEventLoop();
+      }
       // snapshot_ts_ms comes back as a string from pg driver
       const ts = Number(row.snapshot_ts_ms);
-      // Find the matching window key — we need to match by rounding since
-      // epoch round-trip through float8 and EXTRACT may drift by a few ms
+      let low = 0;
+      let high = sortedTs.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (sortedTs[mid] < ts - SNAPSHOT_TS_TOLERANCE_MS) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
       let matchedKey: number | undefined;
-      for (const w of windows) {
-        if (Math.abs(ts - w.snapshotTs) <= 1000) {
-          matchedKey = w.snapshotTs;
-          break;
+      let matchedOrder = Infinity;
+      for (
+        let i = low;
+        i < sortedTs.length && sortedTs[i] <= ts + SNAPSHOT_TS_TOLERANCE_MS;
+        i++
+      ) {
+        const order = windowOrder.get(sortedTs[i])!;
+        if (order < matchedOrder) {
+          matchedOrder = order;
+          matchedKey = sortedTs[i];
         }
       }
       if (matchedKey !== undefined) {
@@ -1071,6 +1098,11 @@ export class BclPnlService {
     const result = new Map<number, TokenPnlResult>();
     for (const [ts, tsRows] of rowsByTs.entries()) {
       result.set(ts, this.mapTokenPnls(tsRows, true));
+      rowsSinceYield += tsRows.length;
+      if (rowsSinceYield >= DAILY_PNL_ROWS_PER_EVENT_LOOP_TURN) {
+        rowsSinceYield = 0;
+        await yieldToEventLoop();
+      }
     }
     return result;
   }

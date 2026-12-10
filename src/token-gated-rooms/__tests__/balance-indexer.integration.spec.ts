@@ -197,6 +197,40 @@ d('AEX9 balance indexer (integration)', () => {
     ).toBe(true);
   }, 60_000);
 
+  it('without a relay, re-checks only rows never checked or last checked over a day ago', async () => {
+    const hours = (n: number) => new Date(Date.now() - n * 3_600_000);
+    await tokenBalanceRepo.save(
+      Object.entries({ never: null, recent: hours(23), due: hours(25) }).map(
+        ([holder, checkedAt]) => ({
+          token_address: TEST_TOKEN,
+          holder_address: `ak_${holder}`,
+          balance: new BigNumber('1'),
+          updated_height: 1,
+          last_reconciled_at: checkedAt as Date,
+        }),
+      ),
+    );
+    const sweep = async (settings: any) => {
+      const reconciler = new BalanceReconciliationService(
+        tokenBalanceRepo,
+        { add: jest.fn() } as any,
+        makeIndexer(),
+        { sdk: { getHeight: async () => 2 } } as any,
+        settings,
+      );
+      const read = jest
+        .spyOn(reconciler, 'readAuthoritativeBalance')
+        .mockResolvedValue(new BigNumber('1'));
+      await reconciler.runOnce();
+      return read.mock.calls.map(([, holder]) => holder);
+    };
+
+    expect(await sweep(config)).toEqual(['ak_never', 'ak_due']);
+    expect(await sweep(config)).toEqual([]);
+    const relay = { nostrRelayUrl: 'wss://relay', nostrBotNsec: 'nsec' };
+    expect(await sweep({ ...config, ...relay })).toHaveLength(3);
+  }, 60_000);
+
   it('allowlist refresh: tgr.community.upserted makes a new token indexable', async () => {
     const indexer = makeIndexer();
     await indexer.refreshAllowlist();

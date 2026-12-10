@@ -37,7 +37,7 @@ export class CoinHistoricalPriceService {
         order: {
           timestamp_ms: 'ASC',
         },
-        select: ['timestamp_ms', 'price'],
+        select: { timestamp_ms: true, price: true },
       });
 
       // TypeORM returns bigint as string, convert to number
@@ -73,7 +73,7 @@ export class CoinHistoricalPriceService {
         order: {
           timestamp_ms: 'DESC',
         },
-        select: ['timestamp_ms'],
+        select: { timestamp_ms: true },
       });
 
       // TypeORM returns bigint as string, convert to number
@@ -103,7 +103,7 @@ export class CoinHistoricalPriceService {
         order: {
           timestamp_ms: 'ASC',
         },
-        select: ['timestamp_ms'],
+        select: { timestamp_ms: true },
       });
 
       // TypeORM returns bigint as string, convert to number
@@ -152,7 +152,7 @@ export class CoinHistoricalPriceService {
                 Math.max(...timestamps),
               ),
             },
-            select: ['timestamp_ms'],
+            select: { timestamp_ms: true },
           }),
       });
 
@@ -235,7 +235,7 @@ export class CoinHistoricalPriceService {
         order: {
           timestamp_ms: 'ASC',
         },
-        select: ['timestamp_ms'],
+        select: { timestamp_ms: true },
       });
 
       if (existing.length === 0) {

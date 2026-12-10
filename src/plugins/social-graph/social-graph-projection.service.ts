@@ -137,6 +137,39 @@ export class SocialGraphProjectionService {
     );
   }
 
+  /** Where to resume after a reorg, unless an event since then may be orphaned. */
+  async eventFreeCheckpoint(
+    scope: ProjectionScope,
+  ): Promise<{ hash: string; height: string } | undefined> {
+    const rows = await this.db.query(
+      `SELECT COALESCE(synced_hash,snapshot_hash) AS hash,COALESCE(synced_height,snapshot_height)::text AS height
+      FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3
+      AND state IN ('ready','catching-up') AND NOT EXISTS(SELECT 1 FROM social_graph_projection_events e
+        WHERE e.network=s.network AND e.contract=s.contract AND e.generation=s.generation
+        AND e.height>=COALESCE(s.synced_height,s.snapshot_height))`,
+      [scope.network, scope.contract, scope.generation],
+    );
+    return rows[0];
+  }
+
+  /** Drops the open window and moves the checkpoint back within its own height. */
+  async rewind(
+    scope: ProjectionScope,
+    from: string,
+    to: string,
+  ): Promise<boolean> {
+    const rows = await this.db.query(
+      `WITH rewound AS (UPDATE social_graph_projection_scopes
+        SET synced_hash=CASE WHEN synced_hash IS NULL THEN NULL ELSE $5 END,
+        sync_end_hash=NULL,sync_end_height=NULL,sync_cursor=NULL,sync_last_position=NULL,sync_last_height=NULL
+        WHERE network=$1 AND contract=$2 AND generation=$3
+        AND state IN ('ready','catching-up') AND COALESCE(synced_hash,snapshot_hash)=$4
+        RETURNING generation) SELECT generation FROM rewound`,
+      [scope.network, scope.contract, scope.generation, from, to],
+    );
+    return rows.length > 0;
+  }
+
   async invalidateAfterReorg(scope: ProjectionScope): Promise<void> {
     // Deletions cannot be reversed from edge rows. Fail closed and rebuild a new
     // generation at a canonical snapshot, then replay; never resurrect legacy rows.

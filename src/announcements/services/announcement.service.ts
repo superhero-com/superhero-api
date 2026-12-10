@@ -193,7 +193,7 @@ export class AnnouncementService {
   async addressesFor(announcementId: number): Promise<string[]> {
     const rows = await this.targetRepository.find({
       where: { announcement_id: announcementId },
-      select: ['address'],
+      select: { address: true },
     });
     return rows.map((r) => r.address);
   }

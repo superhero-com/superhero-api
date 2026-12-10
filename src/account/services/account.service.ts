@@ -313,7 +313,7 @@ export class AccountService {
 
     const accounts = await this.accountRepository.find({
       where: { address: In(capped) },
-      select: ['address', 'chain_name'],
+      select: { address: true, chain_name: true },
     });
 
     const chainNameByAddress = new Map(

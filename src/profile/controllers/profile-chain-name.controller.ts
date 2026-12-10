@@ -1,5 +1,13 @@
 import { RateLimitGuard } from '@/api-core/guards/rate-limit.guard';
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Ip,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { CreateChainNameChallengeDto } from '../dto/create-chain-name-challenge.dto';
 import { RequestChainNameDto } from '../dto/request-chain-name.dto';
@@ -32,13 +40,14 @@ export class ProfileChainNameController {
     summary:
       'Verify wallet ownership and request a sponsored AENS chain name registration.',
   })
-  async requestChainName(@Body() body: RequestChainNameDto) {
+  async requestChainName(@Body() body: RequestChainNameDto, @Ip() ip: string) {
     return this.profileChainNameService.requestChainName({
       address: body.address,
       name: body.name,
       challengeNonce: body.challenge_nonce,
       challengeExpiresAt: Number(body.challenge_expires_at),
       signatureHex: body.signature_hex,
+      clientIp: ip,
     });
   }
 
@@ -56,8 +65,9 @@ export class ProfileChainNameController {
   })
   async checkChainNameSponsorship(
     @Param('name', SponsoredChainNameLabelPipe) name: string,
+    @Ip() ip: string,
   ) {
-    return this.profileChainNameService.checkNameSponsorship(name);
+    return this.profileChainNameService.checkNameSponsorship(name, ip);
   }
 
   @Get(':address/chain-name-claim')

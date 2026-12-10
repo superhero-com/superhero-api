@@ -71,4 +71,15 @@ describe('feed cursor util', () => {
 
     expect(() => decodeFeedCursor(tampered, 'hot')).toThrow('Invalid cursor');
   });
+
+  it('rejects a fractional or unsafe hot offset', () => {
+    for (const offset of [0.5, 2 ** 53]) {
+      const tampered = Buffer.from(
+        JSON.stringify({ sort: 'hot', offset }),
+        'utf8',
+      ).toString('base64url');
+
+      expect(() => decodeFeedCursor(tampered, 'hot')).toThrow('Invalid cursor');
+    }
+  });
 });

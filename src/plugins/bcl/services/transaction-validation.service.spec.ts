@@ -5,13 +5,13 @@ import { TransactionValidationService } from './transaction-validation.service';
 describe('TransactionValidationService', () => {
   let service: TransactionValidationService;
   let createQueryBuilder: jest.Mock;
-  let tokenRepository: { exist: jest.Mock };
+  let tokenRepository: { exists: jest.Mock };
   let communityFactoryService: { getCurrentFactory: jest.Mock };
 
   beforeEach(() => {
     createQueryBuilder = jest.fn();
     tokenRepository = {
-      exist: jest.fn(),
+      exists: jest.fn(),
     };
     communityFactoryService = {
       getCurrentFactory: jest.fn(),
@@ -42,7 +42,7 @@ describe('TransactionValidationService', () => {
       where: jest.fn().mockReturnThis(),
       getOne,
     });
-    tokenRepository.exist.mockResolvedValueOnce(true);
+    tokenRepository.exists.mockResolvedValueOnce(true);
 
     await expect(
       service.validateTransaction({
@@ -55,7 +55,7 @@ describe('TransactionValidationService', () => {
       isValid: true,
       saleAddress: 'ct_sale',
     });
-    expect(tokenRepository.exist).toHaveBeenCalledWith({
+    expect(tokenRepository.exists).toHaveBeenCalledWith({
       where: { sale_address: 'ct_sale' },
     });
   });
@@ -89,7 +89,7 @@ describe('TransactionValidationService', () => {
       isValid: false,
       saleAddress: null,
     });
-    expect(tokenRepository.exist).not.toHaveBeenCalled();
+    expect(tokenRepository.exists).not.toHaveBeenCalled();
   });
 
   it('skips transactions whose return type is not ok', async () => {
@@ -123,7 +123,7 @@ describe('TransactionValidationService', () => {
       isValid: false,
       saleAddress: null,
     });
-    expect(tokenRepository.exist).not.toHaveBeenCalled();
+    expect(tokenRepository.exists).not.toHaveBeenCalled();
   });
 
   describe('create_community', () => {

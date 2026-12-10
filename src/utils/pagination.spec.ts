@@ -1,4 +1,6 @@
+import { BadRequestException } from '@nestjs/common';
 import {
+  assertPagination,
   clampLimit,
   clampPage,
   clampPaginationOptions,
@@ -59,6 +61,33 @@ describe('pagination guards', () => {
       // Original object is untouched.
       expect(input.page).toBe(0);
       expect(input.limit).toBe(10_000);
+    });
+  });
+
+  describe('assertPagination', () => {
+    it('accepts the bounds', () => {
+      expect(() => assertPagination(1, 1)).not.toThrow();
+      expect(() => assertPagination(1, MAX_PAGE_LIMIT)).not.toThrow();
+      expect(() => assertPagination(10_000, 20, 20)).not.toThrow();
+    });
+
+    it('rejects a limit outside [1, max] with a 400', () => {
+      for (const limit of [MAX_PAGE_LIMIT + 1, 10_000_000, 0, -1]) {
+        expect(() => assertPagination(1, limit)).toThrow(
+          new BadRequestException('Limit must be between 1 and 100'),
+        );
+      }
+      expect(() => assertPagination(1, 21, 20)).toThrow(
+        'Limit must be between 1 and 20',
+      );
+    });
+
+    it('rejects a page below 1 with a 400', () => {
+      for (const page of [0, -1]) {
+        expect(() => assertPagination(page, 10)).toThrow(
+          new BadRequestException('Page must be greater than or equal to 1'),
+        );
+      }
     });
   });
 });

@@ -83,6 +83,9 @@ export const DATABASE_CONFIG: TypeOrmModuleOptions = {
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
   synchronize: DB_SYNC_ENABLED,
+  // TypeORM 1 throws on a null/undefined where-value by default. 0.3 skipped
+  // the key, and queries written for it may pass optional filters that way.
+  invalidWhereValuesBehavior: { null: 'ignore', undefined: 'ignore' },
   autoLoadEntities: true,
   logging: process.env.DB_LOGGING === 'true',
   logger: getValidLogger(process.env.DB_LOGGER),

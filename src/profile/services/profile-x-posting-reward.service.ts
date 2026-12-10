@@ -1125,6 +1125,37 @@ export class ProfileXPostingRewardService {
   /* The scan: fetch posts, ledger per-post, update onboarding + streak  */
   /* ------------------------------------------------------------------ */
 
+  // Not save(): the row was read before seconds of X calls, and save() would
+  // write a stale status/tx_hash over a page load's payout and pay it again.
+  private async saveScanState(
+    reward: ProfileXPostingReward,
+    repository: Repository<ProfileXPostingReward> = this
+      .postingRewardRepository,
+  ): Promise<void> {
+    await repository.update(
+      { address: reward.address },
+      {
+        x_username: reward.x_username,
+        x_user_id: reward.x_user_id,
+        x_lookup_failure_count: reward.x_lookup_failure_count,
+        follower_count: reward.follower_count,
+        follower_snapshot_at: reward.follower_snapshot_at,
+        follower_tier_index: reward.follower_tier_index,
+        qualified_posts_count: reward.qualified_posts_count,
+        last_posts_scan_at: reward.last_posts_scan_at,
+        last_scanned_tweet_id: reward.last_scanned_tweet_id,
+        last_qualifying_post_day: reward.last_qualifying_post_day,
+        current_streak_days: reward.current_streak_days,
+        error: reward.error,
+        last_attempt_at: reward.last_attempt_at,
+        // A scan never loads a blocked row, so this is the conflict branch.
+        ...(reward.status === 'blocked_x_identity_conflict'
+          ? { status: reward.status }
+          : {}),
+      },
+    );
+  }
+
   private async processAddressInternal(address: string): Promise<void> {
     const rewardEntry = await this.postingRewardRepository.findOne({
       where: { address },
@@ -1142,14 +1173,14 @@ export class ProfileXPostingRewardService {
     );
     if (!normalizedXUsername) {
       rewardEntry.error = 'missing_x_username';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
     rewardEntry.x_username = normalizedXUsername;
 
     if (PROFILE_X_POSTING_REWARD_KEYWORDS.length === 0) {
       rewardEntry.error = 'missing_keywords';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
     if (
@@ -1158,12 +1189,12 @@ export class ProfileXPostingRewardService {
       )
     ) {
       rewardEntry.error = 'invalid_address';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
     if (PROFILE_X_POSTING_REWARD_ENABLE_POST_FETCH === false) {
       rewardEntry.error = 'post_fetch_disabled';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
 
@@ -1174,7 +1205,7 @@ export class ProfileXPostingRewardService {
       // Do not spend a single X API call on a username that repeatedly failed
       // to resolve; the user recovers by re-linking on-chain.
       rewardEntry.error = 'x_user_lookup_blocked';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
 
@@ -1190,13 +1221,13 @@ export class ProfileXPostingRewardService {
         // outage against the user is what walks a perfectly good wallet into
         // `x_user_lookup_blocked`, which only an on-chain re-link clears.
         rewardEntry.error = 'x_lookup_unavailable';
-        await this.postingRewardRepository.save(rewardEntry);
+        await this.saveScanState(rewardEntry);
         return;
       }
       rewardEntry.x_lookup_failure_count =
         Number(rewardEntry.x_lookup_failure_count || 0) + 1;
       rewardEntry.error = 'x_user_lookup_failed';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
     rewardEntry.x_lookup_failure_count = 0;
@@ -1225,7 +1256,7 @@ export class ProfileXPostingRewardService {
       rewardEntry.rewarded_x_user_id !== xUserProfile.id
     ) {
       rewardEntry.error = 'x_identity_already_rewarded';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
 
@@ -1246,7 +1277,23 @@ export class ProfileXPostingRewardService {
     ) {
       rewardEntry.status = 'blocked_x_identity_conflict';
       rewardEntry.error = 'x_identity_already_rewarded';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
+      return;
+    }
+
+    // A re-link clears x_user_id on the address that earned, so the check above
+    // misses it. Not sticky, and x_user_id is dropped so this row doesn't hold
+    // the identity's unique slot against the address it belongs to.
+    if (
+      !rewardEntry.rewarded_x_user_id &&
+      (await this.isXIdentityRewardedElsewhere(
+        rewardEntry.address,
+        xUserProfile.id,
+      ))
+    ) {
+      rewardEntry.x_user_id = null;
+      rewardEntry.error = 'x_identity_already_rewarded';
+      await this.saveScanState(rewardEntry);
       return;
     }
 
@@ -1260,7 +1307,7 @@ export class ProfileXPostingRewardService {
         rewardEntry.follower_count == null
           ? 'follower_count_unavailable'
           : 'below_min_followers';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       await this.runPayouts(address, rewardEntry);
       return;
     }
@@ -1273,7 +1320,7 @@ export class ProfileXPostingRewardService {
     );
     if (!postsResult) {
       rewardEntry.error = 'x_posts_fetch_failed';
-      await this.postingRewardRepository.save(rewardEntry);
+      await this.saveScanState(rewardEntry);
       return;
     }
     rewardEntry.last_posts_scan_at = postsScanStartedAt;
@@ -1318,10 +1365,10 @@ export class ProfileXPostingRewardService {
     const willEarnOnboarding =
       PROFILE_X_ONBOARDING_REWARD_ENABLED &&
       Number(rewardEntry.qualified_posts_count || 0) >= onboardingThreshold;
-    if (
+    const bindsIdentity =
       !rewardEntry.rewarded_x_user_id &&
-      (referralPosts.length > 0 || willEarnOnboarding)
-    ) {
+      (referralPosts.length > 0 || willEarnOnboarding);
+    if (bindsIdentity) {
       rewardEntry.rewarded_x_user_id = rewardEntry.x_user_id;
     }
     // The cursor is forward-only (`since_id`), so we always advance to the newest
@@ -1346,7 +1393,15 @@ export class ProfileXPostingRewardService {
     // between them would either lose a completion or (worse) let a stale high
     // streak mint an extra completion on the next qualifying day.
     await this.dataSource.transaction(async (manager) => {
-      await manager.getRepository(ProfileXPostingReward).save(rewardEntry);
+      const rewardRepository = manager.getRepository(ProfileXPostingReward);
+      await this.saveScanState(rewardEntry, rewardRepository);
+      if (bindsIdentity) {
+        // A page load may have bound it meanwhile; the first bind wins.
+        await rewardRepository.update(
+          { address, rewarded_x_user_id: IsNull() } as any,
+          { rewarded_x_user_id: rewardEntry.x_user_id },
+        );
+      }
       if (bonusRows.length > 0) {
         await manager
           .getRepository(ProfileXStreakBonusReward)
@@ -1834,6 +1889,15 @@ export class ProfileXPostingRewardService {
       new Date(reward.next_retry_at).getTime() > Date.now()
     ) {
       return;
+    }
+
+    // The settle pass pays without a scan, and only the scan binds. Bound before
+    // the claim so a failure here can't strand the in-progress sentinel.
+    if (!reward.rewarded_x_user_id && reward.x_user_id) {
+      await this.postingRewardRepository.update(
+        { address: reward.address, rewarded_x_user_id: IsNull() } as any,
+        { rewarded_x_user_id: reward.x_user_id },
+      );
     }
 
     const claimed = await this.claimOnboardingPayoutAttempt(reward.address);
@@ -2760,6 +2824,17 @@ export class ProfileXPostingRewardService {
       }
     }
     return null;
+  }
+
+  private async isXIdentityRewardedElsewhere(
+    address: string,
+    xUserId: string,
+  ): Promise<boolean> {
+    // Any status: the unique-violation handler can overwrite `paid` with `blocked`.
+    const bound = await this.postingRewardRepository.findOne({
+      where: { rewarded_x_user_id: xUserId, address: Not(address) },
+    });
+    return !!bound;
   }
 
   private pickNewestTweetId(

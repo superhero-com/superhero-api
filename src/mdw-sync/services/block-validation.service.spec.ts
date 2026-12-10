@@ -155,7 +155,7 @@ describe('BlockValidationService', () => {
     );
     expect(txRepository.find).toHaveBeenNthCalledWith(1, {
       where: { block_height: 10, hash: Not(In(['th_keep'])) },
-      select: ['hash'],
+      select: { hash: true },
     });
     expect(deleteQuery.where).toHaveBeenCalledWith(
       'block_height = :blockHeight',
