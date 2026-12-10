@@ -234,6 +234,12 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
           }
           const checked = await this.reconcile.step(scope, reader, 10);
           const delivered = await this.outbox.dispatch(scope);
+          // Paced by idle passes; a failure here must not hold back graph updates.
+          await this.projection
+            .prune(scope, 100)
+            .catch((error) =>
+              this.logger.error('Social graph prune failed', error),
+            );
           return checked === 10 || delivered === 10 ? 'progress' : 'idle';
         }
         // Finish intervening generations, then consume the current microblock
