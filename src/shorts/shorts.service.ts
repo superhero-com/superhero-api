@@ -1,3 +1,7 @@
+import {
+  applyAutomaticApproval,
+  canAutomaticallyApprove,
+} from './shorts-automatic-review';
 import { ShortsUploadPolicyService } from './shorts-upload-policy.service';
 import {
   shortsRuntimeScope,
@@ -132,13 +136,13 @@ export class ShortsService {
       treasuryShare: likeMode === 'free' ? 0 : policy.treasuryBps / 100,
       ipfs,
       visualModeration,
-      moderationMode: this.demoAutoApprove ? 'demo' : 'review',
+      moderationMode: this.demoAutoApprove ? 'demo' : 'automatic',
       creatorAccess: this.auth?.connectedWalletAccess
         ? 'connected-wallet'
         : 'signed-session',
       classification: this.demoAutoApprove
         ? 'Creator-selected topics; demo auto-approval'
-        : 'Local frame inspection + human review',
+        : 'Automated video review; clean scans approve automatically',
       analyticsSince: this.analytics.since,
       topics: TOPICS,
       operator: policy.operator,
@@ -453,6 +457,17 @@ export class ShortsService {
       return match(b) - match(a) || b.createdAt - a.createdAt;
     });
   }
+  /** Also recovers drafts prepared before automatic approval was enabled. */
+  async approveAutomaticInspection(id: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (!canAutomaticallyApprove(await this.item(id))) return false;
+    let approved = false;
+    await this.records.change(id, (current) => {
+      signal?.throwIfAborted();
+      approved = applyAutomaticApproval(current);
+    });
+    return approved;
+  }
   async moderate(
     id: string,
     approve: boolean,
@@ -480,6 +495,7 @@ export class ShortsService {
           );
         short.visualReviewHash = short.safety.evidenceHash;
       }
+      short.automaticApproval = undefined;
       short.reviewedTopic = topic || short.reviewedTopic || short.topic;
       short.moderation = approve ? 'approved' : 'rejected';
       short.reviewReason =
@@ -523,9 +539,11 @@ export class ShortsService {
       current.safety = safety;
       current.scanGeneration = randomUUID();
       current.visualReviewHash = undefined;
+      current.automaticApproval = undefined;
       current.moderation = safety.status === 'blocked' ? 'rejected' : 'pending';
       current.reviewReason =
         safety.status === 'no_flags' ? undefined : safety.reason;
+      applyAutomaticApproval(current);
     });
   }
   async rescan(id: string, signal?: AbortSignal) {
@@ -537,6 +555,7 @@ export class ShortsService {
       current.moderation = 'pending';
       current.safety = undefined;
       current.visualReviewHash = undefined;
+      current.automaticApproval = undefined;
       current.reviewReason = undefined;
       current.scanGeneration = scanGeneration;
     });
@@ -557,6 +576,7 @@ export class ShortsService {
           safety?.status === 'blocked' ? 'rejected' : 'pending';
         current.reviewReason = safety?.reason;
       }
+      applyAutomaticApproval(current);
     });
     return updated.safety;
   }
@@ -585,6 +605,10 @@ export class ShortsService {
       return short;
     };
     let short = await current(false);
+    if (canAutomaticallyApprove(short)) {
+      await this.approveAutomaticInspection(id, signal);
+      short = await current(false);
+    }
     if (short.publication === 'published') check(short);
     if (this.records.shared) {
       if (!this.publisher)

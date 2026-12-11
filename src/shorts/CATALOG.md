@@ -191,10 +191,19 @@ above for database paging, rollback, count, sorting and authenticated HTTP check
 A creator can request publication once while a draft is still under review.
 `POST /shorts/:id/publish` saves `publication: pending` and returns HTTP 202;
 `GET /shorts/:id/publication` reports `publicationRequest: reviewing` until the
-video meets the publication policy. This response acknowledges intent, not a
+video meets the publication policy. Validated clean scans approve automatically;
+no operator action is required. This response acknowledges intent, not a
 successful on-chain publication. Repeated requests reuse the saved intent.
 
 Approval reschedules the existing durable lifecycle job in the same metadata
 transaction. The worker rechecks approval before pinning or queuing publication,
 so it resumes without an open browser or another creator action. Rejected or
 blocked videos remain private; drafts without publication intent stay drafts.
+
+Automatic approval is decided in the API from complete `visual-review-v1` evidence
+matching the immutable original file hash. It is recorded separately from operator
+review history. The ingestion worker still submits private drafts and cannot
+assign approval or publication. Missing, invalid, flagged or failed scans do not
+auto-approve; explicit rejections and withdrawals remain protected. The lifecycle
+worker also handles eligible drafts saved before this policy, and approval alone
+does not publish a draft without the creator's saved request.
