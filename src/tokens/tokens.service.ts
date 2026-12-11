@@ -166,6 +166,19 @@ export class TokensService {
     string,
     { order: Promise<{ ids: string[]; total: number }>; expiresAt: number }
   >();
+  // Name misses share one page of factory calls; after this it is revalidated
+  // by its newest hash, a 6 KB request instead of 570 KB.
+  private static readonly FACTORY_CALLS_REUSE_MS = 10_000;
+  private factoryCallsPage: {
+    factory: string;
+    newestHash: string | undefined;
+    transactions: any[];
+    checkedAt: number;
+  } | null = null;
+  private factoryCallsLoad: {
+    factory: string;
+    load: Promise<any[]>;
+  } | null = null;
   contracts: Record<Encoded.ContractAddress, TokenContracts> = {};
   totalTokens = 0;
   constructor(
@@ -1192,15 +1205,7 @@ export class TokensService {
     const factory = await this.communityFactoryService.getCurrentFactory();
 
     try {
-      const queryString = new URLSearchParams({
-        direction: 'backward',
-        limit: '100',
-        type: 'contract_call',
-        contract: factory.address,
-      }).toString();
-      const url = `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions?${queryString}`;
-      const result = await fetchJson(url);
-      const transactions = result.data;
+      const transactions = await this.getLatestFactoryCalls(factory.address);
 
       for (const transaction of transactions) {
         const tokenName = transaction?.tx?.arguments?.[1]?.value;
@@ -1218,6 +1223,67 @@ export class TokensService {
     }
 
     return null;
+  }
+
+  /** The last 100 calls to the factory, newest first. */
+  private async getLatestFactoryCalls(factoryAddress: string): Promise<any[]> {
+    if (this.factoryCallsLoad?.factory === factoryAddress) {
+      return this.factoryCallsLoad.load;
+    }
+    const page =
+      this.factoryCallsPage?.factory === factoryAddress
+        ? this.factoryCallsPage
+        : null;
+    if (
+      page &&
+      Date.now() - page.checkedAt < TokensService.FACTORY_CALLS_REUSE_MS
+    ) {
+      return page.transactions;
+    }
+
+    const fetchCalls = async (limit: number) => {
+      const queryString = new URLSearchParams({
+        direction: 'backward',
+        limit: String(limit),
+        type: 'contract_call',
+        contract: factoryAddress,
+      }).toString();
+      const result = await fetchJson(
+        `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions?${queryString}`,
+      );
+      if (!Array.isArray(result?.data)) {
+        throw new Error(`unexpected factory calls response for limit ${limit}`);
+      }
+      return result.data;
+    };
+
+    const load = (async () => {
+      const startedAt = Date.now();
+      if (page) {
+        const [newest] = await fetchCalls(1);
+        if (newest?.hash === page.newestHash) {
+          page.checkedAt = startedAt;
+          return page.transactions;
+        }
+      }
+      const transactions = await fetchCalls(100);
+      this.factoryCallsPage = {
+        factory: factoryAddress,
+        newestHash: transactions[0]?.hash,
+        transactions,
+        checkedAt: startedAt,
+      };
+      return transactions;
+    })();
+    const entry = { factory: factoryAddress, load };
+    this.factoryCallsLoad = entry;
+    try {
+      return await load;
+    } finally {
+      if (this.factoryCallsLoad === entry) {
+        this.factoryCallsLoad = null;
+      }
+    }
   }
 
   // Returns the authoritative holder set it persisted (`null` on any skip) so a

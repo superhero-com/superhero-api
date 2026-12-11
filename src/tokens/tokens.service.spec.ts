@@ -1523,6 +1523,113 @@ describe('TokensService', () => {
     });
   });
 
+  describe('pullLatestCreatedTokensByNameOrSymbol', () => {
+    const FACTORY = 'ct_factory';
+    const call = (hash: string, name: string) => ({
+      hash,
+      tx: {
+        function: 'create_community',
+        arguments: [
+          { type: 'string', value: 'WORDS' },
+          { type: 'string', value: name },
+        ],
+      },
+    });
+
+    let now: number;
+    let pages: Record<string, unknown[]>;
+
+    // Serves the factory-call listing at either page size from one list.
+    const serveCalls = (calls: unknown[]) => {
+      pages = { '100': calls, '1': calls.slice(0, 1) };
+    };
+    const limits = () =>
+      (fetchJson as jest.Mock).mock.calls.map(([url]) =>
+        new URL(url).searchParams.get('limit'),
+      );
+
+    beforeEach(() => {
+      now = 1_000_000;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+      communityFactoryService.getCurrentFactory.mockResolvedValue({
+        address: FACTORY,
+      });
+      serveCalls([call('th_2', 'OLDER'), call('th_1', 'OLDEST')]);
+      (fetchJson as jest.Mock).mockImplementation(async (url: string) => {
+        const params = new URL(url).searchParams;
+        expect(params.get('contract')).toBe(FACTORY);
+        return { data: pages[params.get('limit')] };
+      });
+      jest
+        .spyOn(service, 'createTokenFromRawTransaction')
+        .mockImplementation(async (tx) => ({ create_tx_hash: tx.hash }) as any);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('answers several names in the window from one fetch', async () => {
+      await expect(
+        Promise.all([
+          service.pullLatestCreatedTokensByNameOrSymbol('MISSING'),
+          service.pullLatestCreatedTokensByNameOrSymbol('OTHER'),
+        ]),
+      ).resolves.toEqual([null, null]);
+      now += 9_999;
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('THIRD'),
+      ).resolves.toBeNull();
+
+      expect(limits()).toEqual(['100']);
+    });
+
+    it('keeps the page while the newest hash is unchanged', async () => {
+      await service.pullLatestCreatedTokensByNameOrSymbol('MISSING');
+      now += 10_000;
+      await service.pullLatestCreatedTokensByNameOrSymbol('MISSING');
+      now += 5_000;
+      await service.pullLatestCreatedTokensByNameOrSymbol('MISSING');
+
+      expect(limits()).toEqual(['100', '1']);
+    });
+
+    it('refetches the page when a newer call appears', async () => {
+      await service.pullLatestCreatedTokensByNameOrSymbol('NEW');
+      serveCalls([call('th_3', 'NEW'), call('th_2', 'OLDER')]);
+      now += 10_000;
+
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('NEW'),
+      ).resolves.toEqual({ create_tx_hash: 'th_3' });
+      expect(limits()).toEqual(['100', '1', '100']);
+    });
+
+    it('does not remember a failed fetch', async () => {
+      (fetchJson as jest.Mock).mockRejectedValueOnce(new Error('mdw down'));
+      jest.spyOn((service as any).logger, 'error').mockImplementation();
+
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('OLDER'),
+      ).resolves.toBeNull();
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('OLDER'),
+      ).resolves.toEqual({ create_tx_hash: 'th_2' });
+
+      expect(limits()).toEqual(['100', '100']);
+    });
+
+    it('creates the token for a listed name', async () => {
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('OLDEST'),
+      ).resolves.toEqual({ create_tx_hash: 'th_1' });
+
+      expect(service.createTokenFromRawTransaction).toHaveBeenCalledWith(
+        call('th_1', 'OLDEST'),
+      );
+    });
+  });
+
   describe('lookup by name or symbol', () => {
     const lookupQueryBuilder = () => {
       const qb = {
