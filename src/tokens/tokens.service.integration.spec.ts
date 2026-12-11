@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import BigNumber from 'bignumber.js';
 import { DataSource } from 'typeorm';
+import { CURRENCIES } from '@/configs';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { Token, UNRANKED_TOKEN_RANK } from './entities/token.entity';
 import { TokenHolder } from './entities/token-holders.entity';
@@ -8,6 +9,7 @@ import { TokenEligibilityCounts } from './entities/token-eligibility-counts.enti
 import { TokenPerformance } from './entities/token-performance.entity';
 import { TokenRank } from './entities/token-rank.entity';
 import { TokenTradeEligibilityCounts } from './entities/token-trade-eligibility-counts.entity';
+import { TokenFiatRefreshService } from './services/token-fiat-refresh.service';
 import { TokensController } from './tokens.controller';
 import { TokensService } from './tokens.service';
 import { attachTokenRanks } from './utils/token-rank.util';
@@ -80,6 +82,7 @@ d('TokensService.createTokenFromRawTransaction (integration)', () => {
       } as any,
       { add: jest.fn() } as any,
       {} as any,
+      { mark: jest.fn().mockResolvedValue(1) } as any,
     );
   }, 60_000);
 
@@ -97,20 +100,28 @@ d('TokensService.createTokenFromRawTransaction (integration)', () => {
   it('leaves a replayed token unwritten when its create data is stored', async () => {
     const synced = await rowVersion();
 
-    const replayed = await service.createTokenFromRawTransaction(createTx());
+    // Reported unwritten after a real round trip of created_at, so the daily
+    // replay does not mark every token.
+    const replayed = await service.storeCreateTransaction(createTx());
 
     expect(await rowVersion()).toEqual(synced);
     expect(replayed).toMatchObject({
-      sale_address: 'ct_sale',
-      address: 'ct_aex9',
-      holders_count: 5,
-      creator_address: 'ak_creator',
-      created_at: new Date(1793759698409),
+      isNewToken: false,
+      written: false,
+      token: {
+        sale_address: 'ct_sale',
+        address: 'ct_aex9',
+        holders_count: 5,
+        creator_address: 'ak_creator',
+        created_at: new Date(1793759698409),
+      },
     });
   });
 
   it('rewrites the creator a replayed create tx changes, keeping the synced fields', async () => {
-    await service.createTokenFromRawTransaction(createTx('ak_other'));
+    await expect(
+      service.storeCreateTransaction(createTx('ak_other')),
+    ).resolves.toMatchObject({ isNewToken: false, written: true });
 
     expect(await stored()).toMatchObject({
       address: 'ct_aex9',
@@ -123,7 +134,9 @@ d('TokensService.createTokenFromRawTransaction (integration)', () => {
     // pull-token-info writes the AEX9 meta info name, which can differ.
     await tokens().update('ct_sale', { name: 'Bla' });
 
-    await service.createTokenFromRawTransaction(createTx());
+    await expect(
+      service.storeCreateTransaction(createTx()),
+    ).resolves.toMatchObject({ isNewToken: false, written: true });
 
     expect(await stored()).toMatchObject({
       name: 'BLA',
@@ -235,6 +248,7 @@ d('TokensService.queryTokensWithRanks (integration)', () => {
   const newService = () =>
     new TokensService(
       ds.getRepository(Token),
+      {} as any,
       {} as any,
       {} as any,
       {} as any,
@@ -502,7 +516,7 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
       holders: addresses.map(holder),
       truncated: false,
     });
-    await service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any);
+    return service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any);
   };
   const tokenRow = async () =>
     (
@@ -538,6 +552,7 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
     jest
       .spyOn(service, 'getToken')
@@ -551,7 +566,13 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
   }, 60_000);
 
   it('rewrites the token row only when the holder count changes', async () => {
-    await sync(['ak_1', 'ak_2']);
+    // Not null, so the holders job clears the refresh mark.
+    const stored = await sync(['ak_1', 'ak_2']);
+    expect(stored?.aex9Address).toBe('ct_aex9');
+    expect(stored?.holders.map(({ id }) => id)).toEqual([
+      'ak_1_ct_aex9',
+      'ak_2_ct_aex9',
+    ]);
     const written = await tokenRow();
     expect(written.holders_count).toBe(2);
 
@@ -562,5 +583,125 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
     const changed = await tokenRow();
     expect(changed.holders_count).toBe(3);
     expect(changed.xmin).not.toBe(written.xmin);
+  });
+});
+
+d('TokenFiatRefreshService against syncTokenPrice (integration)', () => {
+  let db: IsolatedDb;
+  let ds: DataSource;
+  let rates: Record<string, number>;
+
+  const setRates = (factor: number) => {
+    rates = Object.fromEntries(
+      CURRENCIES.map(({ code }, index) => [code, factor * (index + 1)]),
+    );
+  };
+  const aePricingService = {
+    getPriceData: async (amount: BigNumber) =>
+      Object.fromEntries([
+        ['ae', amount],
+        ...CURRENCIES.map(({ code }) => [
+          code,
+          amount.multipliedBy(rates[code]),
+        ]),
+      ]),
+  };
+  const fiatText = async (sale: string) =>
+    (
+      await ds.query(
+        `SELECT price_data::text AS price_data,
+                sell_price_data::text AS sell_price_data,
+                market_cap_data::text AS market_cap_data
+         FROM token WHERE sale_address = $1`,
+        [sale],
+      )
+    )[0];
+
+  // A live read, as the contracts return it.
+  const tokensService = () => {
+    const service = new TokensService(
+      ds.getRepository(Token),
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { sdk: { getBalance: async () => '1000' } } as any,
+      { handleTokenUpdated: jest.fn() } as any,
+      aePricingService as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { mark: jest.fn().mockResolvedValue(1) } as any,
+    );
+    jest.spyOn(service, 'getTokenContracts').mockResolvedValue({
+      instance: {
+        price: async () => '0.000000063',
+        sellReturn: async () => '0.0000000598',
+        metaInfo: async () => ({
+          token: { name: 'BLA', symbol: 'BLA', address: 'ct_aex9' },
+          beneficiary: 'ak_dao',
+          owner: 'ak_dao',
+          bondingCurve: 'ct_curve',
+        }),
+      },
+      tokenContractInstance: {
+        total_supply: async () => ({
+          decodedResult: 1234567890123456789012345n,
+        }),
+        $options: { address: 'ct_aex9' },
+      },
+    } as any);
+    return service;
+  };
+  const syncTokenPrice = async (sale: string) =>
+    expect(
+      tokensService().syncTokenPrice(
+        await ds.getRepository(Token).findOneByOrFail({ sale_address: sale }),
+      ),
+    ).resolves.toMatchObject({ failedReads: [] });
+
+  beforeAll(async () => {
+    db = await createIsolatedDatabase({ migrations: [], entities: [Token] });
+    ds = db.dataSource;
+    await ds.synchronize();
+    for (const sale of ['ct_job', 'ct_sweep']) {
+      await ds.getRepository(Token).insert({
+        sale_address: sale,
+        name: sale,
+        symbol: sale,
+      });
+    }
+  }, 60_000);
+
+  afterAll(async () => {
+    if (db) await db.drop();
+  }, 60_000);
+
+  it('stores the same fiat text a full re-read stores at the same rates', async () => {
+    // Yesterday's full re-read stored the amounts the fiat pass starts from.
+    setRates(0.01);
+    await syncTokenPrice('ct_job');
+    setRates(0.0123);
+    await syncTokenPrice('ct_sweep');
+    // Read now: the fiat pass rewrites ct_sweep too.
+    const fullReadText = await fiatText('ct_sweep');
+    expect(await fiatText('ct_job')).not.toEqual(fullReadText);
+
+    await expect(
+      new TokenFiatRefreshService(
+        ds.getRepository(Token),
+        aePricingService as any,
+        {
+          handleTokenUpdated: jest.fn(),
+        } as any,
+      ).refreshAll(0),
+    ).resolves.toEqual({ written: 2, skipped: 0, stoppedEarly: false });
+
+    const job = await fiatText('ct_job');
+    // BigNumber's exponent and long-decimal forms both survive the round trip.
+    expect(job.price_data).toContain('"ae":"6.3e-8"');
+    expect(job.market_cap_data).toContain('"ae":"77777777077777777.707777735"');
+    expect(job).toEqual(fullReadText);
   });
 });

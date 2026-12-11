@@ -29,6 +29,7 @@ describe('TransactionProcessorService', () => {
     refreshTokenPrice: jest.Mock;
     updateTokenTrendingScore: jest.Mock;
     findByAddress: jest.Mock;
+    markForRefresh: jest.Mock;
   };
   let tokenHolderService: { updateTokenHolder: jest.Mock };
   let transaction: jest.Mock;
@@ -60,6 +61,7 @@ describe('TransactionProcessorService', () => {
       refreshTokenPrice: jest.fn().mockResolvedValue(undefined),
       updateTokenTrendingScore: jest.fn(),
       findByAddress: jest.fn(),
+      markForRefresh: jest.fn().mockResolvedValue(undefined),
     };
     tokenHolderService = {
       updateTokenHolder: jest.fn(),
@@ -136,6 +138,91 @@ describe('TransactionProcessorService', () => {
       ),
     ).resolves.toBeNull();
     expect(tokenService.createTokenFromRawTransaction).toHaveBeenCalled();
+    expect(tokenService.markForRefresh).not.toHaveBeenCalled();
+  });
+
+  describe('a create_community whose token is not stored yet', () => {
+    const rawTransaction = {
+      hash: 'th_create',
+      function: BCL_FUNCTIONS.create_community,
+      block_height: 123,
+      caller_id: 'ak_creator',
+      raw: { log: [] },
+    };
+    const token = {
+      sale_address: 'ct_sale',
+      factory_address: 'ct_factory',
+    };
+
+    beforeEach(() => {
+      validationService.validateTransaction.mockResolvedValue({
+        isValid: true,
+        saleAddress: 'ct_sale',
+      });
+      tokenService.getToken.mockResolvedValue(null);
+      tokenService.findByAddress.mockResolvedValue(null);
+      tokenService.createTokenFromRawTransaction.mockResolvedValue(token);
+      transactionsService.decodeTxEvents.mockResolvedValue(rawTransaction);
+      transactionsService.parseTransactionData.mockResolvedValue({
+        amount: new BigNumber(0),
+        volume: new BigNumber(0),
+        total_supply: new BigNumber(0),
+        protocol_reward: new BigNumber(0),
+        _should_revalidate: false,
+      });
+      dataService.calculatePrices.mockReturnValue({});
+      dataService.prepareTransactionData.mockResolvedValue({
+        tx_hash: rawTransaction.hash,
+      });
+      persistenceService.saveTransaction.mockResolvedValue({ id: 1 });
+      transactionsService.isTokenSupportedCollection.mockResolvedValue(true);
+    });
+
+    it('marks the token it created once the transaction commits', async () => {
+      let committedAtMark: boolean | undefined;
+      tokenService.markForRefresh.mockImplementation(async () => {
+        committedAtMark = committed;
+      });
+
+      await service.processTransaction(
+        rawTransaction as any,
+        SyncDirectionEnum.Backward,
+      );
+
+      expect(tokenService.createTokenFromRawTransaction).toHaveBeenCalledWith(
+        rawTransaction,
+        expect.anything(),
+      );
+      expect(tokenService.markForRefresh).toHaveBeenCalledTimes(1);
+      expect(tokenService.markForRefresh).toHaveBeenCalledWith('ct_sale');
+      expect(committedAtMark).toBe(true);
+    });
+
+    it('marks nothing when the transaction rolls back', async () => {
+      persistenceService.saveTransaction.mockRejectedValue(
+        new Error('save failed'),
+      );
+
+      await expect(
+        service.processTransaction(
+          rawTransaction as any,
+          SyncDirectionEnum.Backward,
+        ),
+      ).rejects.toThrow('save failed');
+      expect(tokenService.markForRefresh).not.toHaveBeenCalled();
+    });
+
+    it('does not mark a token that was already stored', async () => {
+      tokenService.getToken.mockResolvedValue(token);
+
+      await service.processTransaction(
+        rawTransaction as any,
+        SyncDirectionEnum.Backward,
+      );
+
+      expect(tokenService.createTokenFromRawTransaction).not.toHaveBeenCalled();
+      expect(tokenService.markForRefresh).not.toHaveBeenCalled();
+    });
   });
 
   it('rejects buy transactions that have no decoded events yet', async () => {

@@ -89,6 +89,7 @@ export class TransactionProcessorService {
     // AFTER the transaction below commits, so room eligibility never recomputes
     // off a balance a rollback discards (or one not yet visible to its reader).
     let emitBalanceChanged: (() => void) | null = null;
+    let createdToken = false;
 
     // Wrap all DB operations in a single transaction
     const result = await this.transactionRepository.manager.transaction(
@@ -108,6 +109,7 @@ export class TransactionProcessorService {
             );
             return null;
           }
+          createdToken = true;
         }
 
         // Decode transaction data (requires token)
@@ -252,6 +254,13 @@ export class TransactionProcessorService {
         };
       },
     );
+
+    // Created without a full read, and the daily replay finds nothing to
+    // rewrite in the row, so only the mark gets it read. After commit: a
+    // failed statement inside would abort the transaction.
+    if (createdToken) {
+      await this.tokenService.markForRefresh(saleAddress);
+    }
 
     const isLiveSupported =
       result?.isSupported && syncDirection === SyncDirectionEnum.Live;
