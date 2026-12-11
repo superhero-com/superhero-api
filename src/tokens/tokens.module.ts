@@ -27,10 +27,15 @@ import { TokenEligibilityCounts } from './entities/token-eligibility-counts.enti
 import { TokenTradeEligibilityCounts } from './entities/token-trade-eligibility-counts.entity';
 import { TokenPerformance } from './entities/token-performance.entity';
 import { TokenRank } from './entities/token-rank.entity';
+import { TokenRefreshMark } from './entities/token-refresh-mark.entity';
+import { TokenRefreshScan } from './entities/token-refresh-scan.entity';
+import { TokenRefreshShadowHit } from './entities/token-refresh-shadow-hit.entity';
 import { RefreshTokenEligibilityCountsService } from './services/refresh-token-eligibility-counts.service';
 import { RefreshTokenPerformanceService } from './services/refresh-token-performance.service';
 import { RefreshTokenRanksService } from './services/refresh-token-ranks.service';
 import { TokenHoldersLockService } from './services/token-holders-lock.service';
+import { TokenFiatRefreshService } from './services/token-fiat-refresh.service';
+import { TokenRefreshStateService } from './services/token-refresh-state.service';
 import { Post } from '@/social/entities/post.entity';
 
 @Module({
@@ -42,6 +47,9 @@ import { Post } from '@/social/entities/post.entity';
       TokenTradeEligibilityCounts,
       TokenPerformance,
       TokenRank,
+      TokenRefreshMark,
+      TokenRefreshScan,
+      TokenRefreshShadowHit,
       Transaction,
       Post,
     ]),
@@ -80,8 +88,16 @@ import { Post } from '@/social/entities/post.entity';
     RefreshTokenEligibilityCountsService,
     RefreshTokenPerformanceService,
     RefreshTokenRanksService,
+    TokenRefreshStateService,
+    TokenFiatRefreshService,
   ],
-  exports: [TypeOrmModule, TokensService, TokenWebsocketGateway],
+  exports: [
+    TypeOrmModule,
+    TokensService,
+    TokenWebsocketGateway,
+    TokenRefreshStateService,
+    TokenFiatRefreshService,
+  ],
 })
 export class TokensModule {
   onModuleInit() {

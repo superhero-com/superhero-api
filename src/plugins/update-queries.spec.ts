@@ -51,7 +51,14 @@ describe('plugin getUpdateQueries pagination', () => {
   const plugins: [string, any][] = [
     [
       'bcl',
-      new BclPlugin({} as any, {} as any, {} as any, {} as any, {} as any),
+      new BclPlugin(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      ),
     ],
     [
       'governance',
@@ -99,6 +106,7 @@ describe('plugin getUpdateQueries pagination', () => {
   it('bcl selects on logs, the only field it writes', async () => {
     const { repo, fragments } = recordingRepo();
     const plugin = new BclPlugin(
+      {} as any,
       {} as any,
       {} as any,
       {} as any,

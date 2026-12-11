@@ -39,6 +39,37 @@ import { Post } from '@/social/entities/post.entity';
 import { buildTokenMentionExistsSql } from '@/social/utils/token-mentions-sql.util';
 import { normalizeTokenSymbol } from './utils/token-symbol.util';
 import { visibleTokenRank } from './utils/token-rank.util';
+import type { IPullTokenInfoQueue } from './queues/pull-token-info.queue';
+import { TokenRefreshStateService } from './services/token-refresh-state.service';
+
+export type TokenLiveState = Partial<{
+  price: BigNumber;
+  sell_price: BigNumber;
+  total_supply: BigNumber;
+  market_cap: BigNumber;
+  address: string;
+  name: string;
+  symbol: string;
+  beneficiary_address: string;
+  bonding_curve_address: string;
+  owner_address: string;
+  dao_balance: BigNumber;
+  price_data: any;
+  sell_price_data: any;
+  market_cap_data: any;
+}>;
+
+/**
+ * Chain reads whose failure the live state hides. Every one but `contract`
+ * stores a zero in place of the real value (meta_info zeroes dao_balance).
+ */
+export type TokenLiveRead =
+  'contract' | 'total_supply' | 'price' | 'sell_price' | 'meta_info';
+
+export interface TokenLiveStateRead {
+  data: TokenLiveState;
+  failedReads: TokenLiveRead[];
+}
 
 type TokenContracts = {
   instance?: TokenSale;
@@ -200,6 +231,8 @@ export class TokensService {
 
     @InjectQueue(UPDATE_TRENDING_SCORES_QUEUE)
     private readonly updateTrendingScoresQueue: Queue,
+
+    private readonly tokenRefreshState: TokenRefreshStateService,
   ) {
     this.init();
   }
@@ -313,23 +346,18 @@ export class TokensService {
     return this.tokensRepository.findOneBy({ sale_address });
   }
 
-  async syncTokenPrice(
-    token: Token,
-  ): Promise<
-    Awaited<ReturnType<TokensService['getTokeLivePrice']>> | undefined
-  > {
+  /** `undefined` when nothing was stored. */
+  async syncTokenPrice(token: Token): Promise<TokenLiveStateRead | undefined> {
     try {
-      const data = await this.getTokeLivePrice(token);
+      const read = await this.readTokenLiveState(token);
 
-      await this.tokensRepository.update(token.sale_address, data as any);
-      // update token ranks
+      await this.tokensRepository.update(token.sale_address, read.data as any);
 
-      // re-fetch token
       this.tokenWebsocketGateway?.handleTokenUpdated({
         sale_address: token.sale_address,
-        data,
+        data: read.data,
       });
-      return data;
+      return read;
     } catch (error) {
       return undefined;
     }
@@ -439,6 +467,9 @@ export class TokensService {
     await this.tokensRepository.upsert(tokenData, {
       conflictPaths: ['sale_address'],
     });
+    // No holders sync here, and the daily replay may find the row already
+    // matching its create tx, so only the mark gets it fully read.
+    await this.markForRefresh(saleAddress);
     const newToken = await this.findByAddress(saleAddress, true);
     if (!newToken) {
       throw new Error(
@@ -603,29 +634,22 @@ export class TokensService {
     return undefined;
   }
 
-  async getTokeLivePrice(token: Token): Promise<
-    Partial<{
-      price: BigNumber;
-      sell_price: BigNumber;
-      total_supply: BigNumber;
-      market_cap: BigNumber;
-      address: string;
-      name: string;
-      symbol: string;
-      beneficiary_address: string;
-      bonding_curve_address: string;
-      owner_address: string;
-      dao_balance: BigNumber;
-      price_data: any;
-      sell_price_data: any;
-      market_cap_data: any;
-    }>
-  > {
+  async getTokeLivePrice(token: Token): Promise<TokenLiveState> {
+    return (await this.readTokenLiveState(token)).data;
+  }
+
+  /**
+   * The token's live state, plus the reads that failed and were filled with
+   * zeros. A token with such a read is marked, so the daily refresh reads it
+   * again whoever stores the zeros.
+   */
+  async readTokenLiveState(token: Token): Promise<TokenLiveStateRead> {
     const contract = await this.getTokenContracts(token);
     if (!contract) {
-      return {};
+      return { data: {}, failedReads: ['contract'] };
     }
     const { instance, tokenContractInstance } = contract;
+    const failed = new Set<TokenLiveRead>();
 
     const [total_supply, price, sell_price, metaInfo] = await Promise.all([
       tokenContractInstance
@@ -638,12 +662,14 @@ export class TokensService {
             error,
             error.stack,
           );
+          failed.add('total_supply');
           return new BigNumber(0);
         }),
       instance
         .price(1)
         .then((res: string) => new BigNumber(res || '0'))
         .catch(() => {
+          failed.add('price');
           return new BigNumber(0);
         }),
       instance
@@ -652,6 +678,7 @@ export class TokensService {
         .sellReturn?.('1' as string)
         .then((res: string) => new BigNumber(res || '0'))
         .catch(() => {
+          failed.add('sell_price');
           return new BigNumber(0);
         }),
       instance.metaInfo().catch((error) => {
@@ -661,6 +688,7 @@ export class TokensService {
           error,
           error.stack,
         );
+        failed.add('meta_info');
         return { token: {} };
       }),
     ]);
@@ -679,22 +707,41 @@ export class TokensService {
           : Promise.resolve('0'),
       ]);
 
+    const failedReads = (
+      ['total_supply', 'price', 'sell_price', 'meta_info'] as const
+    ).filter((read) => failed.has(read));
+    if (failedReads.length) {
+      await this.markForRefresh(token.sale_address);
+    }
+
     return {
-      price,
-      sell_price,
-      sell_price_data,
-      total_supply,
-      price_data,
-      market_cap,
-      market_cap_data,
-      address: aex9Address,
-      name: metaInfo?.token?.name,
-      symbol: metaInfo?.token?.symbol,
-      beneficiary_address: metaInfo?.beneficiary,
-      bonding_curve_address: metaInfo?.bondingCurve,
-      owner_address: metaInfo?.owner,
-      dao_balance: new BigNumber(dao_balance),
+      data: {
+        price,
+        sell_price,
+        sell_price_data,
+        total_supply,
+        price_data,
+        market_cap,
+        market_cap_data,
+        address: aex9Address,
+        name: metaInfo?.token?.name,
+        symbol: metaInfo?.token?.symbol,
+        beneficiary_address: metaInfo?.beneficiary,
+        bonding_curve_address: metaInfo?.bondingCurve,
+        owner_address: metaInfo?.owner,
+        dao_balance: new BigNumber(dao_balance),
+      },
+      failedReads,
     };
+  }
+
+  /** Marks the token, so `changed` mode re-reads it. Never throws. */
+  async markForRefresh(saleAddress: string): Promise<void> {
+    try {
+      await this.tokenRefreshState.mark([saleAddress]);
+    } catch (error: any) {
+      this.logger.error(`markForRefresh->error:: ${saleAddress}`, error?.stack);
+    }
   }
 
   async updateTokenMetaDataFromCreateTx(
@@ -1085,6 +1132,44 @@ export class TokensService {
   }
 
   async createTokenFromRawTransaction(rawTransaction: any): Promise<Token> {
+    const stored = await this.storeCreateTransaction(rawTransaction);
+    if (!stored) {
+      return null;
+    }
+    if (stored.written) {
+      // The upsert may have reset the row. Marked first, so the pull reads
+      // this mark and clears it only after a clean read.
+      await this.markForRefresh(stored.token.sale_address);
+    }
+    await this.queueTokenInfoPull(stored.token.sale_address, {
+      lifo: stored.isNewToken,
+    });
+    return stored.token;
+  }
+
+  async queueTokenInfoPull(
+    saleAddress: string,
+    { lifo = false, shadowCompare = false } = {},
+  ): Promise<void> {
+    const data: IPullTokenInfoQueue = {
+      saleAddress: saleAddress as Encoded.ContractAddress,
+      ...(shadowCompare && { shadowCompare }),
+    };
+    await this.pullTokenInfoQueue.add(data, {
+      jobId: `pullTokenInfo-${saleAddress}`,
+      lifo,
+      removeOnComplete: true,
+    });
+  }
+
+  /**
+   * Stores the token a factory create tx names, without queueing its info
+   * pull. `written` is false when the row already held what the tx says, so
+   * the daily replay can tell new and changed rows from the rest.
+   */
+  async storeCreateTransaction(
+    rawTransaction: any,
+  ): Promise<{ token: Token; isNewToken: boolean; written: boolean } | null> {
     const tx = rawTransaction.tx;
     const factory = await this.communityFactoryService.getCurrentFactory();
     if (
@@ -1174,18 +1259,7 @@ export class TokensService {
       );
     }
 
-    await this.pullTokenInfoQueue.add(
-      {
-        saleAddress: token.sale_address,
-      },
-      {
-        jobId: `pullTokenInfo-${token.sale_address}`,
-        lifo: isNewToken,
-        removeOnComplete: true,
-      },
-    );
-
-    return token;
+    return { token, isNewToken, written: !createDataStored };
   }
 
   async pullLatestCreatedTokensByNameOrSymbol(name: string): Promise<Token> {

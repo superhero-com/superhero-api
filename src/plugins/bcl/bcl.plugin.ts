@@ -5,6 +5,7 @@ import { Tx } from '@/mdw-sync/entities/tx.entity';
 import { PluginSyncState } from '@/mdw-sync/entities/plugin-sync-state.entity';
 import { Transaction } from '@/transactions/entities/transaction.entity';
 import { AccountService } from '@/account/services/account.service';
+import { TokenRefreshStateService } from '@/tokens/services/token-refresh-state.service';
 import { BasePlugin } from '../base-plugin';
 import { PluginFilter, TxPageCursor } from '../plugin.interface';
 import { BclPluginSyncService } from './bcl-plugin-sync.service';
@@ -32,6 +33,7 @@ export class BclPlugin extends BasePlugin {
     private transactionRepository: Repository<Transaction>,
     private bclPluginSyncService: BclPluginSyncService,
     private accountService: AccountService,
+    private readonly tokenRefreshState: TokenRefreshStateService,
   ) {
     super();
   }
@@ -150,6 +152,16 @@ export class BclPlugin extends BasePlugin {
       removedTradesBySale.set(
         row.sale_address,
         (removedTradesBySale.get(row.sale_address) ?? 0) + trade,
+      );
+    }
+    // The removed trades' state changes stay on the token until a re-read,
+    // and one that never lands again names the token in no later scan.
+    try {
+      await this.tokenRefreshState.mark([...removedTradesBySale.keys()]);
+    } catch (error: any) {
+      this.logger.error(
+        `[${this.name}] Failed to mark tokens for a re-read after reorg`,
+        error,
       );
     }
     for (const [saleAddress, removedTrades] of removedTradesBySale) {

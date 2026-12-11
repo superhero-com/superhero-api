@@ -15,7 +15,10 @@ describe('TokenService (bcl plugin)', () => {
       query: jest.fn(),
       update: jest.fn().mockResolvedValue(undefined),
     };
-    const tokensService = { getTokeLivePrice: jest.fn() };
+    const tokensService = {
+      getTokeLivePrice: jest.fn(),
+      markForRefresh: jest.fn().mockResolvedValue(undefined),
+    };
     const service = new TokenService(
       tokensRepository as any,
       tokensService as any,
@@ -179,5 +182,14 @@ describe('TokenService (bcl plugin)', () => {
       expect(tokensService.getTokeLivePrice).toHaveBeenCalledTimes(2);
       expect(tokensRepository.update).toHaveBeenCalledTimes(1);
     });
+  });
+
+  // The only mark a row the indexer creates gets.
+  it('marks a token for a re-read through the tokens service', async () => {
+    const { service, tokensService } = createService();
+
+    await service.markForRefresh('ct_created');
+
+    expect(tokensService.markForRefresh).toHaveBeenCalledWith('ct_created');
   });
 });
