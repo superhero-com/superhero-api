@@ -16,6 +16,12 @@ export interface ShortRecord {
   };
   publication?: 'pending' | 'published' | 'withdrawn';
   safety?: import('./shorts-safety.service').VisualSafety;
+  automaticApproval?: {
+    policy: 'visual-review-v1';
+    evidenceHash: string;
+    sourceSha256: string;
+    at: number;
+  };
   visualReviewHash?: string;
   scanGeneration?: string;
   description?: string;

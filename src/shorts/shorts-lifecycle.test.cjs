@@ -358,6 +358,35 @@ test(
         );
       },
     );
+    await t.test('a restarted lifecycle automatically approves clean evidence and resumes saved intent without a human', async () => {
+      const { ShortsMetadataService } = require('./shorts-metadata.service');
+      const { ShortsRecordsService } = require('./shorts-records.service');
+      const { visualEvidence } = require('./testing/visual-evidence.cjs');
+      const record = item('automatic-intent', { publication: 'pending', moderation: 'pending' });
+      record.safety = visualEvidence(record);
+      await a.query('INSERT INTO shorts_content(network,contract,id,creator,created_at,body) VALUES($1,$2,$3,$4,1,$5)',
+        [scope.network, scope.contract, record.id, record.creator, record]);
+      const draft = item('automatic-private-draft', { publication: undefined, moderation: 'pending' });
+      draft.safety = visualEvidence(draft);
+      await a.query('INSERT INTO shorts_content(network,contract,id,creator,created_at,body) VALUES($1,$2,$3,$4,1,$5)',
+        [scope.network, scope.contract, draft.id, draft.creator, draft]);
+      const fixture = workerFixture([record, draft], { video: () => undefined });
+      const records = new ShortsRecordsService(fixture.chain, new ShortsMetadataService(b));
+      const service = new ShortsService(fixture.chain, fixture.media, { counters: async () => ({ views: 0 }) },
+        undefined, undefined, undefined, undefined, records, fixture.shorts.publisher);
+      const worker = new ShortsHostedHostingService(fixture.chain, fixture.media, service, records, other);
+      await worker.reconcile(); await worker.onModuleDestroy();
+      const saved = await records.get(record.id);
+      assert.equal(saved.moderation, 'approved'); assert.equal(saved.publication, 'pending');
+      assert.equal(saved.automaticApproval.sourceSha256, record.original.sha256);
+      assert.deepEqual(fixture.effects, [['pin', record.id], ['enqueue', record.id]]);
+      const privateDraft = await records.get(draft.id);
+      assert.equal(privateDraft.moderation, 'approved');
+      assert.equal(privateDraft.publication, undefined, 'approval does not publish an unrequested draft');
+      const [job] = await b.query('SELECT result,attempts,lease_token FROM shorts_lifecycle_jobs WHERE id=$1', [record.id]);
+      assert.equal(job.result, 'publication_pending'); assert.equal(job.attempts, 0); assert.equal(job.lease_token, null);
+      await b.query('DELETE FROM shorts_content WHERE id=ANY($1)', [[record.id, draft.id]]);
+    });
     await t.test('approval wakes saved publication immediately after the creator and worker restart', async () => {
       const { ShortsMetadataService } = require('./shorts-metadata.service');
       const { ShortsRecordsService } = require('./shorts-records.service');

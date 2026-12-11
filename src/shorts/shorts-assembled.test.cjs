@@ -364,9 +364,11 @@ test('complete hosted module shares upload, media and publication controls acros
     assert.equal((await request(c, `/uploads/${id}`, undefined, creatorToken)).status, 200);
     const savedIntent = await request(c, `/${id}/publication`, undefined, creatorToken);
     assert.equal(savedIntent.status, 200);
-    assert.equal(savedIntent.body.publicationRequest, 'reviewing');
-    assert.equal((await request(c, `/review/${id}`, { approved: true }, operatorToken)).status, 201);
-    // Approval wakes the saved request after process loss, without another creator action.
+    assert.equal((await meta.get(scope, id)).record.moderation, 'approved');
+    assert.ok((await meta.get(scope, id)).record.automaticApproval);
+    assert.notEqual(savedIntent.body.publicationRequest, 'reviewing');
+    // The clean scan automatically approves and wakes the saved request after process loss.
+    // There is no operator approval or second creator action.
     await Promise.all([b.command('reconcile'), c.command('reconcile')]);
     const jobs = await owner.query('SELECT id,status FROM shorts_publication_jobs');
     assert.deepEqual(jobs.map(j => ({ ...j })), [{ id, status: 'queued' }]);

@@ -1,3 +1,4 @@
+import { canAutomaticallyApprove } from './shorts-automatic-review';
 import {
   shortsStorageScope,
   shortsStorageSourceHash,
@@ -202,6 +203,13 @@ export class ShortsHostedHostingService implements OnModuleDestroy {
     attempt.check();
     if (short.publication === 'withdrawn') {
       return 'retention_pending';
+    }
+    if (canAutomaticallyApprove(short)) {
+      await live();
+      await this.shorts.approveAutomaticInspection(short.id, attempt.signal);
+      // The metadata transaction wakes a new generation. Never continue work
+      // under the old lease or wait for a creator/operator request to resume it.
+      return 'checked';
     }
     if (!officialContentPolicy(short).publish) {
       if (
