@@ -101,10 +101,16 @@ export class FastPullTokensService {
       return;
     }
     // clear all queue for meta info & token holders sync
-    await Promise.all([
-      this.pullTokenHoldersQueue.empty(),
-      this.pullTokenInfoQueue.empty(),
-    ]);
+    await Promise.all(
+      [this.pullTokenHoldersQueue, this.pullTokenInfoQueue].map(
+        async (queue) => {
+          // empty() drops the delayed set but keeps those jobs' data, so
+          // their job ids stay taken and later adds with them do nothing.
+          await queue.clean(0, 'delayed');
+          await queue.empty();
+        },
+      ),
+    );
     this.pullingTokens = true;
 
     try {

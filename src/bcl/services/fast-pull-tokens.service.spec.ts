@@ -90,3 +90,37 @@ describe('FastPullTokensService.pullLatestCreatedTokens', () => {
     expect(fetchJson).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('FastPullTokensService.fastPullTokens', () => {
+  it('drops delayed jobs with their data before emptying the queues', async () => {
+    (fetchJson as jest.Mock)
+      .mockReset()
+      .mockResolvedValue({ data: [], next: null });
+    const queue = () => ({
+      clean: jest.fn().mockResolvedValue([]),
+      empty: jest.fn().mockResolvedValue(undefined),
+    });
+    const holdersQueue = queue();
+    const infoQueue = queue();
+    const service = new FastPullTokensService(
+      { createTokenFromRawTransaction: jest.fn() } as any,
+      {
+        getCurrentFactory: jest.fn().mockResolvedValue({ address: 'ct_f' }),
+      } as any,
+      { saveTransaction: jest.fn() } as any,
+      {} as any,
+      holdersQueue as any,
+      infoQueue as any,
+    );
+
+    await service.fastPullTokens();
+
+    for (const { clean, empty } of [holdersQueue, infoQueue]) {
+      expect(clean.mock.calls).toEqual([[0, 'delayed']]);
+      expect(empty).toHaveBeenCalledTimes(1);
+      expect(clean.mock.invocationCallOrder[0]).toBeLessThan(
+        empty.mock.invocationCallOrder[0],
+      );
+    }
+  });
+});
