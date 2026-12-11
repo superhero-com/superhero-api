@@ -563,23 +563,29 @@ export class ShortsService {
   async publish(actor: string, id: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const creator = this.chain.address(actor);
-    const check = (short: ShortRecord) => {
+    const check = (short: ShortRecord, requireApproval = true) => {
       signal?.throwIfAborted();
       if (short.creator !== creator)
         throw new Error('Only the creator can publish this Short');
       if (short.publication === 'withdrawn')
         throw new Error('Withdrawn Shorts cannot be published');
-      if (!officialContentPolicy(short, this.demoAutoApprove).publish)
+      if (
+        short.moderation === 'rejected' ||
+        short.safety?.status === 'blocked' ||
+        (requireApproval &&
+          !officialContentPolicy(short, this.demoAutoApprove).publish)
+      )
         throw new ForbiddenException(
           'This Short is not approved for publication',
         );
     };
-    const current = async () => {
+    const current = async (requireApproval = true) => {
       const short = await this.item(id);
-      check(short);
+      check(short, requireApproval);
       return short;
     };
-    let short = await current();
+    let short = await current(false);
+    if (short.publication === 'published') check(short);
     if (this.records.shared) {
       if (!this.publisher)
         throw new ServiceUnavailableException(
@@ -595,13 +601,21 @@ export class ShortsService {
         return this.publication(actor, id, signal);
       }
       // The same metadata transaction schedules durable lifecycle work. The
-      // request acknowledges intent; only its claimed worker may upload media.
+      // request acknowledges intent, including while review is pending. Approval
+      // reschedules the same durable job; its worker still enforces the policy.
       if (short.publication !== 'pending')
         await this.records.change(id, (record) => {
-          check(record);
+          check(record, false);
           if (record.publication !== 'published')
             record.publication = 'pending';
         });
+      return this.publication(actor, id, signal);
+    }
+    if (!officialContentPolicy(short, this.demoAutoApprove).publish) {
+      await this.records.change(id, (record) => {
+        check(record, false);
+        if (record.publication !== 'published') record.publication = 'pending';
+      });
       return this.publication(actor, id, signal);
     }
     const existing = await this.chain.read('get_short', [id], signal);
@@ -639,6 +653,27 @@ export class ShortsService {
     let short = await this.item(id);
     if (short.creator !== actor)
       throw new ForbiddenException('Creator access required');
+    if (
+      short.publication !== 'published' &&
+      short.publication !== 'withdrawn' &&
+      !officialContentPolicy(short, this.demoAutoApprove).publish
+    ) {
+      // Acknowledging saved intent never depends on publisher/node availability.
+      // The lifecycle worker rechecks approval before any publication work.
+      return {
+        ...this.present(short, actor, true, 'draft', {
+          ...(await this.analytics.counters(id)),
+          likes: 0,
+          liked: false,
+        }),
+        publicationRequest:
+          short.publication === 'pending' &&
+          short.moderation !== 'rejected' &&
+          short.safety?.status !== 'blocked'
+            ? 'reviewing'
+            : undefined,
+      };
+    }
     if (!this.records.shared) return this.describe(short, actor, true, signal);
     if (!this.publisher)
       throw new ServiceUnavailableException(

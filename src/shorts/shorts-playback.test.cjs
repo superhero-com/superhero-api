@@ -103,7 +103,7 @@ function fixture(changes = {}) {
   };
 }
 
-test('publication and every public metadata path deny unreviewed, failed, blocked and stale decisions', async t => {
+test('review-pending intent remains private and every public path denies unapproved content', async t => {
   for (const [name, changes] of [
     ['unreviewed', { moderation: 'pending' }],
     ['rejected', { moderation: 'rejected' }],
@@ -115,9 +115,16 @@ test('publication and every public metadata path deny unreviewed, failed, blocke
     ['stale review', { safety: { status: 'review', evidenceHash: 'new' }, visualReviewHash: 'old' }],
   ]) await t.test(name, async () => {
     const f = fixture(changes);
-    await assert.rejects(f.service.publish('creator', f.short.id), { status: 403 });
-    assert.deepEqual(f.effects, []);
-    assert.equal(f.short.publication, undefined, 'denied content does not get a recoverable publish intent');
+    if (name === 'rejected' || name === 'blocked scan') {
+      await assert.rejects(f.service.publish('creator', f.short.id), { status: 403 });
+      assert.equal(f.short.publication, undefined, 'denied content does not get a publish intent');
+    } else {
+      const pending = await f.service.publish('creator', f.short.id);
+      assert.equal(pending.publicationRequest, 'reviewing');
+      assert.equal(pending.publicationStatus, 'draft');
+      assert.equal(f.short.publication, 'pending', 'intent waits for a valid approval');
+    }
+    assert.deepEqual(f.effects, [], 'unapproved intent cannot pin, sign or enable delivery');
     f.register();
     for (const read of ['playbackDescriptor', 'shared', 'ensurePlayable'])
       await assert.rejects(f.service[read](f.short.id), { status: 404 });

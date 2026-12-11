@@ -132,7 +132,7 @@ export class ShortsStudioReadService {
           media.network,
           media.contract,
           creator,
-          health.height - 2,
+          health.height,
           start,
           end,
           query.status,
@@ -177,7 +177,13 @@ export class ShortsStudioReadService {
           first && (previous ? hasMore : !!cursor.position)
             ? cursor.encode(position(first), 'previous')
             : null,
-        index: { ...health, confirmedHeight: Math.max(0, health.height - 2) },
+        // The projection contains canonical, successfully executed transactions.
+        // Creator status and Likes do not wait for the separate earnings window.
+        index: {
+          ...health,
+          confirmationsRequired: 1,
+          confirmedHeight: health.height,
+        },
         period: { days: query.days, start, end },
       };
     });

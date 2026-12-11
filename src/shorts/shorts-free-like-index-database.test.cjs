@@ -112,14 +112,14 @@ test('sponsored free Like: PostgreSQL replay, orphan recovery and current-contra
       caller_id: actor, contract_id: old, function: 'paid_like', return_type: 'ok', log: [log(old, 'PaidLike', 17)] } }));
   await assert.rejects(processor.processTransaction(paid, 'backward'), /Unrecognized Shorts contract/);
 
-  await t.test('real event decoding and duplicate backfill preserve outer identity and three confirmations', async () => {
+  await t.test('real event decoding and duplicate backfill preserve outer identity and immediate Studio counts', async () => {
     await backfill().run(11, () => false);
     const row = await repo.findOneByOrFail({ hash: outerHash });
     assert.equal(row.type, 'PayingForTx'); assert.equal(row.raw.tx.tx.callerId, actor);
     await processor.processTransaction(row, 'live'); await processor.processTransaction(row, 'backward');
     assert.deepEqual(await events(), [{ tx_hash: outerHash, log_index: 0, block_height: 10,
       action: 'Liked', actor, beneficiary: creator, amount: '0' }]);
-    assert.equal((await readStudio()).likes, 0, 'two-confirmation Like is not included');
+    await tip(10); assert.equal((await readStudio()).likes, 1, 'a successful canonical Like counts at its inclusion height');
     await tip(12); assert.equal((await readStudio()).likes, 1);
     const ledger = await index.report(creator, 0, 172800000);
     assert.equal(ledger.paidLikes, 0); assert.equal(ledger.earned, '0');
@@ -135,7 +135,7 @@ test('sponsored free Like: PostgreSQL replay, orphan recovery and current-contra
     raw.block_height = 11; raw.block_hash = replacement;
     await backfill().run(12, () => false); await backfill().run(12, () => false);
     assert.equal((await events()).length, 1); assert.equal((await events())[0].block_height, 11);
-    assert.equal((await readStudio()).likes, 0);
+    await tip(11); assert.equal((await readStudio()).likes, 1, 're-inclusion restores the Like without extra depth');
     await tip(13); assert.equal((await readStudio()).likes, 1);
   });
   await t.test('failed projection leaves coverage incomplete and a fresh backfill resumes exact identity', async () => {

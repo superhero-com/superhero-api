@@ -358,6 +358,38 @@ test(
         );
       },
     );
+    await t.test('approval wakes saved publication immediately after the creator and worker restart', async () => {
+      const { ShortsMetadataService } = require('./shorts-metadata.service');
+      const { ShortsRecordsService } = require('./shorts-records.service');
+      const record = item('review-intent', { publication: undefined, moderation: 'pending' });
+      await a.query('INSERT INTO shorts_content(network,contract,id,creator,created_at,body) VALUES($1,$2,$3,$4,1,$5)',
+        [scope.network, scope.contract, record.id, record.creator, record]);
+      const fixture = workerFixture([record], { video: () => undefined });
+      fixture.chain.address = value => value;
+      const records = new ShortsRecordsService(fixture.chain, new ShortsMetadataService(a));
+      const service = new ShortsService(fixture.chain, fixture.media, { counters: async () => ({ views: 0 }) },
+        undefined, undefined, undefined, undefined, records, fixture.shorts.publisher);
+      assert.equal((await service.publish(record.creator, record.id)).publicationRequest, 'reviewing');
+      const worker = new ShortsHostedHostingService(fixture.chain, fixture.media, fixture.shorts, records, jobs);
+      await worker.reconcile(); await worker.onModuleDestroy();
+      assert.deepEqual(fixture.effects, []);
+      assert.equal(await jobs.claim(scope), undefined, 'review wait is parked');
+      // New service and DB connection model a restart with no browser or process state.
+      const reopened = new ShortsRecordsService(fixture.chain, new ShortsMetadataService(b));
+      const restarted = new ShortsService(fixture.chain, fixture.media, { counters: async () => ({ views: 0 }) },
+        undefined, undefined, undefined, undefined, reopened, fixture.shorts.publisher);
+      assert.equal((await restarted.publication(record.creator, record.id)).publicationRequest, 'reviewing');
+      await restarted.moderate(record.id, true, 'Approved review', undefined, false, 'ak_operator');
+      const claim = await other.claim(scope);
+      assert.equal(claim.id, record.id, 'approval wakes the job without its five-minute backoff');
+      assert.equal(await other.settle(scope, claim, 'publication_pending'), true);
+      await b.query("UPDATE shorts_lifecycle_jobs SET next_at=clock_timestamp() WHERE id=$1", [record.id]);
+      const resumed = new ShortsHostedHostingService(fixture.chain, fixture.media, fixture.shorts, reopened, other);
+      await resumed.reconcile(); await resumed.onModuleDestroy();
+      assert.deepEqual(fixture.effects, [['pin', record.id], ['enqueue', record.id]]);
+      assert.equal((await reopened.get(record.id)).publication, 'pending');
+      await b.query("DELETE FROM shorts_content WHERE id=$1", [record.id]);
+    });
     await t.test(
       'changes enqueue atomically and invalidate stale generations while unrelated report fields do not',
       async () => {
@@ -768,6 +800,39 @@ test('creator requests acknowledge durable intent without storage, node IO or th
   await assert.rejects(service.publish(record.creator, record.id), { status: 403 });
   const saved = await service.publication(record.creator, record.id);
   assert.equal(saved.publicationPending, true); assert.notEqual(saved.status, 'active');
+});
+
+test('review-pending publication is saved once, survives service restart and never bypasses approval', async () => {
+  const record = item('reviewed', { publication: undefined, moderation: 'pending' });
+  let changes = 0;
+  const records = { shared: true, async get() { return structuredClone(record); }, async change(_id, update) { changes++; update(record); return structuredClone(record); } };
+  const no = () => assert.fail('Review acknowledgement must not contact storage, chain or publisher');
+  const create = () => new ShortsService({ address: value => value, read: no, write: no }, { safety: { demoAutoApprove: false }, pin: no },
+    { counters: async () => ({ views: 0 }) }, undefined, undefined, undefined, undefined, records, { enqueue: no, status: no });
+  const initial = await create().publication(record.creator, record.id);
+  assert.equal(initial.publicationPending, false);
+  assert.equal(initial.publicationRequest, undefined);
+  const accepted = await create().publish(record.creator, record.id);
+  assert.equal(accepted.publicationPending, true);
+  assert.equal(accepted.publicationRequest, 'reviewing');
+  assert.equal(accepted.publicationStatus, 'draft');
+  const restarted = create();
+  assert.equal((await restarted.publication(record.creator, record.id)).publicationRequest, 'reviewing');
+  await restarted.publish(record.creator, record.id);
+  assert.equal(changes, 1);
+  const before = workerFixture([record]); await before.worker.reconcile(); await before.worker.onModuleDestroy();
+  assert.deepEqual(before.effects, []);
+  record.moderation = 'approved';
+  const after = workerFixture([record], { video: () => undefined });
+  await after.worker.reconcile(); await after.worker.onModuleDestroy();
+  assert.deepEqual(after.effects, [['pin', record.id], ['enqueue', record.id]]);
+  for (const denied of [{ moderation: 'rejected' }, { safety: { status: 'blocked' } }, { publication: 'withdrawn' }]) {
+    const copy = { ...record, ...denied };
+    const worker = workerFixture([copy]); await worker.worker.reconcile(); await worker.worker.onModuleDestroy();
+    assert.deepEqual(worker.effects, []);
+  }
+  record.moderation = 'rejected';
+  await assert.rejects(restarted.publish(record.creator, record.id), { status: 403 });
 });
 
 test('a delayed creator request cannot revert a concurrently confirmed publication to pending', async () => {
