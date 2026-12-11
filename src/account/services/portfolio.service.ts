@@ -226,7 +226,7 @@ export class PortfolioService {
         this.resolveAccountAddress(address),
         // Resolve all block heights in a single batch query against the local
         // key_blocks table. Any timestamps not covered by the table (sync gaps)
-        // fall back to individual resolution.
+        // fall back to the transactions table.
         batchTimestampToAeHeight(targetTimestamps, this.dataSource),
       ]);
     // Build the ordered block-height array.  If a timestamp was not resolved by
