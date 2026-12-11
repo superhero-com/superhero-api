@@ -109,6 +109,7 @@ export class ShortsRecordsService implements OnModuleInit {
           (!creator || short.creator === creator) &&
           (!publishedOnly ||
             (short.publication === 'published' &&
+              !short.adminHidden &&
               short.moderation !== 'rejected')) &&
           (!after ||
             short.createdAt < after.at ||
