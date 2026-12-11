@@ -548,6 +548,11 @@ export class TokensService {
           saleAddress,
         );
         const tokenContractInstance = await instance?.tokenContractInstance();
+        // bctsl-sdk 1.1.0 never caches this, so each metaInfo() re-read the
+        // token address and reloaded the contract; neither ever changes.
+        if (instance) {
+          instance.tokenContractInstance = async () => tokenContractInstance;
+        }
 
         this.contracts[saleAddress] = {
           ...(this.contracts[saleAddress] || {}),

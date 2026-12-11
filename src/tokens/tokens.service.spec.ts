@@ -9,6 +9,7 @@ import {
   TokensService,
 } from './tokens.service';
 import { fetchJson, FetchJsonHttpError } from '@/utils/common';
+import { BondingCurveTokenSale, initTokenSale } from 'bctsl-sdk';
 import { Not } from 'typeorm';
 
 jest.mock('@/utils/common', () => {
@@ -18,6 +19,15 @@ jest.mock('@/utils/common', () => {
     fetchJson: jest.fn(),
   };
 });
+
+// Inherit, don't spread: the SDK requires its own index mid-load, re-entering
+// this factory, so a copy would lack TokenSale.price's helpers. Define rather
+// than assign, as the inherited export is a getter.
+jest.mock('bctsl-sdk', () =>
+  Object.create(jest.requireActual('bctsl-sdk'), {
+    initTokenSale: { value: jest.fn() },
+  }),
+);
 
 describe('TokensService', () => {
   let service: TokensService;
@@ -1244,6 +1254,58 @@ describe('TokensService', () => {
         { conflictPaths: ['sale_address'] },
       );
     });
+  });
+
+  it('loads the token contract once across price refreshes', async () => {
+    const tokenContract = {
+      $options: { address: 'ct_aex9' },
+      meta_info: jest.fn().mockResolvedValue({
+        decodedResult: { name: 'WORD', symbol: 'WORD', decimals: 18n },
+      }),
+      total_supply: jest.fn().mockResolvedValue({ decodedResult: 10n ** 21n }),
+    };
+    const sale = new BondingCurveTokenSale(
+      {
+        $options: { address: 'ct_sale' },
+        get_state: jest.fn().mockResolvedValue({
+          decodedResult: {
+            owner: 'ak_owner',
+            beneficiary: 'ak_beneficiary',
+            bonding_curve: 'ct_curve',
+            token_contract: 'ct_aex9',
+          },
+        }),
+        price: jest.fn().mockResolvedValue({ decodedResult: 2n * 10n ** 18n }),
+        sell_return: jest.fn().mockResolvedValue({ decodedResult: 10n ** 18n }),
+      } as any,
+      {} as any,
+    );
+    // Stands in for the SDK's own load, which goes to the node on every call.
+    const loadTokenContract = jest.fn().mockResolvedValue(tokenContract);
+    sale.tokenContractInstance = loadTokenContract;
+    (initTokenSale as jest.Mock).mockResolvedValueOnce({ instance: sale });
+    (service as any).aeSdkService = {
+      sdk: { getBalance: jest.fn().mockResolvedValue('0') },
+    };
+    (service as any).aePricingService = {
+      getPriceData: jest.fn().mockResolvedValue({}),
+    };
+    const token = { sale_address: 'ct_sale' } as any;
+
+    await service.getTokeLivePrice(token);
+    const refreshed = await service.getTokeLivePrice(token);
+
+    expect(loadTokenContract).toHaveBeenCalledTimes(1);
+    expect(refreshed).toMatchObject({
+      address: 'ct_aex9',
+      name: 'WORD',
+      symbol: 'WORD',
+      owner_address: 'ak_owner',
+      beneficiary_address: 'ak_beneficiary',
+      bonding_curve_address: 'ct_curve',
+    });
+    expect(refreshed.price.toFixed()).toBe('2');
+    expect(refreshed.sell_price.toFixed()).toBe('1');
   });
 
   describe('getToken for a sale address not in the database', () => {
