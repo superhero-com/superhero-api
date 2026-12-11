@@ -6,6 +6,7 @@ import { In, IsNull, Not, Raw, Repository, SelectQueryBuilder } from 'typeorm';
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
 import { AeSdkService } from '@/ae/ae-sdk.service';
 import { CommunityFactoryService } from '@/ae/community-factory.service';
+import { isAeContractAddress } from '@/common/validation/request-validation';
 import {
   ACTIVE_NETWORK,
   BCL_FUNCTIONS,
@@ -24,6 +25,7 @@ import { InjectQueue } from '@nestjs/bull';
 import { CommunityFactory, initTokenSale, TokenSale } from 'bctsl-sdk';
 import BigNumber from 'bignumber.js';
 import { Queue } from 'bull';
+import { LRUCache } from 'lru-cache';
 import moment from 'moment';
 import { TokenHolder } from './entities/token-holders.entity';
 import { TokenEligibilityCounts } from './entities/token-eligibility-counts.entity';
@@ -142,6 +144,14 @@ export class TokensService {
   // hashtext(aex9_address), so holder syncs serialise per token, not globally.
   private static readonly HOLDER_SYNC_LOCK_NS = 0x746b686c; // 'tkhl'
   private static readonly MAX_CACHED_CONTRACTS = 200;
+  // The wallet looks up the contract of each DEX, allowance and token-sale call
+  // it signs; values are expiry times.
+  private static readonly NON_SALE_CONTRACT_TTL_MS = 60 * 60 * 1000;
+  private readonly nonSaleContracts = new LRUCache<string, number>({
+    max: 10_000,
+  });
+  // A middleware outage adds at most this to a lookup before its fallback.
+  private static readonly LOOKUP_MDW_DEADLINE_MS = 3_000;
   // What createTokenFromRawTransaction takes from the create tx, besides
   // created_at.
   private static readonly CREATE_TX_FIELDS = [
@@ -335,6 +345,10 @@ export class TokensService {
     }
   }
 
+  /**
+   * For the indexer: an unknown address waits for a just-created sale. HTTP
+   * callers use lookupToken.
+   */
   async getToken(address: string, withoutRank = false): Promise<Token> {
     const existingToken = await this.findByAddress(address, withoutRank);
 
@@ -348,6 +362,51 @@ export class TokensService {
     }
 
     return this.createToken(address as Encoded.ContractAddress, withoutRank);
+  }
+
+  /**
+   * getToken for HTTP callers: an unknown address costs one middleware request
+   * instead of the indexer's wait for a new sale (~16 node requests, ~9 s).
+   * The indexer keeps getToken, where a null would drop a trade.
+   */
+  async lookupToken(address: string, withoutRank = false): Promise<Token> {
+    const existingToken = await this.findByAddress(address, withoutRank);
+    if (existingToken) {
+      return existingToken;
+    }
+
+    if (!address.startsWith('ct_')) {
+      return this.pullLatestCreatedTokensByNameOrSymbol(address);
+    }
+    if (
+      !isAeContractAddress(address) ||
+      (this.nonSaleContracts.get(address) ?? 0) > Date.now()
+    ) {
+      return null;
+    }
+
+    const saleAddress = address as Encoded.ContractAddress;
+    let createTx: any;
+    try {
+      const factory = await this.communityFactoryService.getCurrentFactory();
+      createTx = await this.readFactoryCreateTx(saleAddress, factory.address, {
+        failFast: true,
+      });
+    } catch {
+      return this.createToken(saleAddress, withoutRank);
+    }
+    // Unknown, or a sale the middleware has not indexed yet.
+    if (createTx === undefined) {
+      return null;
+    }
+    if (createTx === null) {
+      this.nonSaleContracts.set(
+        address,
+        Date.now() + TokensService.NON_SALE_CONTRACT_TTL_MS,
+      );
+      return null;
+    }
+    return this.createToken(saleAddress, withoutRank);
   }
 
   async getTokenAex9Address(token: Token | null | undefined): Promise<string> {
@@ -465,34 +524,12 @@ export class TokensService {
     const retryDelay = 5000; // 5 seconds
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      let response: any;
-      try {
-        const contractInfo = await fetchJson(
-          `${ACTIVE_NETWORK.middlewareUrl}/v2/contracts/${saleAddress}`,
-        );
-        if (contractInfo?.source_tx_hash) {
-          response = await fetchJson(
-            `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions/${contractInfo.source_tx_hash}`,
-          );
-        }
-      } catch (error) {
-        // The node can serve a new sale before the middleware has indexed it.
-        if (!(error instanceof FetchJsonHttpError && error.status === 404)) {
-          throw error;
-        }
-      }
-
-      const tx = response?.tx;
-      if (tx) {
-        // A directly deployed contract's source tx names the contract itself
-        // as contract_id, so require the factory call that returned this sale.
-        const isFactoryCreate =
-          tx.type === 'ContractCallTx' &&
-          tx.contract_id === factory.address &&
-          tx.function === BCL_FUNCTIONS.create_community &&
-          tx.return_type === 'ok' &&
-          tx.return?.value?.[1]?.value === saleAddress;
-        return isFactoryCreate ? response : null;
+      const createTx = await this.readFactoryCreateTx(
+        saleAddress,
+        factory.address,
+      );
+      if (createTx !== undefined) {
+        return createTx;
       }
 
       this.logger.warn(
@@ -506,6 +543,55 @@ export class TokensService {
     throw new Error(
       `for sale address:${saleAddress}, failed to load the create transaction`,
     );
+  }
+
+  /**
+   * One try of findFactoryCreateTx: undefined while not indexed yet. failFast
+   * skips fetchJson's retries and bounds both requests, for a caller with a
+   * fallback.
+   */
+  private async readFactoryCreateTx(
+    saleAddress: Encoded.ContractAddress,
+    factoryAddress: string,
+    { failFast = false } = {},
+  ) {
+    const options = failFast
+      ? { signal: AbortSignal.timeout(TokensService.LOOKUP_MDW_DEADLINE_MS) }
+      : undefined;
+    let response: any;
+    try {
+      const contractInfo = await fetchJson(
+        `${ACTIVE_NETWORK.middlewareUrl}/v2/contracts/${saleAddress}`,
+        options,
+        failFast,
+      );
+      if (contractInfo?.source_tx_hash) {
+        response = await fetchJson(
+          `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions/${contractInfo.source_tx_hash}`,
+          options,
+          failFast,
+        );
+      }
+    } catch (error) {
+      // The node can serve a new sale before the middleware has indexed it.
+      if (!(error instanceof FetchJsonHttpError && error.status === 404)) {
+        throw error;
+      }
+    }
+
+    const tx = response?.tx;
+    if (!tx) {
+      return undefined;
+    }
+    // A directly deployed contract's source tx names the contract itself
+    // as contract_id, so require the factory call that returned this sale.
+    const isFactoryCreate =
+      tx.type === 'ContractCallTx' &&
+      tx.contract_id === factoryAddress &&
+      tx.function === BCL_FUNCTIONS.create_community &&
+      tx.return_type === 'ok' &&
+      tx.return?.value?.[1]?.value === saleAddress;
+    return isFactoryCreate ? response : null;
   }
 
   async getTokenContracts(token: Token) {

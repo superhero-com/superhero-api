@@ -1521,6 +1521,189 @@ describe('TokensService', () => {
       expectNothingWritten();
       expect(sleep).not.toHaveBeenCalled();
     });
+
+    describe('through lookupToken', () => {
+      // A real contract that is not a sale: the AEX9 token beside it.
+      const NON_SALE = AEX9;
+      const deployedDirectly = {
+        [`/v2/contracts/${NON_SALE}`]: {
+          contract: NON_SALE,
+          source_tx_hash: 'th_deploy',
+        },
+        '/v3/transactions/th_deploy': {
+          hash: 'th_deploy',
+          tx: {
+            type: 'ContractCreateTx',
+            contract_id: NON_SALE,
+            return_type: 'ok',
+          },
+        },
+      };
+
+      let now: number;
+
+      beforeEach(() => {
+        now = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+      });
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      it('creates a token minted by the current factory', async () => {
+        serveMdw(indexed());
+
+        await expect(service.lookupToken(SALE, true)).resolves.toMatchObject({
+          sale_address: SALE,
+          factory_address: FACTORY,
+          create_tx_hash: CREATE_TX_HASH,
+        });
+        expect(service.findByAddress).toHaveBeenLastCalledWith(SALE, true);
+      });
+
+      it('answers an unknown address from one middleware request', async () => {
+        serveMdw({});
+
+        await expect(service.lookupToken(SALE)).resolves.toBeNull();
+
+        expect(fetchJson).toHaveBeenCalledTimes(1);
+        expect(service.getTokenContractsBySaleAddress).not.toHaveBeenCalled();
+        expect(sleep).not.toHaveBeenCalled();
+        expectNothingWritten();
+      });
+
+      it.each([
+        ['the contract', {}],
+        [
+          'its create tx',
+          {
+            [`/v2/contracts/${SALE}`]: {
+              contract: SALE,
+              source_tx_hash: CREATE_TX_HASH,
+            },
+          },
+        ],
+      ])(
+        'finds a new sale once the middleware has indexed %s',
+        async (_, notYetIndexed) => {
+          serveMdw(notYetIndexed);
+          await expect(service.lookupToken(SALE)).resolves.toBeNull();
+
+          serveMdw(indexed());
+          await expect(service.lookupToken(SALE)).resolves.toMatchObject({
+            sale_address: SALE,
+          });
+        },
+      );
+
+      it('rejects a malformed address without an upstream request', async () => {
+        await expect(
+          service.lookupToken(`${SALE.slice(0, -1)}7`),
+        ).resolves.toBeNull();
+
+        expect(fetchJson).not.toHaveBeenCalled();
+        expect(service.getTokenContractsBySaleAddress).not.toHaveBeenCalled();
+      });
+
+      it('remembers a contract that is not a sale for an hour', async () => {
+        serveMdw(deployedDirectly);
+
+        await expect(service.lookupToken(NON_SALE)).resolves.toBeNull();
+        now += 60 * 60 * 1000 - 1;
+        await expect(service.lookupToken(NON_SALE)).resolves.toBeNull();
+        expect(fetchJson).toHaveBeenCalledTimes(2);
+
+        now += 1;
+        await expect(service.lookupToken(NON_SALE)).resolves.toBeNull();
+        expect(fetchJson).toHaveBeenCalledTimes(4);
+        expect(service.getTokenContractsBySaleAddress).not.toHaveBeenCalled();
+      });
+
+      it('does not let a remembered contract affect getToken', async () => {
+        serveMdw(deployedDirectly);
+        await service.lookupToken(NON_SALE);
+
+        await expect(service.getToken(NON_SALE)).resolves.toBeNull();
+
+        expect(service.getTokenContractsBySaleAddress).toHaveBeenCalledWith(
+          NON_SALE,
+        );
+        expect(fetchJson).toHaveBeenCalledTimes(4);
+      });
+
+      it('falls back to the waiting path when the middleware errors', async () => {
+        serveMdw(indexed());
+        (fetchJson as jest.Mock).mockRejectedValueOnce(
+          new FetchJsonHttpError('bad gateway', 502),
+        );
+
+        await expect(service.lookupToken(SALE)).resolves.toMatchObject({
+          sale_address: SALE,
+        });
+        expect(service.getTokenContractsBySaleAddress).toHaveBeenCalled();
+
+        // createToken's own reads keep fetchJson's retries, as the indexer needs.
+        const [, ...waiting] = (fetchJson as jest.Mock).mock.calls;
+        expect(waiting).not.toHaveLength(0);
+        expect(
+          waiting.filter(
+            ([, options, shouldNotRetry]) => shouldNotRetry || options?.signal,
+          ),
+        ).toEqual([]);
+      });
+
+      it('falls back when the deadline passes during a hung request', async () => {
+        // Jest's fake timers don't drive AbortSignal.timeout.
+        const deadline = new AbortController();
+        const timeout = jest
+          .spyOn(AbortSignal, 'timeout')
+          .mockReturnValue(deadline.signal);
+        serveMdw(indexed());
+        (fetchJson as jest.Mock)
+          .mockResolvedValueOnce(indexed()[`/v2/contracts/${SALE}`])
+          .mockImplementationOnce((_url: string, { signal }: RequestInit) => {
+            const hung = new Promise((_, reject) =>
+              signal.addEventListener('abort', () => reject(signal.reason)),
+            );
+            deadline.abort();
+            return hung;
+          });
+
+        await expect(service.lookupToken(SALE)).resolves.toMatchObject({
+          sale_address: SALE,
+        });
+
+        // One 3 s deadline for both reads, and neither is retried.
+        expect(timeout.mock.calls).toEqual([[3_000]]);
+        for (const call of [1, 2]) {
+          expect(fetchJson).toHaveBeenNthCalledWith(
+            call,
+            expect.any(String),
+            { signal: deadline.signal },
+            true,
+          );
+        }
+      });
+
+      it('returns a stored token without asking the middleware', async () => {
+        rows[SALE] = { sale_address: SALE, name: 'RTTT' };
+
+        await expect(service.lookupToken(SALE, true)).resolves.toBe(rows[SALE]);
+
+        expect(service.findByAddress).toHaveBeenCalledWith(SALE, true);
+        expect(fetchJson).not.toHaveBeenCalled();
+      });
+
+      it('resolves a name the database does not have yet', async () => {
+        const token = { sale_address: SALE, name: 'RTTT' } as any;
+        jest
+          .spyOn(service, 'pullLatestCreatedTokensByNameOrSymbol')
+          .mockResolvedValue(token);
+
+        await expect(service.lookupToken('RTTT')).resolves.toBe(token);
+      });
+    });
   });
 
   describe('lookup by name or symbol', () => {

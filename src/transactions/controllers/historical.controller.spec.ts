@@ -28,7 +28,7 @@ describe('HistoricalController', () => {
         {
           provide: TokensService,
           useValue: {
-            getToken: jest
+            lookupToken: jest
               .fn()
               .mockResolvedValue({ id: 1, address: 'test_token' }),
           },
@@ -74,12 +74,12 @@ describe('HistoricalController', () => {
     it('should return historical data', async () => {
       const result = await controller.findByAddress('test_token');
       expect(result).toEqual([{ price: 10 }]);
-      expect(tokenService.getToken).toHaveBeenCalledWith('test_token', true);
+      expect(tokenService.lookupToken).toHaveBeenCalledWith('test_token', true);
       expect(tokenHistoryService.getHistoricalData).toHaveBeenCalled();
     });
 
     it('should throw NotFoundException when the token does not resolve', async () => {
-      jest.spyOn(tokenService, 'getToken').mockResolvedValueOnce(null);
+      jest.spyOn(tokenService, 'lookupToken').mockResolvedValueOnce(null);
       await expect(controller.findByAddress('missing_token')).rejects.toThrow(
         NotFoundException,
       );
@@ -88,7 +88,7 @@ describe('HistoricalController', () => {
 
   describe('getPaginatedHistory', () => {
     it('should throw NotFoundException when the token does not resolve', async () => {
-      jest.spyOn(tokenService, 'getToken').mockResolvedValueOnce(null);
+      jest.spyOn(tokenService, 'lookupToken').mockResolvedValueOnce(null);
       await expect(
         controller.getPaginatedHistory('missing_token'),
       ).rejects.toThrow(NotFoundException);
@@ -99,7 +99,7 @@ describe('HistoricalController', () => {
     it('should return preview data', async () => {
       const result = await controller.getForPreview('test_token');
       expect(result).toEqual({ preview: 'data' });
-      expect(tokenService.getToken).toHaveBeenCalledWith('test_token', true);
+      expect(tokenService.lookupToken).toHaveBeenCalledWith('test_token', true);
       expect(tokenHistoryService.getForPreview).toHaveBeenCalled();
     });
   });
@@ -144,7 +144,7 @@ describe('HistoricalController (HTTP)', () => {
         {
           provide: TokensService,
           useValue: {
-            getToken: jest
+            lookupToken: jest
               .fn()
               .mockResolvedValue({ sale_address: 'ct_sale', symbol: 'TKN' }),
           },

@@ -347,7 +347,7 @@ export class TokensController {
     type: TokenDto,
   })
   async findByAddress(@Param('address') address: string) {
-    const token = await this.tokensService.getToken(address);
+    const token = await this.tokensService.lookupToken(address);
 
     if (token) {
       await this.attachCollectionInfo([token as any]);
