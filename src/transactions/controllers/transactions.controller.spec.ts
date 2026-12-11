@@ -34,7 +34,7 @@ describe('TransactionsController', () => {
         {
           provide: TokensService,
           useValue: {
-            getToken: jest.fn().mockResolvedValue({
+            lookupToken: jest.fn().mockResolvedValue({
               id: 1,
               address: 'test_token',
               sale_address: 'test_sale_address',
@@ -169,7 +169,9 @@ describe('TransactionsController', () => {
     });
 
     it('should return an empty page when token lookup returns null', async () => {
-      jest.spyOn(tokenService, 'getToken').mockResolvedValueOnce(null as any);
+      jest
+        .spyOn(tokenService, 'lookupToken')
+        .mockResolvedValueOnce(null as any);
       const createQueryBuilderSpy = jest
         .spyOn(transactionsRepository, 'createQueryBuilder')
         .mockReturnValue({
@@ -197,7 +199,7 @@ describe('TransactionsController', () => {
 
     it('should return an empty page when token lookup throws', async () => {
       jest
-        .spyOn(tokenService, 'getToken')
+        .spyOn(tokenService, 'lookupToken')
         .mockRejectedValueOnce(new Error('invalid token'));
       jest.spyOn(transactionsRepository, 'createQueryBuilder').mockReturnValue({
         orderBy: jest.fn().mockReturnThis(),
@@ -270,7 +272,7 @@ describe('TransactionsController', () => {
           await get(`?token_address=test_token&${query}`).expect(400);
         }
         expect(createQueryBuilder).not.toHaveBeenCalled();
-        expect(tokenService.getToken).not.toHaveBeenCalled();
+        expect(tokenService.lookupToken).not.toHaveBeenCalled();
         expect(
           communityFactoryService.getCurrentFactory,
         ).not.toHaveBeenCalled();

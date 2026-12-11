@@ -37,7 +37,7 @@ export class TokenPerformanceController {
     type: TokenPriceMovementDto,
   })
   async performance(@Param('address') address: string) {
-    const token = await this.tokensService.getToken(address, true);
+    const token = await this.tokensService.lookupToken(address, true);
 
     if (!token) {
       throw new NotFoundException('Token not found');
