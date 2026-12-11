@@ -5,20 +5,17 @@ import {
 } from './leaderboard-snapshot.service';
 import { LEADERBOARD_SNAPSHOT_MAX_CANDIDATES } from './leaderboard.types';
 import { BclPnlService, TokenPnlResult } from './bcl-pnl.service';
-import { timestampToAeHeight } from '@/utils/getBlochHeight';
+import { batchTimestampToAeHeight } from '@/utils/getBlochHeight';
 
 const DAY_MS = 24 * 3600 * 1000;
 const BLOCK_MS = 3 * 60 * 1000;
 
-// Approximates timestampToAeHeight: points older than 48h snap to the end of their day.
+// Stands in for the key_blocks lookup: one key block every 3 minutes.
 jest.mock('@/utils/getBlochHeight', () => ({
-  timestampToAeHeight: jest.fn(async (ts: number) => {
-    const snapped =
-      Date.now() - ts > 2 * 24 * 3600 * 1000
-        ? new Date(ts).setUTCHours(23, 59, 59, 999)
-        : ts;
-    return Math.floor(Math.min(snapped, Date.now()) / (3 * 60 * 1000));
-  }),
+  batchTimestampToAeHeight: jest.fn(
+    async (timestamps: number[]) =>
+      new Map(timestamps.map((ts) => [ts, Math.floor(ts / (3 * 60 * 1000))])),
+  ),
 }));
 
 const heightAt = (ms: number) => Math.floor(ms / BLOCK_MS);
@@ -162,7 +159,7 @@ describe('LeaderboardSnapshotService', () => {
 
   beforeEach(() => {
     jest.useFakeTimers({ now: noon });
-    jest.mocked(timestampToAeHeight).mockClear();
+    jest.mocked(batchTimestampToAeHeight).mockClear();
   });
 
   afterEach(() => {
@@ -196,13 +193,52 @@ describe('LeaderboardSnapshotService', () => {
       ([address, height]) => `${address}:${height}`,
     );
     expect(new Set(points).size).toBe(points.length);
-    const sampled = await Promise.all(
-      jest.mocked(timestampToAeHeight).mock.results.map((r) => r.value),
-    );
+    const sampled = (
+      await Promise.all(
+        jest.mocked(batchTimestampToAeHeight).mock.results.map((r) => r.value),
+      )
+    ).flatMap((heights) => [...heights.values()]);
     expect(ctx.computedHeights()).toEqual(new Set(sampled));
     expect(ctx.computedPoints()).toBe(45 * ctx.computedHeights().size);
     expect([...ctx.written.keys()].sort()).toEqual(['30d', '7d', 'all']);
     expect(ctx.written.get('7d')).toHaveLength(45);
+  });
+
+  it('looks up points older than 48h at the end of their UTC day', async () => {
+    const ctx = createService(1);
+
+    await ctx.service.refreshAllWindows();
+
+    const endOfDay = (ms: number) => new Date(ms).setUTCHours(23, 59, 59, 999);
+    const [[weekLookup]] = jest.mocked(batchTimestampToAeHeight).mock.calls;
+    expect(weekLookup).toEqual([
+      ...[7, 6, 5, 4, 3].map((days) => endOfDay(noon - days * DAY_MS)),
+      noon - 2 * DAY_MS,
+      noon - DAY_MS,
+      noon,
+    ]);
+    // The sparkline keeps the sampled times.
+    const [week] = ctx.written.get('7d')!;
+    expect(week.portfolio_value_usd_sparkline.map(([ts]) => ts)).toEqual(
+      [7, 6, 5, 4, 3, 2, 1, 0].map((days) => noon - days * DAY_MS),
+    );
+  });
+
+  it("keeps the previous snapshot when a point's height is unresolved", async () => {
+    // Neither key_blocks nor any trade reaches back to the oldest point yet.
+    jest
+      .mocked(batchTimestampToAeHeight)
+      .mockImplementationOnce(
+        async (timestamps) =>
+          new Map(timestamps.slice(1).map((ts) => [ts, heightAt(ts)])),
+      );
+    const ctx = createService(3);
+
+    await ctx.service.refreshAllWindows();
+
+    expect(ctx.computedPoints()).toBe(0);
+    expect(ctx.deleted).toEqual([]);
+    expect(ctx.written.size).toBe(0);
   });
 
   it("builds each account's window metrics from its own sampled points", async () => {

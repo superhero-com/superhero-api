@@ -17,13 +17,22 @@ const DAY_MS = 24 * 3600 * 1000;
 const BLOCKS_PER_DAY = 480;
 const TIP = 1_000_000;
 
-// Whole days only, so runs moments apart sample the same heights.
-jest.mock('@/utils/getBlochHeight', () => ({
-  timestampToAeHeight: jest.fn(
-    async (ts: number) =>
-      1_000_000 - Math.round((Date.now() - ts) / (24 * 3600 * 1000)) * 480,
-  ),
-}));
+// Whole days before the file loaded, so runs moments apart sample the same
+// heights.
+jest.mock('@/utils/getBlochHeight', () => {
+  const loadedAt = Date.now();
+  return {
+    batchTimestampToAeHeight: jest.fn(
+      async (timestamps: number[]) =>
+        new Map(
+          timestamps.map((ts) => [
+            ts,
+            1_000_000 - Math.round((loadedAt - ts) / (24 * 3600 * 1000)) * 480,
+          ]),
+        ),
+    ),
+  };
+});
 
 interface Trade {
   sale: string;

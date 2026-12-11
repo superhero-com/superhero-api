@@ -13,9 +13,10 @@ import {
 } from './leaderboard.types';
 import { AccountLeaderboardSnapshot } from '../entities/account-leaderboard-snapshot.entity';
 import { BclPnlService, TokenPnlResult } from './bcl-pnl.service';
-import { timestampToAeHeight } from '@/utils/getBlochHeight';
+import { batchTimestampToAeHeight } from '@/utils/getBlochHeight';
 
 const WINDOWS: LeaderboardWindow[] = ['7d', '30d', 'all'];
+const DAY_SNAP_AFTER_MS = 48 * 3600 * 1000;
 
 // An account holds one connection on either path.
 const PNL_CONCURRENCY = 8;
@@ -224,18 +225,27 @@ export class LeaderboardSnapshotService {
       );
     }
 
-    const heights: number[] = [];
-    let previousHeight: number | undefined = undefined;
-    for (const ts of timestamps) {
-      const h = await timestampToAeHeight(ts, previousHeight, this.dataSource);
-      heights.push(h);
-      previousHeight = h;
-    }
+    // Points older than 48h resolve at the end of their UTC day, so their
+    // heights repeat from run to run and their PnL comes from the cache.
+    const lookup = timestamps.map((ts) =>
+      endMs - ts > DAY_SNAP_AFTER_MS
+        ? new Date(ts).setUTCHours(23, 59, 59, 999)
+        : ts,
+    );
+    const heightByTimestamp = await batchTimestampToAeHeight(
+      lookup,
+      this.dataSource,
+    );
+    const heights = lookup.map((ts) => {
+      const height = heightByTimestamp.get(ts);
+      if (height === undefined) {
+        throw new Error(`No block height for ${new Date(ts).toISOString()}`);
+      }
+      return height;
+    });
     return { timestamps, heights };
   }
 
-  // timestampToAeHeight snaps points older than 48h to the end of their day, so
-  // most heights repeat from run to run and come from the cache.
   private async resolvePnlTotals(
     addresses: string[],
     heights: number[],
