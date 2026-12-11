@@ -259,8 +259,12 @@ test(`hosted original-file HTTP uploads survive a killed media worker and publis
   changedSource.privateMedia.source.sha256 = '0'.repeat(64);
   await assert.rejects(metadata.replace(scope, changedSource, snapshot.revision), { status: 400 });
   assert.deepEqual((await metadata.get(scope, upload.id)).record.privateMedia, stored.privateMedia);
-  const publisher = new ShortsService({ ...apiB.records.chain, read: () => assert.fail('Pending content cannot reach a chain call') }, {}, {}, {}, {}, {}, {}, apiB.records);
-  await assert.rejects(publisher.publish('ak_creator', upload.id), { status: 403 });
+  const publisher = new ShortsService({ ...apiB.records.chain, read: () => assert.fail('Pending content cannot reach a chain call') }, {}, { counters: async () => ({ views: 0 }) }, {}, {}, {}, {}, apiB.records,
+    { status: () => assert.fail('Review intent must not reach the publisher') });
+  const reviewIntent = await publisher.publish('ak_creator', upload.id);
+  assert.equal(reviewIntent.publicationRequest, 'reviewing');
+  assert.equal(reviewIntent.publicationPending, true);
+  assert.equal(reviewIntent.publicationStatus, 'draft');
   assert.equal((await metadata.get(scope, upload.id)).record.moderation, 'pending');
   if (process.env.SHORTS_TEST_KUBO_API) {
     for (const cid of [stored.cid, stored.derivatives?.cid, stored.derivatives?.assetsCid]) if (cid) ownedPins.add(cid);

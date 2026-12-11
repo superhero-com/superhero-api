@@ -158,12 +158,14 @@ literal case-insensitive substring of title/topic, at most 100 characters.
 
 The read service queries existing `shorts_chain_events` written by the Shorts
 indexing plugin. It does not add a chain listener or fetch every video's state
-from the node. Publication, withdrawal and Likes require three confirmations;
+from the node. Publication, withdrawal and Likes update at the indexed canonical
+tip after successful execution, without extra confirmation depth;
 canonical transaction deletion removes their projection on rollback. Withdrawn
-metadata remains withdrawn. A metadata publication without a confirmed Published
+metadata remains withdrawn. A metadata publication without a successfully indexed Published
 event remains a draft/pending publication in this read model. An incomplete,
 failed or stale index is explicitly reported. Clients display that lag; wallet
-balances remain separately read from the node. Playback and mutations retain their
+balances remain separately read from the node, and earnings keep their separate
+confirmation policy. Playback and mutations retain their
 own verification and do not trust a catalog row as authorization.
 
 A REPEATABLE READ transaction gives each response consistent counts, index height,
@@ -183,3 +185,16 @@ Legacy/local config without `studioPaging` retains the capped dashboard.
 
 Run `npm run test:shorts` with the isolated `SHORTS_TEST_PG_URL` described
 above for database paging, rollback, count, sorting and authenticated HTTP checks.
+
+### Publication intent and review
+
+A creator can request publication once while a draft is still under review.
+`POST /shorts/:id/publish` saves `publication: pending` and returns HTTP 202;
+`GET /shorts/:id/publication` reports `publicationRequest: reviewing` until the
+video meets the publication policy. This response acknowledges intent, not a
+successful on-chain publication. Repeated requests reuse the saved intent.
+
+Approval reschedules the existing durable lifecycle job in the same metadata
+transaction. The worker rechecks approval before pinning or queuing publication,
+so it resumes without an open browser or another creator action. Rejected or
+blocked videos remain private; drafts without publication intent stay drafts.

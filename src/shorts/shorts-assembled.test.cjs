@@ -331,6 +331,15 @@ test('complete hosted module shares upload, media and publication controls acros
     const preview = await request(b, `/review-media/${id}`, undefined, creatorToken); assert.equal(preview.status, 200); assert.ok(preview.body.length > 0);
     const status = await request(b, `/uploads/${id}`, undefined, creatorToken); assert.equal(status.status, 200); assert.equal(status.body.status, 'ready');
   });
+  await t.test('one creator action saves publication during review without exposing or publishing the video', async () => {
+    const publish = await request(a, `/${id}/publish`, {}, creatorToken);
+    assert.equal(publish.status, 202, JSON.stringify(publish));
+    assert.equal(publish.body.publicationRequest, 'reviewing');
+    assert.equal(publish.body.publicationPending, true);
+    assert.equal(publish.body.publicationStatus, 'draft');
+    assert.equal((await meta.get(scope, id)).record.publication, 'pending');
+    assert.equal(Number((await owner.query('SELECT count(*) AS count FROM shorts_publication_jobs'))[0].count), 0);
+  });
   let scanResult;
   const pending = request(a, `/${id}/scan`, {}, creatorToken, 60000).catch(error => ({ error: error.message })).then(value => { scanResult=value; return value; });
   await until(() => { if (scanResult && scans === 0) assert.fail(`Scan completed without reaching the scanner: ${JSON.stringify(scanResult)}`); return scans === 1; });
@@ -353,8 +362,11 @@ test('complete hosted module shares upload, media and publication controls acros
     await b.command('reconcile'); assert.equal((await meta.get(scope, id)).record.safety.status, 'no_flags');
     c = child('hosted-runtime.cjs', { SHORTS_TEST_PG_URL: apiRole.url }); c.base = (await c.wait('ready')).base;
     assert.equal((await request(c, `/uploads/${id}`, undefined, creatorToken)).status, 200);
+    const savedIntent = await request(c, `/${id}/publication`, undefined, creatorToken);
+    assert.equal(savedIntent.status, 200);
+    assert.equal(savedIntent.body.publicationRequest, 'reviewing');
     assert.equal((await request(c, `/review/${id}`, { approved: true }, operatorToken)).status, 201);
-    const publish = await request(c, `/${id}/publish`, {}, creatorToken); assert.equal(publish.status, 202, JSON.stringify(publish));
+    // Approval wakes the saved request after process loss, without another creator action.
     await Promise.all([b.command('reconcile'), c.command('reconcile')]);
     const jobs = await owner.query('SELECT id,status FROM shorts_publication_jobs');
     assert.deepEqual(jobs.map(j => ({ ...j })), [{ id, status: 'queued' }]);

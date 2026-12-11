@@ -103,12 +103,24 @@ test('Studio read model: complete counts, global sorts, canonical rollback and b
     await assert.rejects(reader.page('ak_other', { cursor: draft.next, q: 'Art', status: 'draft' }), { status: 400 });
     await assert.rejects(reader.page('ak_creator', {}, { limit: 100 }), { status: 400 });
   });
-  await t.test('canonical confirmations and FK reorg rollback drive status and freshness', async () => {
-    await db.query("INSERT INTO shorts_chain_events VALUES('ct_current','th_pending',0,19,1700000001000,'Withdrawn','ak_creator','ak_creator',0,$1)", [rows[0].id]);
-    const read = () => reader.page('ak_creator', {}, { ids: [rows[0].id] });
+  await t.test('publication at the current tip appears immediately, but metadata alone or rolled back events stay drafts', async () => {
+    const id = rows[1].id;
+    const read = () => reader.page('ak_creator', {}, { ids: [id] });
+    await db.query("UPDATE shorts_content SET body=jsonb_set(body,'{publication}','\"published\"') WHERE id=$1", [id]);
+    assert.equal((await read()).items[0].publication, 'draft');
+    await db.query("INSERT INTO shorts_chain_events VALUES('ct_current','th_pending',1,20,1700000001000,'Published','ak_creator','ak_creator',0,$1)", [id]);
     assert.equal((await read()).items[0].publication, 'published');
-    await second.query("UPDATE sync_state SET tip_height=21 WHERE id='global'");
+    assert.equal((await reader.page('ak_creator', { status: 'published' })).counts.published, counts.published + 1);
+    await db.query("DELETE FROM shorts_chain_events WHERE tx_hash='th_pending'");
+    assert.equal((await read()).items[0].publication, 'draft');
+    await db.query("UPDATE shorts_content SET body=body-'publication' WHERE id=$1", [id]);
+  });
+  await t.test('mined canonical events update Studio immediately and FK rollback restores status', async () => {
+    await db.query("INSERT INTO shorts_chain_events VALUES('ct_current','th_pending',0,20,1700000001000,'Withdrawn','ak_creator','ak_creator',0,$1)", [rows[0].id]);
+    const read = () => reader.page('ak_creator', {}, { ids: [rows[0].id] });
     assert.equal((await read()).items[0].publication, 'withdrawn');
+    assert.equal((await read()).index.confirmationsRequired, 1);
+    assert.equal((await read()).index.confirmedHeight, 20);
     await second.query("DELETE FROM txs WHERE hash='th_pending'");
     assert.equal((await read()).items[0].publication, 'published');
     await db.query("UPDATE sync_state SET updated_at=now()-interval '3 minutes'"); assert.equal((await read()).index.stale, true);
