@@ -18,6 +18,7 @@ import { FastPullTokensService } from './services/fast-pull-tokens.service';
 import { FixFailedTransactionsService } from './services/fix-failed-transactions.service';
 import { FixHoldersService } from './services/fix-holders.service';
 import { FixTokensService } from './services/fix-tokens.service';
+import { TokenTouchScanService } from './services/token-touch-scan.service';
 import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
 
 @Module({
@@ -43,6 +44,7 @@ import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
     FixTokensService,
     FastPullTokensService,
     FixHoldersService,
+    TokenTouchScanService,
   ],
   exports: [],
   controllers: [DebugFailedTransactionsController],

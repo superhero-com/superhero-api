@@ -16,12 +16,14 @@ describe('BclPlugin.onReorg', () => {
     const accountService = {
       ensureAccountFromTransactions: jest.fn().mockResolvedValue(null),
     };
+    const tokenRefreshState = { mark: jest.fn().mockResolvedValue(0) };
     const plugin = new BclPlugin(
       {} as any,
       {} as any,
       transactionRepository as any,
       {} as any,
       accountService as any,
+      tokenRefreshState as any,
     );
     const logError = jest
       .spyOn((plugin as any).logger, 'error')
@@ -33,6 +35,7 @@ describe('BclPlugin.onReorg', () => {
       deleteQuery,
       transactionRepository,
       accountService,
+      tokenRefreshState,
       logError,
     };
   };
@@ -102,6 +105,44 @@ describe('BclPlugin.onReorg', () => {
     expect(logError).toHaveBeenCalledWith(
       expect.stringContaining('ak_a'),
       expect.any(Error),
+    );
+  });
+
+  it('marks the tokens of the removed rows for a re-read', async () => {
+    const { plugin, deleteQuery, tokenRefreshState } = setup();
+    deleteQuery.execute.mockResolvedValue({
+      raw: [
+        { address: 'ak_a', sale_address: 'ct_x', tx_type: 'buy' },
+        { address: 'ak_b', sale_address: 'ct_x', tx_type: 'sell' },
+        { address: 'ak_c', sale_address: 'ct_y', tx_type: 'create_community' },
+        { address: 'ak_d', sale_address: null, tx_type: 'buy' },
+      ],
+      affected: 4,
+    });
+
+    await plugin.onReorg(['th_1', 'th_2', 'th_3', 'th_4']);
+
+    expect(tokenRefreshState.mark.mock.calls).toEqual([[['ct_x', 'ct_y']]]);
+  });
+
+  it('still refreshes the token counters when the mark fails', async () => {
+    const { plugin, deleteQuery, transactionRepository, tokenRefreshState } =
+      setup();
+    deleteQuery.execute.mockResolvedValue({
+      raw: [{ address: 'ak_a', sale_address: 'ct_x', tx_type: 'buy' }],
+      affected: 1,
+    });
+    tokenRefreshState.mark.mockRejectedValue(new Error('pool timeout'));
+
+    await expect(plugin.onReorg(['th_1'])).resolves.toBeUndefined();
+
+    expect(transactionRepository.query).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE token'),
+      ['ct_x'],
+    );
+    expect(transactionRepository.manager.query).toHaveBeenCalledWith(
+      expect.any(String),
+      ['ct_x', 1],
     );
   });
 
