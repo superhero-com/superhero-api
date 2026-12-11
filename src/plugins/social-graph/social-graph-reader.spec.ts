@@ -185,6 +185,97 @@ describe('Social graph read boundaries', () => {
   });
 });
 
+describe('Social graph tip policy', () => {
+  const setup = () => {
+    const node = {
+      getTopHeader: jest
+        .fn()
+        .mockResolvedValue({ hash: 'mh_one', height: 100 }),
+    };
+    const contract = {
+      get_policy: jest.fn(async ({ top: hash }) => ({
+        decodedResult: [
+          { max_following: 10n },
+          hash === 'mh_one' ? 1n : 2n,
+          null,
+        ],
+      })),
+      get_owner: jest.fn(async () => ({ decodedResult: ['ak_owner', null] })),
+      get_lifecycle: jest.fn(async () => ({
+        decodedResult: [null, 0n, false, false],
+      })),
+      get_import_source: jest.fn(async () => ({ decodedResult: [null, null] })),
+    };
+    const reader = new SocialGraphReader(node as any, identity);
+    (reader as any).contract = Promise.resolve(contract);
+    return { node, contract, reader };
+  };
+
+  it('reuses reads at the same tip, returns copies and reads again at the next microblock', async () => {
+    const { node, contract, reader } = setup();
+    const first = await reader.policy('top');
+    first.config.max_following = 'changed by a caller';
+    expect(await reader.policy('top')).toMatchObject({
+      block_hash: 'mh_one',
+      config_version: '1',
+      config: { max_following: '10' },
+    });
+    expect(node.getTopHeader).toHaveBeenCalledTimes(2);
+    for (const read of Object.values(contract))
+      expect(read).toHaveBeenCalledTimes(1);
+    // Same height on purpose: reads must follow the hash, not the height.
+    node.getTopHeader.mockResolvedValue({ hash: 'mh_two', height: 100 });
+    expect(await reader.policy('top')).toMatchObject({
+      block_hash: 'mh_two',
+      config_version: '2',
+    });
+    for (const read of Object.values(contract)) {
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenLastCalledWith({
+        top: 'mh_two',
+        callStatic: true,
+      });
+    }
+  });
+
+  it('shares one read between simultaneous requests', async () => {
+    const { contract, reader } = setup();
+    const [a, b] = await Promise.all([
+      reader.policy('top'),
+      reader.policy('top'),
+    ]);
+    expect(a).toEqual(b);
+    expect(a).not.toBe(b);
+    for (const read of Object.values(contract))
+      expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep a failed read', async () => {
+    const { contract, reader } = setup();
+    contract.get_owner.mockRejectedValueOnce(new Error('node unavailable'));
+    await expect(reader.policy('top')).rejects.toThrow('node unavailable');
+    expect(await reader.policy('top')).toMatchObject({ owner: 'ak_owner' });
+    expect(contract.get_owner).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the current tip read when an older tip read fails late', async () => {
+    const { node, contract, reader } = setup();
+    let failOld!: (error: Error) => void;
+    contract.get_owner.mockImplementationOnce(
+      () => new Promise<never>((_, reject) => (failOld = reject)),
+    );
+    node.getTopHeader
+      .mockResolvedValueOnce({ hash: 'mh_one', height: 100 })
+      .mockResolvedValue({ hash: 'mh_two', height: 100 });
+    const old = reader.policy('top');
+    const current = await reader.policy('top');
+    failOld(new Error('node unavailable'));
+    await expect(old).rejects.toThrow('node unavailable');
+    expect(await reader.policy('top')).toEqual(current);
+    expect(contract.get_owner).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('Social graph event namespace', () => {
   it('filters foreign logs, preserves block cleanup order and does not turn imports into follows', async () => {
     const reader = new SocialGraphReader({} as any, identity);
