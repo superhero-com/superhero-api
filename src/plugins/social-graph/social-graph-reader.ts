@@ -72,6 +72,10 @@ export function decodeGraphCursor(
 /** Read-only adapter. Multi-call views share one pinned state; snapshots use key blocks. */
 export class SocialGraphReader {
   private contract?: Promise<any>;
+  private topPolicy?: {
+    hash: string;
+    read: ReturnType<SocialGraphReader['policyAt']>;
+  };
   constructor(
     private readonly node: Node,
     readonly identity: GraphIdentity,
@@ -310,10 +314,24 @@ export class SocialGraphReader {
     const c = await this.instance();
     // Interactive reads must include this generation's mined microblocks. Export
     // and projection checkpoints retain their canonical key-block boundary.
-    const block =
-      state === 'top'
-        ? await this.node.getTopHeader()
-        : await this.node.getCurrentKeyBlock();
+    if (state === 'key-block')
+      return this.policyAt(c, await this.node.getCurrentKeyBlock());
+    const block = await this.node.getTopHeader();
+    // State at one block hash never changes, so requests at the same tip can share
+    // one read; the next microblock has a new hash and gets a fresh one.
+    let entry = this.topPolicy;
+    if (entry?.hash !== block.hash) {
+      const read = this.policyAt(c, block);
+      entry = { hash: block.hash, read };
+      this.topPolicy = entry;
+      read.catch(() => {
+        if (this.topPolicy?.read === read) this.topPolicy = undefined;
+      });
+    }
+    return structuredClone(await entry.read);
+  }
+
+  private async policyAt(c: any, block: { hash: string; height: number }) {
     const options = { top: block.hash, callStatic: true };
     const [policy, owner, lifecycle, source] = await Promise.all([
       c.get_policy(options),
