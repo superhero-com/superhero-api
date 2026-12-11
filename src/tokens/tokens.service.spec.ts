@@ -9,6 +9,7 @@ import {
   TokensService,
 } from './tokens.service';
 import { fetchJson, FetchJsonHttpError } from '@/utils/common';
+import { BondingCurveTokenSale, initTokenSale } from 'bctsl-sdk';
 import { Not } from 'typeorm';
 
 jest.mock('@/utils/common', () => {
@@ -18,6 +19,15 @@ jest.mock('@/utils/common', () => {
     fetchJson: jest.fn(),
   };
 });
+
+// Inherit, don't spread: the SDK requires its own index mid-load, re-entering
+// this factory, so a copy would lack TokenSale.price's helpers. Define rather
+// than assign, as the inherited export is a getter.
+jest.mock('bctsl-sdk', () =>
+  Object.create(jest.requireActual('bctsl-sdk'), {
+    initTokenSale: { value: jest.fn() },
+  }),
+);
 
 describe('TokensService', () => {
   let service: TokensService;
@@ -29,6 +39,7 @@ describe('TokensService', () => {
   let communityFactoryService: any;
   let pullTokenInfoQueue: any;
   let updateTrendingScoresQueue: any;
+  let tokenRefreshState: any;
 
   beforeEach(() => {
     (fetchJson as jest.Mock).mockReset();
@@ -62,6 +73,9 @@ describe('TokensService', () => {
     updateTrendingScoresQueue = {
       add: jest.fn(),
     };
+    tokenRefreshState = {
+      mark: jest.fn().mockResolvedValue(1),
+    };
 
     service = new TokensService(
       tokensRepository as any,
@@ -76,6 +90,7 @@ describe('TokensService', () => {
       communityFactoryService as any,
       pullTokenInfoQueue as any,
       updateTrendingScoresQueue as any,
+      tokenRefreshState as any,
     );
   });
 
@@ -754,7 +769,14 @@ describe('TokensService', () => {
       truncated: false,
     } as any);
 
-    await service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any);
+    // Anything but null tells the holders job the sync stored, so it clears
+    // the refresh mark.
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toEqual({
+      aex9Address: 'ct_aex9',
+      holders: [{ id: 'h1' }, { id: 'h2' }],
+    });
 
     // The whole holder set must never be deleted and re-inserted: that rewrote
     // every row on every sync and left readers seeing zero holders in between.
@@ -791,6 +813,31 @@ describe('TokensService', () => {
     });
   });
 
+  it('stores an empty holder set as zero holders and reports it stored', async () => {
+    const holdersRepository = {
+      manager: { transaction: jest.fn() },
+      delete: jest.fn(),
+    };
+    (service as any).tokenHoldersRepository = holdersRepository;
+    jest.spyOn(service, 'getToken').mockResolvedValue({
+      address: 'ct_aex9',
+      sale_address: 'ct_sale',
+    } as any);
+    jest.spyOn(service, '_loadHoldersData').mockResolvedValue({
+      holders: [],
+      truncated: false,
+    } as any);
+
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toEqual({ aex9Address: 'ct_aex9', holders: [] });
+
+    expect(holdersRepository.manager.transaction).not.toHaveBeenCalled();
+    expect(tokensRepository.update.mock.calls[0][1]).toEqual({
+      holders_count: 0,
+    });
+  });
+
   it('skips the holder swap entirely when the middleware response was truncated', async () => {
     const holdersRepository = {
       manager: { transaction: jest.fn() },
@@ -806,7 +853,10 @@ describe('TokensService', () => {
       truncated: true,
     } as any);
 
-    await service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any);
+    // null keeps the refresh mark: nothing was stored.
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toBeNull();
 
     // Pruning on partial data would delete live holders.
     expect(holdersRepository.manager.transaction).not.toHaveBeenCalled();
@@ -879,7 +929,9 @@ describe('TokensService', () => {
       truncated: false,
     } as any);
 
-    await service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any);
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toBeNull();
 
     // Bailing out is the point: the holder of the lock is mid-write on the
     // same token, and racing it is what deadlocks.
@@ -948,6 +1000,25 @@ describe('TokensService', () => {
     ).rejects.toThrow('db down');
 
     expect(pruneIndexOf(manager.query)).toBe(-1);
+    expect(tokensRepository.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the token is unknown', null],
+    ['the token has no aex9 address', { sale_address: 'ct_sale' }],
+  ])('stores nothing and returns null when %s', async (_case, token) => {
+    const holdersRepository = { manager: { transaction: jest.fn() } };
+    (service as any).tokenHoldersRepository = holdersRepository;
+    jest.spyOn(service, 'getToken').mockResolvedValue(token as any);
+    jest.spyOn(service, 'getTokenAex9Address').mockResolvedValue(null);
+    const loadHolders = jest.spyOn(service, '_loadHoldersData');
+
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toBeNull();
+
+    expect(loadHolders).not.toHaveBeenCalled();
+    expect(holdersRepository.manager.transaction).not.toHaveBeenCalled();
     expect(tokensRepository.update).not.toHaveBeenCalled();
   });
 
@@ -1098,10 +1169,22 @@ describe('TokensService', () => {
       created_at: new Date('2026-03-24T11:49:27.106Z'),
       holders_count: 2,
     });
-    const replay = (
+    const createTx = () => ({
+      hash: 'th_hash',
+      microTime: '2026-03-24T11:49:27.106Z',
+      tx: {
+        function: 'create_community',
+        return_type: 'ok',
+        return: { value: [{ value: 'ct_dao' }, { value: 'ct_sale' }] },
+        arguments: [{ value: 'word' }, { value: 'BLA' }],
+        callerId: 'ak_creator',
+        contractId: 'ct_factory',
+      },
+    });
+    const givenStored = (
       existing: Record<string, unknown>,
       // Separate reads, as in the service: the snapshot and the current row.
-      nameHit: Record<string, unknown> = { ...existing },
+      nameHit: Record<string, unknown> | null = { ...existing },
     ) => {
       communityFactoryService.getCurrentFactory.mockResolvedValue({
         address: 'ct_factory',
@@ -1111,19 +1194,21 @@ describe('TokensService', () => {
         .spyOn(service, 'findByNameOrSymbol')
         .mockResolvedValue(nameHit as any);
       tokensRepository.findOneBy.mockResolvedValue(existing);
-
-      return service.createTokenFromRawTransaction({
-        hash: 'th_hash',
-        microTime: '2026-03-24T11:49:27.106Z',
-        tx: {
-          function: 'create_community',
-          return_type: 'ok',
-          return: { value: [{ value: 'ct_dao' }, { value: 'ct_sale' }] },
-          arguments: [{ value: 'word' }, { value: 'BLA' }],
-          callerId: 'ak_creator',
-          contractId: 'ct_factory',
-        },
-      });
+    };
+    const replay = (
+      existing: Record<string, unknown>,
+      nameHit?: Record<string, unknown> | null,
+    ) => {
+      givenStored(existing, nameHit);
+      return service.createTokenFromRawTransaction(createTx());
+    };
+    // `written` is what tells the daily replay which rows to re-read.
+    const store = (
+      existing: Record<string, unknown>,
+      nameHit?: Record<string, unknown> | null,
+    ) => {
+      givenStored(existing, nameHit);
+      return service.storeCreateTransaction(createTx());
     };
 
     it('leaves a row that already holds the create data unwritten', async () => {
@@ -1137,6 +1222,59 @@ describe('TokensService', () => {
         { saleAddress: 'ct_sale' },
         expect.objectContaining({ lifo: false }),
       );
+      expect(tokenRefreshState.mark).not.toHaveBeenCalled();
+    });
+
+    // The upsert may have reset the row, and the pull clears only a mark it
+    // read before its clean read.
+    it('marks a row it rewrote before queueing its pull', async () => {
+      await replay({ ...stored(), creator_address: 'ak_other' });
+
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith(['ct_sale']);
+      expect(tokenRefreshState.mark.mock.invocationCallOrder[0]).toBeLessThan(
+        pullTokenInfoQueue.add.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('still queues the pull of a rewritten row when its mark fails', async () => {
+      tokenRefreshState.mark.mockRejectedValue(new Error('db down'));
+      const errorLog = jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await replay({ ...stored(), creator_address: 'ak_other' });
+
+      expect(errorLog).toHaveBeenCalledWith(
+        'markForRefresh->error:: ct_sale',
+        expect.stringContaining('db down'),
+      );
+      expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
+        { saleAddress: 'ct_sale' },
+        expect.objectContaining({ lifo: false }),
+      );
+    });
+
+    it('reports a row that already holds the create data as not written', async () => {
+      const existing = stored();
+
+      await expect(store(existing)).resolves.toEqual({
+        token: existing,
+        isNewToken: false,
+        written: false,
+      });
+      expect(pullTokenInfoQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('reports a new row as new and written', async () => {
+      const row = stored();
+      givenStored(row, null);
+      // No row before the upsert, the new one after it.
+      tokensRepository.findOneBy.mockResolvedValueOnce(null);
+
+      await expect(service.storeCreateTransaction(createTx())).resolves.toEqual(
+        { token: row, isNewToken: true, written: true },
+      );
+      expect(tokensRepository.upsert).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -1150,7 +1288,9 @@ describe('TokensService', () => {
       ['created_at', new Date('2026-03-24T11:49:27.107Z')],
       ['created_at', null],
     ])('rewrites the row when %s differs', async (field, value) => {
-      await replay({ ...stored(), [field]: value });
+      await expect(
+        store({ ...stored(), [field]: value }),
+      ).resolves.toMatchObject({ isNewToken: false, written: true });
 
       expect(tokensRepository.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1170,7 +1310,9 @@ describe('TokensService', () => {
     });
 
     it('rewrites a matching row once the name lookup hit a same-name token on another sale', async () => {
-      await replay(stored(), { sale_address: 'ct_twin', name: 'BLA' });
+      await expect(
+        store(stored(), { sale_address: 'ct_twin', name: 'BLA' }),
+      ).resolves.toMatchObject({ isNewToken: false, written: true });
 
       expect(tokensRepository.delete).toHaveBeenCalledWith('ct_twin');
       expect(tokensRepository.upsert).toHaveBeenCalledWith(
@@ -1243,6 +1385,183 @@ describe('TokensService', () => {
         }),
         { conflictPaths: ['sale_address'] },
       );
+    });
+  });
+
+  it('loads the token contract once across price refreshes', async () => {
+    const tokenContract = {
+      $options: { address: 'ct_aex9' },
+      meta_info: jest.fn().mockResolvedValue({
+        decodedResult: { name: 'WORD', symbol: 'WORD', decimals: 18n },
+      }),
+      total_supply: jest.fn().mockResolvedValue({ decodedResult: 10n ** 21n }),
+    };
+    const sale = new BondingCurveTokenSale(
+      {
+        $options: { address: 'ct_sale' },
+        get_state: jest.fn().mockResolvedValue({
+          decodedResult: {
+            owner: 'ak_owner',
+            beneficiary: 'ak_beneficiary',
+            bonding_curve: 'ct_curve',
+            token_contract: 'ct_aex9',
+          },
+        }),
+        price: jest.fn().mockResolvedValue({ decodedResult: 2n * 10n ** 18n }),
+        sell_return: jest.fn().mockResolvedValue({ decodedResult: 10n ** 18n }),
+      } as any,
+      {} as any,
+    );
+    // Stands in for the SDK's own load, which goes to the node on every call.
+    const loadTokenContract = jest.fn().mockResolvedValue(tokenContract);
+    sale.tokenContractInstance = loadTokenContract;
+    (initTokenSale as jest.Mock).mockResolvedValueOnce({ instance: sale });
+    (service as any).aeSdkService = {
+      sdk: { getBalance: jest.fn().mockResolvedValue('0') },
+    };
+    (service as any).aePricingService = {
+      getPriceData: jest.fn().mockResolvedValue({}),
+    };
+    const token = { sale_address: 'ct_sale' } as any;
+
+    await service.getTokeLivePrice(token);
+    const refreshed = await service.getTokeLivePrice(token);
+
+    expect(loadTokenContract).toHaveBeenCalledTimes(1);
+    expect(refreshed).toMatchObject({
+      address: 'ct_aex9',
+      name: 'WORD',
+      symbol: 'WORD',
+      owner_address: 'ak_owner',
+      beneficiary_address: 'ak_beneficiary',
+      bonding_curve_address: 'ct_curve',
+    });
+    expect(refreshed.price.toFixed()).toBe('2');
+    expect(refreshed.sell_price.toFixed()).toBe('1');
+  });
+
+  describe('readTokenLiveState', () => {
+    const token = { sale_address: 'ct_sale' } as any;
+    let sale: Record<string, jest.Mock>;
+    let tokenContract: Record<string, any>;
+
+    beforeEach(() => {
+      sale = {
+        price: jest.fn().mockResolvedValue('2'),
+        sellReturn: jest.fn().mockResolvedValue('1'),
+        metaInfo: jest.fn().mockResolvedValue({
+          token: { name: 'WORD', symbol: 'WORD', address: 'ct_aex9' },
+          owner: 'ak_dao',
+          beneficiary: 'ak_dao',
+          bondingCurve: 'ct_curve',
+        }),
+      };
+      tokenContract = {
+        $options: { address: 'ct_aex9' },
+        total_supply: jest.fn().mockResolvedValue({ decodedResult: 10n }),
+      };
+      service.contracts['ct_sale'] = {
+        instance: sale as any,
+        tokenContractInstance: tokenContract as any,
+      };
+      (service as any).aeSdkService = {
+        sdk: { getBalance: jest.fn().mockResolvedValue('7') },
+      };
+      (service as any).aePricingService = {
+        getPriceData: jest.fn().mockResolvedValue({}),
+      };
+    });
+
+    it('reports a clean read without marking the token', async () => {
+      const read = await service.readTokenLiveState(token);
+
+      expect(read.failedReads).toEqual([]);
+      expect(read.data.total_supply.toFixed()).toBe('10');
+      expect(read.data.dao_balance.toFixed()).toBe('7');
+      expect(tokenRefreshState.mark).not.toHaveBeenCalled();
+    });
+
+    it('reports the reads that failed, keeps their zeros, and marks the token', async () => {
+      tokenContract.total_supply.mockRejectedValue(new Error('node down'));
+      sale.sellReturn.mockRejectedValue(new Error('node down'));
+      sale.metaInfo.mockRejectedValue(new Error('node down'));
+
+      const read = await service.readTokenLiveState(token);
+
+      expect(read.failedReads).toEqual([
+        'total_supply',
+        'sell_price',
+        'meta_info',
+      ]);
+      expect(read.data.total_supply.toFixed()).toBe('0');
+      expect(read.data.sell_price.toFixed()).toBe('0');
+      // No beneficiary without meta info, so the DAO balance reads as zero.
+      expect(read.data.dao_balance.toFixed()).toBe('0');
+      expect(read.data.price.toFixed()).toBe('2');
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith(['ct_sale']);
+    });
+
+    it('reports a failed price read', async () => {
+      sale.price.mockRejectedValue(new Error('node down'));
+
+      const read = await service.readTokenLiveState(token);
+
+      expect(read.failedReads).toEqual(['price']);
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith(['ct_sale']);
+    });
+
+    it('returns the read when the mark fails', async () => {
+      sale.price.mockRejectedValue(new Error('node down'));
+      tokenRefreshState.mark.mockRejectedValue(new Error('db down'));
+
+      const read = await service.readTokenLiveState(token);
+
+      expect(read.failedReads).toEqual(['price']);
+    });
+
+    it('reports a missing contract without marking, since nothing is stored', async () => {
+      jest.spyOn(service, 'getTokenContracts').mockResolvedValue(undefined);
+
+      const read = await service.readTokenLiveState(token);
+
+      expect(read).toEqual({ data: {}, failedReads: ['contract'] });
+      expect(tokenRefreshState.mark).not.toHaveBeenCalled();
+    });
+
+    // The BCL plugin's live trade path stores these zeros through it.
+    it('keeps getTokeLivePrice returning only the state, and still marks a failed read', async () => {
+      sale.price.mockRejectedValue(new Error('node down'));
+
+      const data = await service.getTokeLivePrice(token);
+
+      expect(data).not.toHaveProperty('failedReads');
+      expect(data.price.toFixed()).toBe('0');
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith(['ct_sale']);
+    });
+
+    it('syncTokenPrice stores the state and returns the read', async () => {
+      sale.price.mockRejectedValue(new Error('node down'));
+      tokensRepository.update.mockResolvedValue({ affected: 1 });
+      const handleTokenUpdated = jest.fn();
+      (service as any).tokenWebsocketGateway = { handleTokenUpdated };
+
+      const read = await service.syncTokenPrice(token);
+
+      expect(read.failedReads).toEqual(['price']);
+      expect(tokensRepository.update).toHaveBeenCalledWith(
+        'ct_sale',
+        read.data,
+      );
+      expect(handleTokenUpdated).toHaveBeenCalledWith({
+        sale_address: 'ct_sale',
+        data: read.data,
+      });
+    });
+
+    it('syncTokenPrice returns undefined when nothing was stored', async () => {
+      tokensRepository.update.mockRejectedValue(new Error('db down'));
+
+      await expect(service.syncTokenPrice(token)).resolves.toBeUndefined();
     });
   });
 
@@ -1344,6 +1663,7 @@ describe('TokensService', () => {
       expect(tokensRepository.delete).not.toHaveBeenCalled();
       expect(tokensRepository.upsert).not.toHaveBeenCalled();
       expect(tokensRepository.update).not.toHaveBeenCalled();
+      expect(tokenRefreshState.mark).not.toHaveBeenCalled();
     };
 
     it('creates a token minted by the current factory', async () => {
@@ -1372,6 +1692,30 @@ describe('TokensService', () => {
         symbol: 'RTTT',
         name: 'RTTT',
         sale_address: Not(SALE),
+      });
+    });
+
+    it('marks the new token, whose holders it does not sync', async () => {
+      serveMdw(indexed());
+
+      await service.getToken(SALE);
+
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith([SALE]);
+      expect(tokensRepository.upsert.mock.invocationCallOrder[0]).toBeLessThan(
+        tokenRefreshState.mark.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('still creates the token when the mark fails', async () => {
+      serveMdw(indexed());
+      tokenRefreshState.mark.mockRejectedValue(new Error('db down'));
+      jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await expect(service.getToken(SALE)).resolves.toMatchObject({
+        sale_address: SALE,
+        factory_address: FACTORY,
       });
     });
 
@@ -1458,6 +1802,296 @@ describe('TokensService', () => {
 
       expectNothingWritten();
       expect(sleep).not.toHaveBeenCalled();
+    });
+
+    describe('through lookupToken', () => {
+      // A real contract that is not a sale: the AEX9 token beside it.
+      const NON_SALE = AEX9;
+      const deployedDirectly = {
+        [`/v2/contracts/${NON_SALE}`]: {
+          contract: NON_SALE,
+          source_tx_hash: 'th_deploy',
+        },
+        '/v3/transactions/th_deploy': {
+          hash: 'th_deploy',
+          tx: {
+            type: 'ContractCreateTx',
+            contract_id: NON_SALE,
+            return_type: 'ok',
+          },
+        },
+      };
+
+      let now: number;
+
+      beforeEach(() => {
+        now = 1_000_000;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+      });
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      it('creates a token minted by the current factory', async () => {
+        serveMdw(indexed());
+
+        await expect(service.lookupToken(SALE, true)).resolves.toMatchObject({
+          sale_address: SALE,
+          factory_address: FACTORY,
+          create_tx_hash: CREATE_TX_HASH,
+        });
+        expect(service.findByAddress).toHaveBeenLastCalledWith(SALE, true);
+      });
+
+      it('answers an unknown address from one middleware request', async () => {
+        serveMdw({});
+
+        await expect(service.lookupToken(SALE)).resolves.toBeNull();
+
+        expect(fetchJson).toHaveBeenCalledTimes(1);
+        expect(service.getTokenContractsBySaleAddress).not.toHaveBeenCalled();
+        expect(sleep).not.toHaveBeenCalled();
+        expectNothingWritten();
+      });
+
+      it.each([
+        ['the contract', {}],
+        [
+          'its create tx',
+          {
+            [`/v2/contracts/${SALE}`]: {
+              contract: SALE,
+              source_tx_hash: CREATE_TX_HASH,
+            },
+          },
+        ],
+      ])(
+        'finds a new sale once the middleware has indexed %s',
+        async (_, notYetIndexed) => {
+          serveMdw(notYetIndexed);
+          await expect(service.lookupToken(SALE)).resolves.toBeNull();
+
+          serveMdw(indexed());
+          await expect(service.lookupToken(SALE)).resolves.toMatchObject({
+            sale_address: SALE,
+          });
+        },
+      );
+
+      it('rejects a malformed address without an upstream request', async () => {
+        await expect(
+          service.lookupToken(`${SALE.slice(0, -1)}7`),
+        ).resolves.toBeNull();
+
+        expect(fetchJson).not.toHaveBeenCalled();
+        expect(service.getTokenContractsBySaleAddress).not.toHaveBeenCalled();
+      });
+
+      it('remembers a contract that is not a sale for an hour', async () => {
+        serveMdw(deployedDirectly);
+
+        await expect(service.lookupToken(NON_SALE)).resolves.toBeNull();
+        now += 60 * 60 * 1000 - 1;
+        await expect(service.lookupToken(NON_SALE)).resolves.toBeNull();
+        expect(fetchJson).toHaveBeenCalledTimes(2);
+
+        now += 1;
+        await expect(service.lookupToken(NON_SALE)).resolves.toBeNull();
+        expect(fetchJson).toHaveBeenCalledTimes(4);
+        expect(service.getTokenContractsBySaleAddress).not.toHaveBeenCalled();
+      });
+
+      it('does not let a remembered contract affect getToken', async () => {
+        serveMdw(deployedDirectly);
+        await service.lookupToken(NON_SALE);
+
+        await expect(service.getToken(NON_SALE)).resolves.toBeNull();
+
+        expect(service.getTokenContractsBySaleAddress).toHaveBeenCalledWith(
+          NON_SALE,
+        );
+        expect(fetchJson).toHaveBeenCalledTimes(4);
+      });
+
+      it('falls back to the waiting path when the middleware errors', async () => {
+        serveMdw(indexed());
+        (fetchJson as jest.Mock).mockRejectedValueOnce(
+          new FetchJsonHttpError('bad gateway', 502),
+        );
+
+        await expect(service.lookupToken(SALE)).resolves.toMatchObject({
+          sale_address: SALE,
+        });
+        expect(service.getTokenContractsBySaleAddress).toHaveBeenCalled();
+
+        // createToken's own reads keep fetchJson's retries, as the indexer needs.
+        const [, ...waiting] = (fetchJson as jest.Mock).mock.calls;
+        expect(waiting).not.toHaveLength(0);
+        expect(
+          waiting.filter(
+            ([, options, shouldNotRetry]) => shouldNotRetry || options?.signal,
+          ),
+        ).toEqual([]);
+      });
+
+      it('falls back when the deadline passes during a hung request', async () => {
+        // Jest's fake timers don't drive AbortSignal.timeout.
+        const deadline = new AbortController();
+        const timeout = jest
+          .spyOn(AbortSignal, 'timeout')
+          .mockReturnValue(deadline.signal);
+        serveMdw(indexed());
+        (fetchJson as jest.Mock)
+          .mockResolvedValueOnce(indexed()[`/v2/contracts/${SALE}`])
+          .mockImplementationOnce((_url: string, { signal }: RequestInit) => {
+            const hung = new Promise((_, reject) =>
+              signal.addEventListener('abort', () => reject(signal.reason)),
+            );
+            deadline.abort();
+            return hung;
+          });
+
+        await expect(service.lookupToken(SALE)).resolves.toMatchObject({
+          sale_address: SALE,
+        });
+
+        // One 3 s deadline for both reads, and neither is retried.
+        expect(timeout.mock.calls).toEqual([[3_000]]);
+        for (const call of [1, 2]) {
+          expect(fetchJson).toHaveBeenNthCalledWith(
+            call,
+            expect.any(String),
+            { signal: deadline.signal },
+            true,
+          );
+        }
+      });
+
+      it('returns a stored token without asking the middleware', async () => {
+        rows[SALE] = { sale_address: SALE, name: 'RTTT' };
+
+        await expect(service.lookupToken(SALE, true)).resolves.toBe(rows[SALE]);
+
+        expect(service.findByAddress).toHaveBeenCalledWith(SALE, true);
+        expect(fetchJson).not.toHaveBeenCalled();
+      });
+
+      it('resolves a name the database does not have yet', async () => {
+        const token = { sale_address: SALE, name: 'RTTT' } as any;
+        jest
+          .spyOn(service, 'pullLatestCreatedTokensByNameOrSymbol')
+          .mockResolvedValue(token);
+
+        await expect(service.lookupToken('RTTT')).resolves.toBe(token);
+      });
+    });
+  });
+
+  describe('pullLatestCreatedTokensByNameOrSymbol', () => {
+    const FACTORY = 'ct_factory';
+    const call = (hash: string, name: string) => ({
+      hash,
+      tx: {
+        function: 'create_community',
+        arguments: [
+          { type: 'string', value: 'WORDS' },
+          { type: 'string', value: name },
+        ],
+      },
+    });
+
+    let now: number;
+    let pages: Record<string, unknown[]>;
+
+    // Serves the factory-call listing at either page size from one list.
+    const serveCalls = (calls: unknown[]) => {
+      pages = { '100': calls, '1': calls.slice(0, 1) };
+    };
+    const limits = () =>
+      (fetchJson as jest.Mock).mock.calls.map(([url]) =>
+        new URL(url).searchParams.get('limit'),
+      );
+
+    beforeEach(() => {
+      now = 1_000_000;
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+      communityFactoryService.getCurrentFactory.mockResolvedValue({
+        address: FACTORY,
+      });
+      serveCalls([call('th_2', 'OLDER'), call('th_1', 'OLDEST')]);
+      (fetchJson as jest.Mock).mockImplementation(async (url: string) => {
+        const params = new URL(url).searchParams;
+        expect(params.get('contract')).toBe(FACTORY);
+        return { data: pages[params.get('limit')] };
+      });
+      jest
+        .spyOn(service, 'createTokenFromRawTransaction')
+        .mockImplementation(async (tx) => ({ create_tx_hash: tx.hash }) as any);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('answers several names in the window from one fetch', async () => {
+      await expect(
+        Promise.all([
+          service.pullLatestCreatedTokensByNameOrSymbol('MISSING'),
+          service.pullLatestCreatedTokensByNameOrSymbol('OTHER'),
+        ]),
+      ).resolves.toEqual([null, null]);
+      now += 9_999;
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('THIRD'),
+      ).resolves.toBeNull();
+
+      expect(limits()).toEqual(['100']);
+    });
+
+    it('keeps the page while the newest hash is unchanged', async () => {
+      await service.pullLatestCreatedTokensByNameOrSymbol('MISSING');
+      now += 10_000;
+      await service.pullLatestCreatedTokensByNameOrSymbol('MISSING');
+      now += 5_000;
+      await service.pullLatestCreatedTokensByNameOrSymbol('MISSING');
+
+      expect(limits()).toEqual(['100', '1']);
+    });
+
+    it('refetches the page when a newer call appears', async () => {
+      await service.pullLatestCreatedTokensByNameOrSymbol('NEW');
+      serveCalls([call('th_3', 'NEW'), call('th_2', 'OLDER')]);
+      now += 10_000;
+
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('NEW'),
+      ).resolves.toEqual({ create_tx_hash: 'th_3' });
+      expect(limits()).toEqual(['100', '1', '100']);
+    });
+
+    it('does not remember a failed fetch', async () => {
+      (fetchJson as jest.Mock).mockRejectedValueOnce(new Error('mdw down'));
+      jest.spyOn((service as any).logger, 'error').mockImplementation();
+
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('OLDER'),
+      ).resolves.toBeNull();
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('OLDER'),
+      ).resolves.toEqual({ create_tx_hash: 'th_2' });
+
+      expect(limits()).toEqual(['100', '100']);
+    });
+
+    it('creates the token for a listed name', async () => {
+      await expect(
+        service.pullLatestCreatedTokensByNameOrSymbol('OLDEST'),
+      ).resolves.toEqual({ create_tx_hash: 'th_1' });
+
+      expect(service.createTokenFromRawTransaction).toHaveBeenCalledWith(
+        call('th_1', 'OLDEST'),
+      );
     });
   });
 
@@ -1574,6 +2208,29 @@ describe('TokensService', () => {
       const token = await service.findByAddress('ct_sale');
 
       expect(token?.['rank']).toBeUndefined();
+    });
+  });
+
+  describe('queueTokenInfoPull', () => {
+    it('passes the shadow comparison into the job', async () => {
+      await service.queueTokenInfoPull('ct_sale', {
+        lifo: true,
+        shadowCompare: true,
+      });
+
+      expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
+        { saleAddress: 'ct_sale', shadowCompare: true },
+        { jobId: 'pullTokenInfo-ct_sale', lifo: true, removeOnComplete: true },
+      );
+    });
+
+    it('leaves the comparison out of the job when it is off', async () => {
+      await service.queueTokenInfoPull('ct_sale');
+
+      expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
+        { saleAddress: 'ct_sale' },
+        { jobId: 'pullTokenInfo-ct_sale', lifo: false, removeOnComplete: true },
+      );
     });
   });
 

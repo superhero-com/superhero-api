@@ -120,7 +120,7 @@ describe('TokensController', () => {
           provide: TokensService,
           useValue: {
             applyListEligibilityFilters: jest.fn(),
-            getToken: jest.fn().mockResolvedValue({
+            lookupToken: jest.fn().mockResolvedValue({
               id: 1,
               rank: 5,
               total_supply: { toNumber: () => 1000000 },
@@ -396,7 +396,7 @@ describe('TokensController', () => {
 
   it('should return token details by address', async () => {
     const result = await controller.findByAddress('ct_123');
-    expect(tokensService.getToken).toHaveBeenCalledWith('ct_123');
+    expect(tokensService.lookupToken).toHaveBeenCalledWith('ct_123');
     expect(result).toEqual({
       id: 1,
       rank: 5,

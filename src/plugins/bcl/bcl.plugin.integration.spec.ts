@@ -87,6 +87,7 @@ d('BclPlugin.onReorg (integration)', () => {
       db.dataSource.getRepository(Transaction),
       {} as any,
       accountService,
+      { mark: jest.fn().mockResolvedValue(0) } as any,
     );
     jest.spyOn((plugin as any).logger, 'log').mockImplementation(() => {});
   });

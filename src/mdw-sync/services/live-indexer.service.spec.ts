@@ -17,7 +17,9 @@ jest.mock('@aeternity/aepp-sdk', () => ({
   // decode is only reached for SpendTx with a payload; return a plain buffer
   // so the tests can exercise that branch without real decoding.
   decode: jest.fn(() => Buffer.from('')),
-  Node: class {},
+  Node: class {
+    pipeline = { addPolicy: jest.fn() };
+  },
   AeSdk: class {},
 }));
 

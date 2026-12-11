@@ -117,7 +117,7 @@ export class TransactionsController {
     if (token_address) {
       let token = null;
       try {
-        token = await this.tokenService.getToken(token_address, true);
+        token = await this.tokenService.lookupToken(token_address, true);
       } catch (error) {
         return this.createEmptyPagination(page, limit);
       }

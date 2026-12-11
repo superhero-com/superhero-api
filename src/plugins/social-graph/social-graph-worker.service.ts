@@ -124,20 +124,26 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
     this.unsubscribers = [];
   }
 
-  /** Nearly every key block drops the last micro block or two. Without graph events
-   * in them the stored graph is still right, so only the checkpoint moves. */
+  /** Nearly every key block drops the last micro block or two. Unless a graph event
+   * came from one of them, the stored graph is still right, so only the checkpoint moves. */
   private async rewind(
     scope: ProjectionScope,
   ): Promise<'progress' | 'retry' | undefined> {
-    const start = await this.projection.eventFreeCheckpoint(scope);
-    if (!start) return undefined;
-    const hash = await new SocialGraphNodeStream(
-      this.graph.getNode(),
-    ).canonicalAncestor(start);
-    if (!hash || !(await this.projection.rewind(scope, start.hash, hash)))
+    // Bounds the node lookups below, made while this pass holds the lock. A height
+    // with more graph transactions than this rebuilds instead.
+    const start = await this.projection.reorgCheckpoint(scope, 10);
+    if (!start || start.transactions.length > 10) return undefined;
+    const stream = new SocialGraphNodeStream(this.graph.getNode());
+    const ancestor = await stream.canonicalAncestor(start);
+    if (!ancestor) return undefined;
+    // Every applied event must sit at or before the ancestor: one from a dropped
+    // block can't be undone, and one after it would be replayed.
+    for (const tx of start.transactions)
+      if (!(await stream.minedIn(tx, ancestor.kept))) return undefined;
+    if (!(await this.projection.rewind(scope, start.hash, ancestor.hash)))
       return undefined;
     // Unmoved: the window's end was dropped, or node replicas disagree. Back off briefly.
-    return hash === start.hash ? 'retry' : 'progress';
+    return ancestor.hash === start.hash ? 'retry' : 'progress';
   }
 
   async tick(): Promise<'idle' | 'progress' | 'retry'> {
@@ -234,6 +240,12 @@ export class SocialGraphWorkerService implements OnModuleInit, OnModuleDestroy {
           }
           const checked = await this.reconcile.step(scope, reader, 10);
           const delivered = await this.outbox.dispatch(scope);
+          // Paced by idle passes; a failure here must not hold back graph updates.
+          await this.projection
+            .prune(scope, 100)
+            .catch((error) =>
+              this.logger.error('Social graph prune failed', error),
+            );
           return checked === 10 || delivered === 10 ? 'progress' : 'idle';
         }
         // Finish intervening generations, then consume the current microblock

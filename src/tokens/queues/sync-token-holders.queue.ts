@@ -8,10 +8,22 @@ import {
   TokensService,
 } from '../tokens.service';
 import { TokenHoldersLockService } from '../services/token-holders-lock.service';
+import {
+  HoldersSnapshot,
+  TokenRefreshStateService,
+} from '../services/token-refresh-state.service';
+import {
+  holdersChanges,
+  reportShadowHit,
+} from '../utils/token-refresh-compare.util';
 import { SYNC_TOKEN_HOLDERS_QUEUE } from './constants';
 
 export interface ISyncTokenHoldersQueue {
   saleAddress: Encoded.ContractAddress;
+  // From a clean token info pull: the mark this sync completes.
+  clearMarkVersion?: string;
+  // Set by the shadow-mode sweep for a token nothing marked.
+  shadowCompare?: boolean;
 }
 
 @Processor(SYNC_TOKEN_HOLDERS_QUEUE)
@@ -26,6 +38,7 @@ export class SyncTokenHoldersQueue {
   constructor(
     private tokenService: TokensService,
     private readonly tokenHoldersLockService: TokenHoldersLockService,
+    private readonly tokenRefreshState: TokenRefreshStateService,
   ) {
     //
   }
@@ -59,6 +72,10 @@ export class SyncTokenHoldersQueue {
       return;
     }
 
+    const storedHolders = job.data.shadowCompare
+      ? await this.readHoldersSnapshot(saleAddress)
+      : null;
+
     const startedAt = Date.now();
     // Released when the sync settles, not when this job times out, so the
     // job's retry joins the running sync instead of starting a second one.
@@ -84,21 +101,23 @@ export class SyncTokenHoldersQueue {
     this.inFlightStartedAt.set(saleAddress, startedAt);
 
     try {
-      await this.withJobTimeout(syncPromise, 'timeout');
+      const stored = await this.withJobTimeout(syncPromise, 'timeout');
       const durationMs = Date.now() - startedAt;
       recordSyncTokenHoldersDuration(durationMs);
       this.logger.debug(
         `SyncTokenHoldersQueue->completed:${saleAddress} (${durationMs}ms)`,
       );
+      // null means the sync skipped its write.
+      if (stored) {
+        await this.afterHoldersStored(job.data, storedHolders);
+      }
     } catch (error: any) {
       if (error instanceof RetryableTokenHoldersSyncError) {
         this.logger.warn(
           `SyncTokenHoldersQueue->retry-scheduled:${saleAddress} in ${error.retryDelayMs}ms`,
         );
         await job.queue.add(
-          {
-            saleAddress,
-          },
+          { ...job.data },
           {
             jobId: `syncTokenHolders-retry-${saleAddress}`,
             delay: error.retryDelayMs,
@@ -119,15 +138,63 @@ export class SyncTokenHoldersQueue {
     }
   }
 
-  private async withJobTimeout(
-    promise: Promise<unknown>,
-    label: string,
+  private async afterHoldersStored(
+    data: ISyncTokenHoldersQueue,
+    storedHolders: HoldersSnapshot | null,
   ): Promise<void> {
+    try {
+      if (data.clearMarkVersion) {
+        await this.tokenRefreshState.clearMark(
+          data.saleAddress,
+          data.clearMarkVersion,
+        );
+      }
+      if (storedHolders) {
+        const synced = await this.tokenRefreshState.holdersSnapshot(
+          data.saleAddress,
+        );
+        const changes = synced ? holdersChanges(storedHolders, synced) : [];
+        if (changes.length) {
+          await reportShadowHit(
+            this.tokenRefreshState,
+            this.logger,
+            data.saleAddress,
+            changes,
+          );
+        }
+      }
+    } catch (error: any) {
+      // The holders are stored; a retry would only sync them again.
+      this.logger.error(
+        `SyncTokenHoldersQueue->after-store-error:${data.saleAddress}`,
+        error?.stack,
+      );
+    }
+  }
+
+  private async readHoldersSnapshot(
+    saleAddress: string,
+  ): Promise<HoldersSnapshot | null> {
+    try {
+      return await this.tokenRefreshState.holdersSnapshot(saleAddress);
+    } catch (error: any) {
+      this.logger.error(
+        `SyncTokenHoldersQueue->holders-snapshot-error:${saleAddress}`,
+        error?.stack,
+      );
+      return null;
+    }
+  }
+
+  private async withJobTimeout<T>(
+    promise: Promise<T>,
+    label: string,
+  ): Promise<T> {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
+      return await Promise.race([
         promise,
-        new Promise<void>((_, reject) => {
+        new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(
             () =>
               reject(

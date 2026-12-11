@@ -137,17 +137,22 @@ export class SocialGraphProjectionService {
     );
   }
 
-  /** Where to resume after a reorg, unless an event since then may be orphaned. */
-  async eventFreeCheckpoint(
+  /** Where to resume after a reorg, with the transactions whose events were applied
+   * at or after its height, at most `limit + 1` of them. */
+  async reorgCheckpoint(
     scope: ProjectionScope,
-  ): Promise<{ hash: string; height: string } | undefined> {
+    limit: number,
+  ): Promise<
+    { hash: string; height: string; transactions: string[] } | undefined
+  > {
     const rows = await this.db.query(
-      `SELECT COALESCE(synced_hash,snapshot_hash) AS hash,COALESCE(synced_height,snapshot_height)::text AS height
-      FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3
-      AND state IN ('ready','catching-up') AND NOT EXISTS(SELECT 1 FROM social_graph_projection_events e
+      `SELECT COALESCE(synced_hash,snapshot_hash) AS hash,COALESCE(synced_height,snapshot_height)::text AS height,
+      ARRAY(SELECT DISTINCT e.tx_hash FROM social_graph_projection_events e
         WHERE e.network=s.network AND e.contract=s.contract AND e.generation=s.generation
-        AND e.height>=COALESCE(s.synced_height,s.snapshot_height))`,
-      [scope.network, scope.contract, scope.generation],
+        AND e.height>=COALESCE(s.synced_height,s.snapshot_height) LIMIT $4) AS transactions
+      FROM social_graph_projection_scopes s WHERE network=$1 AND contract=$2 AND generation=$3
+      AND state IN ('ready','catching-up')`,
+      [scope.network, scope.contract, scope.generation, limit + 1],
     );
     return rows[0];
   }
@@ -168,6 +173,28 @@ export class SocialGraphProjectionService {
       [scope.network, scope.contract, scope.generation, from, to],
     );
     return rows.length > 0;
+  }
+
+  /** Nothing reads a generation once a newer one exists. The outbox stays: its key
+   * has no generation, which is what stops a rebuild from notifying a follow twice. */
+  async prune(scope: ProjectionScope, limit: number): Promise<void> {
+    await this.db.query(
+      `WITH superseded AS (SELECT generation FROM social_graph_projection_scopes
+        WHERE network=$1 AND contract=$2 AND generation<$3 ORDER BY generation LIMIT $4),
+      edges AS (DELETE FROM social_graph_projection_edges t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      counts AS (DELETE FROM social_graph_projection_counts t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      dirty AS (DELETE FROM social_graph_projection_dirty t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      events AS (DELETE FROM social_graph_projection_events t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation),
+      rates AS (DELETE FROM social_graph_projection_rates t USING superseded s
+        WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation)
+      DELETE FROM social_graph_projection_scopes t USING superseded s
+      WHERE t.network=$1 AND t.contract=$2 AND t.generation=s.generation`,
+      [scope.network, scope.contract, scope.generation, limit],
+    );
   }
 
   async invalidateAfterReorg(scope: ProjectionScope): Promise<void> {

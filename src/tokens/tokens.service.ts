@@ -6,6 +6,7 @@ import { In, IsNull, Not, Raw, Repository, SelectQueryBuilder } from 'typeorm';
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
 import { AeSdkService } from '@/ae/ae-sdk.service';
 import { CommunityFactoryService } from '@/ae/community-factory.service';
+import { isAeContractAddress } from '@/common/validation/request-validation';
 import {
   ACTIVE_NETWORK,
   BCL_FUNCTIONS,
@@ -24,6 +25,7 @@ import { InjectQueue } from '@nestjs/bull';
 import { CommunityFactory, initTokenSale, TokenSale } from 'bctsl-sdk';
 import BigNumber from 'bignumber.js';
 import { Queue } from 'bull';
+import { LRUCache } from 'lru-cache';
 import moment from 'moment';
 import { TokenHolder } from './entities/token-holders.entity';
 import { TokenEligibilityCounts } from './entities/token-eligibility-counts.entity';
@@ -39,6 +41,37 @@ import { Post } from '@/social/entities/post.entity';
 import { buildTokenMentionExistsSql } from '@/social/utils/token-mentions-sql.util';
 import { normalizeTokenSymbol } from './utils/token-symbol.util';
 import { visibleTokenRank } from './utils/token-rank.util';
+import type { IPullTokenInfoQueue } from './queues/pull-token-info.queue';
+import { TokenRefreshStateService } from './services/token-refresh-state.service';
+
+export type TokenLiveState = Partial<{
+  price: BigNumber;
+  sell_price: BigNumber;
+  total_supply: BigNumber;
+  market_cap: BigNumber;
+  address: string;
+  name: string;
+  symbol: string;
+  beneficiary_address: string;
+  bonding_curve_address: string;
+  owner_address: string;
+  dao_balance: BigNumber;
+  price_data: any;
+  sell_price_data: any;
+  market_cap_data: any;
+}>;
+
+/**
+ * Chain reads whose failure the live state hides. Every one but `contract`
+ * stores a zero in place of the real value (meta_info zeroes dao_balance).
+ */
+export type TokenLiveRead =
+  'contract' | 'total_supply' | 'price' | 'sell_price' | 'meta_info';
+
+export interface TokenLiveStateRead {
+  data: TokenLiveState;
+  failedReads: TokenLiveRead[];
+}
 
 type TokenContracts = {
   instance?: TokenSale;
@@ -142,6 +175,14 @@ export class TokensService {
   // hashtext(aex9_address), so holder syncs serialise per token, not globally.
   private static readonly HOLDER_SYNC_LOCK_NS = 0x746b686c; // 'tkhl'
   private static readonly MAX_CACHED_CONTRACTS = 200;
+  // The wallet looks up the contract of each DEX, allowance and token-sale call
+  // it signs; values are expiry times.
+  private static readonly NON_SALE_CONTRACT_TTL_MS = 60 * 60 * 1000;
+  private readonly nonSaleContracts = new LRUCache<string, number>({
+    max: 10_000,
+  });
+  // A middleware outage adds at most this to a lookup before its fallback.
+  private static readonly LOOKUP_MDW_DEADLINE_MS = 3_000;
   // What createTokenFromRawTransaction takes from the create tx, besides
   // created_at.
   private static readonly CREATE_TX_FIELDS = [
@@ -166,6 +207,19 @@ export class TokensService {
     string,
     { order: Promise<{ ids: string[]; total: number }>; expiresAt: number }
   >();
+  // Name misses share one page of factory calls; after this it is revalidated
+  // by its newest hash, a 6 KB request instead of 570 KB.
+  private static readonly FACTORY_CALLS_REUSE_MS = 10_000;
+  private factoryCallsPage: {
+    factory: string;
+    newestHash: string | undefined;
+    transactions: any[];
+    checkedAt: number;
+  } | null = null;
+  private factoryCallsLoad: {
+    factory: string;
+    load: Promise<any[]>;
+  } | null = null;
   contracts: Record<Encoded.ContractAddress, TokenContracts> = {};
   totalTokens = 0;
   constructor(
@@ -200,6 +254,8 @@ export class TokensService {
 
     @InjectQueue(UPDATE_TRENDING_SCORES_QUEUE)
     private readonly updateTrendingScoresQueue: Queue,
+
+    private readonly tokenRefreshState: TokenRefreshStateService,
   ) {
     this.init();
   }
@@ -313,28 +369,27 @@ export class TokensService {
     return this.tokensRepository.findOneBy({ sale_address });
   }
 
-  async syncTokenPrice(
-    token: Token,
-  ): Promise<
-    Awaited<ReturnType<TokensService['getTokeLivePrice']>> | undefined
-  > {
+  /** `undefined` when nothing was stored. */
+  async syncTokenPrice(token: Token): Promise<TokenLiveStateRead | undefined> {
     try {
-      const data = await this.getTokeLivePrice(token);
+      const read = await this.readTokenLiveState(token);
 
-      await this.tokensRepository.update(token.sale_address, data as any);
-      // update token ranks
+      await this.tokensRepository.update(token.sale_address, read.data as any);
 
-      // re-fetch token
       this.tokenWebsocketGateway?.handleTokenUpdated({
         sale_address: token.sale_address,
-        data,
+        data: read.data,
       });
-      return data;
+      return read;
     } catch (error) {
       return undefined;
     }
   }
 
+  /**
+   * For the indexer: an unknown address waits for a just-created sale. HTTP
+   * callers use lookupToken.
+   */
   async getToken(address: string, withoutRank = false): Promise<Token> {
     const existingToken = await this.findByAddress(address, withoutRank);
 
@@ -348,6 +403,51 @@ export class TokensService {
     }
 
     return this.createToken(address as Encoded.ContractAddress, withoutRank);
+  }
+
+  /**
+   * getToken for HTTP callers: an unknown address costs one middleware request
+   * instead of the indexer's wait for a new sale (~16 node requests, ~9 s).
+   * The indexer keeps getToken, where a null would drop a trade.
+   */
+  async lookupToken(address: string, withoutRank = false): Promise<Token> {
+    const existingToken = await this.findByAddress(address, withoutRank);
+    if (existingToken) {
+      return existingToken;
+    }
+
+    if (!address.startsWith('ct_')) {
+      return this.pullLatestCreatedTokensByNameOrSymbol(address);
+    }
+    if (
+      !isAeContractAddress(address) ||
+      (this.nonSaleContracts.get(address) ?? 0) > Date.now()
+    ) {
+      return null;
+    }
+
+    const saleAddress = address as Encoded.ContractAddress;
+    let createTx: any;
+    try {
+      const factory = await this.communityFactoryService.getCurrentFactory();
+      createTx = await this.readFactoryCreateTx(saleAddress, factory.address, {
+        failFast: true,
+      });
+    } catch {
+      return this.createToken(saleAddress, withoutRank);
+    }
+    // Unknown, or a sale the middleware has not indexed yet.
+    if (createTx === undefined) {
+      return null;
+    }
+    if (createTx === null) {
+      this.nonSaleContracts.set(
+        address,
+        Date.now() + TokensService.NON_SALE_CONTRACT_TTL_MS,
+      );
+      return null;
+    }
+    return this.createToken(saleAddress, withoutRank);
   }
 
   async getTokenAex9Address(token: Token | null | undefined): Promise<string> {
@@ -439,6 +539,9 @@ export class TokensService {
     await this.tokensRepository.upsert(tokenData, {
       conflictPaths: ['sale_address'],
     });
+    // No holders sync here, and the daily replay may find the row already
+    // matching its create tx, so only the mark gets it fully read.
+    await this.markForRefresh(saleAddress);
     const newToken = await this.findByAddress(saleAddress, true);
     if (!newToken) {
       throw new Error(
@@ -465,34 +568,12 @@ export class TokensService {
     const retryDelay = 5000; // 5 seconds
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      let response: any;
-      try {
-        const contractInfo = await fetchJson(
-          `${ACTIVE_NETWORK.middlewareUrl}/v2/contracts/${saleAddress}`,
-        );
-        if (contractInfo?.source_tx_hash) {
-          response = await fetchJson(
-            `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions/${contractInfo.source_tx_hash}`,
-          );
-        }
-      } catch (error) {
-        // The node can serve a new sale before the middleware has indexed it.
-        if (!(error instanceof FetchJsonHttpError && error.status === 404)) {
-          throw error;
-        }
-      }
-
-      const tx = response?.tx;
-      if (tx) {
-        // A directly deployed contract's source tx names the contract itself
-        // as contract_id, so require the factory call that returned this sale.
-        const isFactoryCreate =
-          tx.type === 'ContractCallTx' &&
-          tx.contract_id === factory.address &&
-          tx.function === BCL_FUNCTIONS.create_community &&
-          tx.return_type === 'ok' &&
-          tx.return?.value?.[1]?.value === saleAddress;
-        return isFactoryCreate ? response : null;
+      const createTx = await this.readFactoryCreateTx(
+        saleAddress,
+        factory.address,
+      );
+      if (createTx !== undefined) {
+        return createTx;
       }
 
       this.logger.warn(
@@ -506,6 +587,55 @@ export class TokensService {
     throw new Error(
       `for sale address:${saleAddress}, failed to load the create transaction`,
     );
+  }
+
+  /**
+   * One try of findFactoryCreateTx: undefined while not indexed yet. failFast
+   * skips fetchJson's retries and bounds both requests, for a caller with a
+   * fallback.
+   */
+  private async readFactoryCreateTx(
+    saleAddress: Encoded.ContractAddress,
+    factoryAddress: string,
+    { failFast = false } = {},
+  ) {
+    const options = failFast
+      ? { signal: AbortSignal.timeout(TokensService.LOOKUP_MDW_DEADLINE_MS) }
+      : undefined;
+    let response: any;
+    try {
+      const contractInfo = await fetchJson(
+        `${ACTIVE_NETWORK.middlewareUrl}/v2/contracts/${saleAddress}`,
+        options,
+        failFast,
+      );
+      if (contractInfo?.source_tx_hash) {
+        response = await fetchJson(
+          `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions/${contractInfo.source_tx_hash}`,
+          options,
+          failFast,
+        );
+      }
+    } catch (error) {
+      // The node can serve a new sale before the middleware has indexed it.
+      if (!(error instanceof FetchJsonHttpError && error.status === 404)) {
+        throw error;
+      }
+    }
+
+    const tx = response?.tx;
+    if (!tx) {
+      return undefined;
+    }
+    // A directly deployed contract's source tx names the contract itself
+    // as contract_id, so require the factory call that returned this sale.
+    const isFactoryCreate =
+      tx.type === 'ContractCallTx' &&
+      tx.contract_id === factoryAddress &&
+      tx.function === BCL_FUNCTIONS.create_community &&
+      tx.return_type === 'ok' &&
+      tx.return?.value?.[1]?.value === saleAddress;
+    return isFactoryCreate ? response : null;
   }
 
   async getTokenContracts(token: Token) {
@@ -548,6 +678,11 @@ export class TokensService {
           saleAddress,
         );
         const tokenContractInstance = await instance?.tokenContractInstance();
+        // bctsl-sdk 1.1.0 never caches this, so each metaInfo() re-read the
+        // token address and reloaded the contract; neither ever changes.
+        if (instance) {
+          instance.tokenContractInstance = async () => tokenContractInstance;
+        }
 
         this.contracts[saleAddress] = {
           ...(this.contracts[saleAddress] || {}),
@@ -598,30 +733,22 @@ export class TokensService {
     return undefined;
   }
 
-  async getTokeLivePrice(token: Token): Promise<
-    Partial<{
-      price: BigNumber;
-      sell_price: BigNumber;
-      total_supply: BigNumber;
-      market_cap: BigNumber;
-      address: string;
-      name: string;
-      symbol: string;
-      beneficiary_address: string;
-      bonding_curve_address: string;
-      owner_address: string;
-      dao_balance: BigNumber;
-      price_data: any;
-      sell_price_data: any;
-      market_cap_data: any;
-      circulating_supply: BigNumber;
-    }>
-  > {
+  async getTokeLivePrice(token: Token): Promise<TokenLiveState> {
+    return (await this.readTokenLiveState(token)).data;
+  }
+
+  /**
+   * The token's live state, plus the reads that failed and were filled with
+   * zeros. A token with such a read is marked, so the daily refresh reads it
+   * again whoever stores the zeros.
+   */
+  async readTokenLiveState(token: Token): Promise<TokenLiveStateRead> {
     const contract = await this.getTokenContracts(token);
     if (!contract) {
-      return {};
+      return { data: {}, failedReads: ['contract'] };
     }
     const { instance, tokenContractInstance } = contract;
+    const failed = new Set<TokenLiveRead>();
 
     const [total_supply, price, sell_price, metaInfo] = await Promise.all([
       tokenContractInstance
@@ -634,12 +761,14 @@ export class TokensService {
             error,
             error.stack,
           );
+          failed.add('total_supply');
           return new BigNumber(0);
         }),
       instance
         .price(1)
         .then((res: string) => new BigNumber(res || '0'))
         .catch(() => {
+          failed.add('price');
           return new BigNumber(0);
         }),
       instance
@@ -648,6 +777,7 @@ export class TokensService {
         .sellReturn?.('1' as string)
         .then((res: string) => new BigNumber(res || '0'))
         .catch(() => {
+          failed.add('sell_price');
           return new BigNumber(0);
         }),
       instance.metaInfo().catch((error) => {
@@ -657,6 +787,7 @@ export class TokensService {
           error,
           error.stack,
         );
+        failed.add('meta_info');
         return { token: {} };
       }),
     ]);
@@ -675,52 +806,40 @@ export class TokensService {
           : Promise.resolve('0'),
       ]);
 
+    const failedReads = (
+      ['total_supply', 'price', 'sell_price', 'meta_info'] as const
+    ).filter((read) => failed.has(read));
+    if (failedReads.length) {
+      await this.markForRefresh(token.sale_address);
+    }
+
     return {
-      price,
-      sell_price,
-      sell_price_data,
-      total_supply,
-      price_data,
-      market_cap,
-      market_cap_data,
-      address: aex9Address,
-      name: metaInfo?.token?.name,
-      symbol: metaInfo?.token?.symbol,
-      beneficiary_address: metaInfo?.beneficiary,
-      bonding_curve_address: metaInfo?.bondingCurve,
-      owner_address: metaInfo?.owner,
-      dao_balance: new BigNumber(dao_balance),
-      circulating_supply: await this.fetchCirculatingSupply(aex9Address),
+      data: {
+        price,
+        sell_price,
+        sell_price_data,
+        total_supply,
+        price_data,
+        market_cap,
+        market_cap_data,
+        address: aex9Address,
+        name: metaInfo?.token?.name,
+        symbol: metaInfo?.token?.symbol,
+        beneficiary_address: metaInfo?.beneficiary,
+        bonding_curve_address: metaInfo?.bondingCurve,
+        owner_address: metaInfo?.owner,
+        dao_balance: new BigNumber(dao_balance),
+      },
+      failedReads,
     };
   }
 
-  /**
-   * Middleware's AEX9 endpoint tracks `event_supply` off the token's
-   * Mint/Burn/Transfer event log independently of the bonding-curve
-   * contract's own `total_supply()` view read above; persisting it here lets
-   * the token page stop calling `{mdw}/v3/aex9/{address}` from the browser
-   * just to read this one field.
-   */
-  private async fetchCirculatingSupply(
-    aex9Address: string | undefined,
-  ): Promise<BigNumber | undefined> {
-    if (!aex9Address) {
-      return undefined;
-    }
-
+  /** Marks the token, so `changed` mode re-reads it. Never throws. */
+  async markForRefresh(saleAddress: string): Promise<void> {
     try {
-      const data = await fetchJson(
-        `${ACTIVE_NETWORK.middlewareUrl}/v3/aex9/${aex9Address}`,
-      );
-      return data?.eventSupply != null
-        ? new BigNumber(data.eventSupply)
-        : undefined;
-    } catch (error) {
-      this.logger.error(
-        `fetchCirculatingSupply->error:: ${aex9Address}`,
-        error,
-      );
-      return undefined;
+      await this.tokenRefreshState.mark([saleAddress]);
+    } catch (error: any) {
+      this.logger.error(`markForRefresh->error:: ${saleAddress}`, error?.stack);
     }
   }
 
@@ -1112,6 +1231,44 @@ export class TokensService {
   }
 
   async createTokenFromRawTransaction(rawTransaction: any): Promise<Token> {
+    const stored = await this.storeCreateTransaction(rawTransaction);
+    if (!stored) {
+      return null;
+    }
+    if (stored.written) {
+      // The upsert may have reset the row. Marked first, so the pull reads
+      // this mark and clears it only after a clean read.
+      await this.markForRefresh(stored.token.sale_address);
+    }
+    await this.queueTokenInfoPull(stored.token.sale_address, {
+      lifo: stored.isNewToken,
+    });
+    return stored.token;
+  }
+
+  async queueTokenInfoPull(
+    saleAddress: string,
+    { lifo = false, shadowCompare = false } = {},
+  ): Promise<void> {
+    const data: IPullTokenInfoQueue = {
+      saleAddress: saleAddress as Encoded.ContractAddress,
+      ...(shadowCompare && { shadowCompare }),
+    };
+    await this.pullTokenInfoQueue.add(data, {
+      jobId: `pullTokenInfo-${saleAddress}`,
+      lifo,
+      removeOnComplete: true,
+    });
+  }
+
+  /**
+   * Stores the token a factory create tx names, without queueing its info
+   * pull. `written` is false when the row already held what the tx says, so
+   * the daily replay can tell new and changed rows from the rest.
+   */
+  async storeCreateTransaction(
+    rawTransaction: any,
+  ): Promise<{ token: Token; isNewToken: boolean; written: boolean } | null> {
     const tx = rawTransaction.tx;
     const factory = await this.communityFactoryService.getCurrentFactory();
     if (
@@ -1201,33 +1358,14 @@ export class TokensService {
       );
     }
 
-    await this.pullTokenInfoQueue.add(
-      {
-        saleAddress: token.sale_address,
-      },
-      {
-        jobId: `pullTokenInfo-${token.sale_address}`,
-        lifo: isNewToken,
-        removeOnComplete: true,
-      },
-    );
-
-    return token;
+    return { token, isNewToken, written: !createDataStored };
   }
 
   async pullLatestCreatedTokensByNameOrSymbol(name: string): Promise<Token> {
     const factory = await this.communityFactoryService.getCurrentFactory();
 
     try {
-      const queryString = new URLSearchParams({
-        direction: 'backward',
-        limit: '100',
-        type: 'contract_call',
-        contract: factory.address,
-      }).toString();
-      const url = `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions?${queryString}`;
-      const result = await fetchJson(url);
-      const transactions = result.data;
+      const transactions = await this.getLatestFactoryCalls(factory.address);
 
       for (const transaction of transactions) {
         const tokenName = transaction?.tx?.arguments?.[1]?.value;
@@ -1245,6 +1383,67 @@ export class TokensService {
     }
 
     return null;
+  }
+
+  /** The last 100 calls to the factory, newest first. */
+  private async getLatestFactoryCalls(factoryAddress: string): Promise<any[]> {
+    if (this.factoryCallsLoad?.factory === factoryAddress) {
+      return this.factoryCallsLoad.load;
+    }
+    const page =
+      this.factoryCallsPage?.factory === factoryAddress
+        ? this.factoryCallsPage
+        : null;
+    if (
+      page &&
+      Date.now() - page.checkedAt < TokensService.FACTORY_CALLS_REUSE_MS
+    ) {
+      return page.transactions;
+    }
+
+    const fetchCalls = async (limit: number) => {
+      const queryString = new URLSearchParams({
+        direction: 'backward',
+        limit: String(limit),
+        type: 'contract_call',
+        contract: factoryAddress,
+      }).toString();
+      const result = await fetchJson(
+        `${ACTIVE_NETWORK.middlewareUrl}/v3/transactions?${queryString}`,
+      );
+      if (!Array.isArray(result?.data)) {
+        throw new Error(`unexpected factory calls response for limit ${limit}`);
+      }
+      return result.data;
+    };
+
+    const load = (async () => {
+      const startedAt = Date.now();
+      if (page) {
+        const [newest] = await fetchCalls(1);
+        if (newest?.hash === page.newestHash) {
+          page.checkedAt = startedAt;
+          return page.transactions;
+        }
+      }
+      const transactions = await fetchCalls(100);
+      this.factoryCallsPage = {
+        factory: factoryAddress,
+        newestHash: transactions[0]?.hash,
+        transactions,
+        checkedAt: startedAt,
+      };
+      return transactions;
+    })();
+    const entry = { factory: factoryAddress, load };
+    this.factoryCallsLoad = entry;
+    try {
+      return await load;
+    } finally {
+      if (this.factoryCallsLoad === entry) {
+        this.factoryCallsLoad = null;
+      }
+    }
   }
 
   // Returns the authoritative holder set it persisted (`null` on any skip) so a

@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import BigNumber from 'bignumber.js';
+import { LRUCache } from 'lru-cache';
 import moment, { Moment } from 'moment';
 import { DataSource, Repository } from 'typeorm';
 import { TokenHolder } from '@/tokens/entities/token-holders.entity';
@@ -14,6 +15,7 @@ import { AeSdkService } from '@/ae/ae-sdk.service';
 import { CoinGeckoService } from '@/ae/coin-gecko.service';
 import { CoinHistoricalPriceService } from '@/ae-pricing/services/coin-historical-price.service';
 import { ACTIVE_NETWORK, AETERNITY_COIN_ID } from '@/configs';
+import { TOTAL_BLOCKS_TO_HAVE_STABLE_DATA } from '@/configs/constants';
 import { toAe } from '@aeternity/aepp-sdk';
 import { batchTimestampToAeHeight } from '@/utils/getBlochHeight';
 import {
@@ -126,9 +128,14 @@ export class PortfolioService {
    * Block heights are floored to the nearest multiple of this value before
    * calling getBalance, so that snapshots within the same 300-block window
    * (~15 hours) share a single AE node lookup instead of each making a
-   * separate slow historical-state request.
+   * separate slow historical-state request. The newest snapshot is read at
+   * its own height instead, see getNewestBalance.
    */
   private readonly BALANCE_BUCKET_SIZE = 300;
+  /** Balances at settled heights never change, so every request can reuse them. */
+  private readonly settledBalances = new LRUCache<string, string>({
+    max: 20_000,
+  });
   private readonly accountPubkeyPointerKey = 'account_pubkey';
 
   constructor(
@@ -219,7 +226,7 @@ export class PortfolioService {
         this.resolveAccountAddress(address),
         // Resolve all block heights in a single batch query against the local
         // key_blocks table. Any timestamps not covered by the table (sync gaps)
-        // fall back to individual resolution.
+        // fall back to the transactions table.
         batchTimestampToAeHeight(targetTimestamps, this.dataSource),
       ]);
     // Build the ordered block-height array.  If a timestamp was not resolved by
@@ -278,6 +285,13 @@ export class PortfolioService {
     };
 
     const balanceCache = new Map<number, Promise<string>>();
+    let newestBalance: Promise<string> | undefined;
+    // Heights come from indexed blocks and transactions, so the highest is at or below the tip.
+    const newestHeight = blockHeights.reduce(
+      (max, height) => Math.max(max, height),
+      0,
+    );
+    const settledHeight = newestHeight - TOTAL_BLOCKS_TO_HAVE_STABLE_DATA;
     const data = await mapWithConcurrency(
       timestamps,
       this.snapshotConcurrency,
@@ -289,12 +303,22 @@ export class PortfolioService {
         );
         const blockHeight = blockHeights[index];
 
-        // Balance still requires an external AE node call per unique block height
-        const aeBalancePromise = this.getCachedBalance(
-          balanceCache,
-          resolvedAddress,
-          blockHeight,
-        );
+        // The newest snapshot is read at its own height, older ones once per balance
+        // bucket; settled buckets reuse earlier requests' reads.
+        const aeBalancePromise =
+          blockHeight === newestHeight
+            ? (newestBalance ??= this.getNewestBalance(
+                balanceCache,
+                resolvedAddress,
+                blockHeight,
+                settledHeight,
+              ))
+            : this.getCachedBalance(
+                balanceCache,
+                resolvedAddress,
+                blockHeight,
+                settledHeight,
+              );
 
         const tokensPnl = pnlMap.get(blockHeight) ?? emptyPnl;
 
@@ -384,10 +408,9 @@ export class PortfolioService {
    * Latest portfolio value only — no historical series.
    *
    * Callers polling for a live ticker (e.g. every 30-60s) previously had to
-   * hit `getPortfolioHistory`, which generates a full timestamp range,
-   * batch-resolves block heights, and buckets the AE-node balance lookup to
-   * a 300-block window (acceptable staleness for a daily chart, not for a
-   * "current" value). This reads the current height/balance directly instead.
+   * hit `getPortfolioHistory`, which generates a full timestamp range and
+   * batch-resolves block heights against the indexed key blocks. This reads
+   * the current height/balance directly instead.
    */
   async getCurrentPortfolioValue(
     address: string,
@@ -617,6 +640,7 @@ export class PortfolioService {
     cache: Map<number, Promise<string>>,
     address: string,
     blockHeight: number,
+    settledHeight: number,
   ): Promise<string> {
     // Snap to the nearest lower multiple of BALANCE_BUCKET_SIZE so that
     // all block heights within the same 300-block window share one AE node
@@ -631,19 +655,70 @@ export class PortfolioService {
       return cached;
     }
 
+    const settledKey =
+      bucketHeight <= settledHeight ? `${address}:${bucketHeight}` : undefined;
+    const settled = settledKey
+      ? this.settledBalances.get(settledKey)
+      : undefined;
+    if (settled !== undefined) {
+      const promise = Promise.resolve(settled);
+      cache.set(bucketHeight, promise);
+      return promise;
+    }
+
     const promise = this.aeSdkService.sdk
       .getBalance(address as any, { height: bucketHeight } as any)
-      .catch((error) => {
-        this.logger.warn(
-          `Failed to fetch balance for ${address} at height ${bucketHeight}`,
-          error instanceof Error ? error.stack : String(error),
-        );
-        throw new ServiceUnavailableException(
-          'Unable to reach the AE node right now, please try again',
-        );
-      });
+      .then((balance) => {
+        if (settledKey) this.settledBalances.set(settledKey, balance);
+        return balance;
+      })
+      .catch((error) => this.balanceReadFailed(address, bucketHeight, error));
     cache.set(bucketHeight, promise);
     return promise;
+  }
+
+  /**
+   * A bucket start can be 299 blocks (~15 h) behind the token holdings beside
+   * it, so the value shown as current would miss recent AE transfers and count
+   * a fresh trade's tokens without its AE. The newest height is never settled,
+   * so this read is not cached across requests.
+   */
+  private getNewestBalance(
+    cache: Map<number, Promise<string>>,
+    address: string,
+    blockHeight: number,
+    settledHeight: number,
+  ): Promise<string> {
+    return this.aeSdkService.sdk
+      .getBalance(address as any, { height: blockHeight } as any)
+      .catch((error) => {
+        // The node can be a block behind the indexed key blocks and answer
+        // 404 "Height not available". Fall back to the older answer at the
+        // previous block's bucket, which never asks for this height again.
+        if ((error as { statusCode?: number })?.statusCode === 404) {
+          return this.getCachedBalance(
+            cache,
+            address,
+            blockHeight - 1,
+            settledHeight,
+          );
+        }
+        return this.balanceReadFailed(address, blockHeight, error);
+      });
+  }
+
+  private balanceReadFailed(
+    address: string,
+    height: number,
+    error: unknown,
+  ): never {
+    this.logger.warn(
+      `Failed to fetch balance for ${address} at height ${height}`,
+      error instanceof Error ? error.stack : String(error),
+    );
+    throw new ServiceUnavailableException(
+      'Unable to reach the AE node right now, please try again',
+    );
   }
 
   private findClosestHistoricalPrice(

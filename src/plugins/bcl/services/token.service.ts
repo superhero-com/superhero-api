@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import { Token } from '@/tokens/entities/token.entity';
-import { TokensService } from '@/tokens/tokens.service';
+import { TokenLiveState, TokensService } from '@/tokens/tokens.service';
 import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
 import { Encoded } from '@aeternity/aepp-sdk';
@@ -247,26 +247,14 @@ export class TokenService {
   /**
    * Get live token price data
    */
-  private async getTokenLivePrice(token: Token): Promise<
-    Partial<{
-      price: BigNumber;
-      sell_price: BigNumber;
-      total_supply: BigNumber;
-      market_cap: BigNumber;
-      address: string;
-      name: string;
-      symbol: string;
-      beneficiary_address: string;
-      bonding_curve_address: string;
-      owner_address: string;
-      dao_balance: BigNumber;
-      price_data: any;
-      sell_price_data: any;
-      market_cap_data: any;
-    }>
-  > {
+  private async getTokenLivePrice(token: Token): Promise<TokenLiveState> {
     // Delegate to TokensService for complex contract interaction logic
     return this.tokensService.getTokeLivePrice(token);
+  }
+
+  /** Marks the token, so `changed` mode re-reads it. Never throws. */
+  markForRefresh(saleAddress: string): Promise<void> {
+    return this.tokensService.markForRefresh(saleAddress);
   }
 
   /**
