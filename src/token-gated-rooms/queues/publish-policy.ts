@@ -4,7 +4,8 @@
  * No I/O — these helpers decide how a relay reject string is interpreted and how
  * long to back off, so the processor stays a thin orchestrator and the policy is
  * trivially unit-testable. Relay-reason strings are sourced from `groups_relay`:
- *   - `"Group already exists"` (`groups.rs:388`)            → benign no-op success
+ *   - `"Group already exists"` (`groups.rs:388`)            → success, but for a
+ *     `9007` only when the stored create is ours (the relay says it to any key)
  *   - `"Only relay admin can create a managed group …"`     → terminal (D7)
  *   - `"…existed before and was deleted"` (`groups.rs:414`) → terminal (9008)
  */
@@ -43,8 +44,8 @@ export function reasonText(e: unknown): string {
 
 /**
  * True when a relay reject means the group already exists — a resumable-backfill
- * no-op that must resolve the job successfully (do NOT retry). Mirrors the
- * reference `isAlreadyExists()`: `"Group already exists"` or `"duplicate"`.
+ * no-op (do NOT retry). Mirrors the reference `isAlreadyExists()`: `"Group
+ * already exists"` or `"duplicate"`.
  */
 export function isAlreadyExists(e: unknown): boolean {
   const msg = reasonText(e);
@@ -58,14 +59,15 @@ export function isRelayAdminReject(e: unknown): boolean {
   return reasonText(e).includes('only relay admin');
 }
 
+/** The id was `9008`-deleted; the relay never lets anyone create it again. */
+export function isDeletedGroupReject(e: unknown): boolean {
+  const msg = reasonText(e);
+  return msg.includes('was deleted') && msg.includes('existed before');
+}
+
 /** Permanent job rejection: missing relay-admin authority or a deleted group. */
 export function isTerminalReject(e: unknown): boolean {
-  const msg = reasonText(e);
-  return (
-    isRelayAdminReject(e) ||
-    (msg.includes('was deleted') && msg.includes('existed before')) ||
-    msg.includes('group existed before and was deleted')
-  );
+  return isRelayAdminReject(e) || isDeletedGroupReject(e);
 }
 
 /**

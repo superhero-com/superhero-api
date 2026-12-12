@@ -14,10 +14,11 @@ import {
   Relay,
   type Event as NostrEvent,
   type EventTemplate,
+  type Filter,
 } from 'nostr-tools';
 import WebSocket from 'ws';
 import tgrConfig, { isRelayConfigured } from '../config/tgr.config';
-import type { Nip29Template } from './nip29';
+import { firstHTag, NIP29_KIND, type Nip29Template } from './nip29';
 import type { PublishResult, RelayWriter } from './relay-writer.contract';
 import { authenticateRelay } from './relay-auth';
 import { verifyRelayAdminIdentity } from './relay-admin-identity';
@@ -64,11 +65,11 @@ const KIND_GROUP_MEMBERS = 39002;
  *     queue while unhealthy rather than burning retries),
  *   - `publish(template)` finalize+sign+publish that waits for the relay ACK up
  *     to `publishAckTimeoutMs` and distinguishes ok / reject / timeout,
- *   - `fetchGroupMembers(groupId)` / `fetchGroupAdmins(groupId)` one-shot
- *     `39002` / `39001` reads (for Task 11).
+ *   - `fetchGroupMembers` / `fetchGroupAdmins` / `fetchGroupCreators` one-shot
+ *     `39002` / `39001` / `9007` reads of a group.
  *
- * It holds NO desired-state and NO membership cache — idempotency is relay-owned
- * (§6.3). The nsec is decoded once and NEVER logged (only the pubkey is).
+ * It holds NO desired-state and NO membership cache. The nsec is decoded once and
+ * NEVER logged (only the pubkey is).
  */
 @Injectable()
 export class RelayWriterService
@@ -261,7 +262,7 @@ export class RelayWriterService
    * Task 14). Task 11 calls this instead of opening its own connection.
    */
   async fetchGroupMembers(groupId: string): Promise<Set<string>> {
-    return this.fetchGroupPubkeys(KIND_GROUP_MEMBERS, groupId, 'membership');
+    return this.fetchTaggedPubkeys(KIND_GROUP_MEMBERS, groupId, 'membership');
   }
 
   /**
@@ -269,19 +270,65 @@ export class RelayWriterService
    * does not rebuild `39001`, so it can still list someone demoted that way.
    */
   async fetchGroupAdmins(groupId: string): Promise<Set<string>> {
-    return this.fetchGroupPubkeys(KIND_GROUP_ADMINS, groupId, 'admin');
+    return this.fetchTaggedPubkeys(KIND_GROUP_ADMINS, groupId, 'admin');
   }
 
-  /** `REQ` one kind for `#d:[groupId]`, collect its `p` pubkeys, close at EOSE. */
-  private async fetchGroupPubkeys(
+  /**
+   * The relay keeps the accepted `9007` and refuses any later one for the id, so
+   * its author created the group. `#h` also matches a `9007` the relay keyed to
+   * another group through an earlier `h` tag, so those are skipped.
+   */
+  async fetchGroupCreators(groupId: string): Promise<Set<string>> {
+    const creators = new Set<string>();
+    const filter: Filter = {
+      kinds: [NIP29_KIND.CREATE_GROUP],
+      '#h': [groupId],
+    };
+    // The relay returns only the newest `max_limit` events per filter, so decoy
+    // 9007s that also tag this id could push ours out of the first filter. No
+    // `limit` on either: the relay applies the smallest one to every filter.
+    await this.readOnce(
+      [filter, { ...filter, authors: [this.pubkey] }],
+      'creator',
+      (event) => {
+        if (firstHTag(event) === groupId) {
+          creators.add(event.pubkey);
+        }
+      },
+    );
+    return creators;
+  }
+
+  /** Collect the `p` pubkeys of a relay-signed `#d:[groupId]` list event. */
+  private async fetchTaggedPubkeys(
     kind: number,
     groupId: string,
     label: string,
   ): Promise<Set<string>> {
-    const relay = await this.ensureConnected();
     const pubkeys = new Set<string>();
+    await this.readOnce(
+      [{ kinds: [kind], '#d': [groupId] }],
+      label,
+      (event) => {
+        for (const tag of event.tags) {
+          if (tag[0] === 'p' && typeof tag[1] === 'string') {
+            pubkeys.add(tag[1]);
+          }
+        }
+      },
+    );
+    return pubkeys;
+  }
 
-    return await new Promise<Set<string>>((resolve, reject) => {
+  /** `REQ` the filters, hand each event to `onevent`, close the sub at EOSE. */
+  private async readOnce(
+    filters: Filter[],
+    label: string,
+    onevent: (event: NostrEvent) => void,
+  ): Promise<void> {
+    const relay = await this.ensureConnected();
+
+    return await new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (error?: Error): void => {
         if (settled) {
@@ -295,7 +342,7 @@ export class RelayWriterService
           // already closed
         }
         if (error) reject(error);
-        else resolve(pubkeys);
+        else resolve();
       };
 
       const timer = setTimeout(() => {
@@ -309,16 +356,10 @@ export class RelayWriterService
       }, this.config.publishAckTimeoutMs);
       timer.unref?.();
 
-      const sub = relay.subscribe([{ kinds: [kind], '#d': [groupId] }], {
+      const sub = relay.subscribe(filters, {
         // Our deadline must reject before nostr-tools synthesizes EOSE.
         eoseTimeout: this.config.publishAckTimeoutMs + 1000,
-        onevent: (event: NostrEvent) => {
-          for (const tag of event.tags) {
-            if (tag[0] === 'p' && typeof tag[1] === 'string') {
-              pubkeys.add(tag[1]);
-            }
-          }
-        },
+        onevent,
         oneose: () => finish(),
         onclose: (reason) =>
           finish(new Error(`Relay ${label} read failed: ${reason}`)),

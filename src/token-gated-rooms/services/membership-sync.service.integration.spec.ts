@@ -355,6 +355,66 @@ d('MembershipSyncService (integration)', () => {
     expect(kinds).toEqual([NIP29_KIND.PUT_USER, NIP29_KIND.REMOVE_USER].sort());
   });
 
+  it('scan in a blocked room: removes without a 9001, revokes access once, holds adds', async () => {
+    await seedCreatedRoom();
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'blocked', has_nostr_room: false, room_id: null },
+    );
+    await membershipRepo.save([
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: 'ak_gone',
+        member_pubkey: 'c'.repeat(64),
+        role: 'member',
+        eligible: false,
+        relay_state: 'pending_remove',
+        access_state: 'granted',
+      }),
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: 'ak_new',
+        member_pubkey: 'b'.repeat(64),
+        role: 'member',
+        eligible: true,
+        relay_state: 'pending_add',
+      }),
+    ]);
+    const row = (member: string) =>
+      membershipRepo.findOneByOrFail({
+        sale_address: SALE,
+        member_address: member,
+      });
+
+    expect(await service.scanAndPublishPending()).toBe(0);
+    const removed = await row('ak_gone');
+    expect(removed.relay_state).toBe('removed');
+    expect(removed.pending_revoke_since).toBeInstanceOf(Date);
+    expect(removed.pending_revoke_reason).toBe('eligibility_lost');
+
+    expect(await service.scanAndPublishPending()).toBe(0);
+    expect((await row('ak_gone')).pending_revoke_since).toEqual(
+      removed.pending_revoke_since,
+    );
+    expect((await row('ak_new')).relay_state).toBe('pending_add');
+    expect(publishQueue.add).not.toHaveBeenCalled();
+
+    const finalizer = new MembershipAccessService(
+      membershipRepo,
+      ds.getRepository(RoomMembershipEvent),
+      emitter,
+      { accessRevokeGraceSec: 0 } as any,
+    );
+    expect(await finalizer.finalizeDueRevokes()).toEqual({
+      revoked: 1,
+      cancelled: 0,
+    });
+    const events = await ds
+      .getRepository(RoomMembershipEvent)
+      .findBy({ sale_address: SALE, member_address: 'ak_gone' });
+    expect(events.map((e) => e.event)).toEqual(['access_revoked']);
+  });
+
   it('onRoomCreated drains all pending members of the now-created room', async () => {
     await seedCreatedRoom();
     await membershipRepo.save([

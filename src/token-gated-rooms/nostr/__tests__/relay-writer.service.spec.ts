@@ -451,6 +451,125 @@ describe('RelayWriterService against a NIP-42 relay', () => {
     }, 15_000);
   });
 
+  describe('creator reads', () => {
+    const creatorKey = generateSecretKey();
+    const otherKey = generateSecretKey();
+    const createEvent = (tags: string[][], key = creatorKey) =>
+      finalizeEvent(
+        {
+          kind: 9007,
+          created_at: Math.floor(Date.now() / 1000),
+          tags,
+          content: '',
+        },
+        key,
+      );
+
+    it('returns the authors of the 9007s the relay keys to the group', async () => {
+      const filters: Record<string, unknown>[] = [];
+      await start({
+        onReq: (send, subId, [filter]) => {
+          filters.push(filter);
+          if ((filter['#h'] as string[])[0] === 'ct_room') {
+            send(['EVENT', subId, createEvent([['h', 'ct_room']])]);
+          }
+          send(['EOSE', subId]);
+        },
+      });
+      await healthy();
+
+      await expect(writer.fetchGroupCreators('ct_room')).resolves.toEqual(
+        new Set([getPublicKey(creatorKey)]),
+      );
+      await expect(writer.fetchGroupCreators('ct_empty')).resolves.toEqual(
+        new Set(),
+      );
+      expect(filters[0]).toEqual({ kinds: [9007], '#h': ['ct_room'] });
+      expect((writer as any).relay.openSubs.size).toBe(0);
+    });
+
+    it('asks for our own 9007 in a filter of its own, with no limit on either', async () => {
+      const reqs: Record<string, unknown>[][] = [];
+      await start({
+        onReq: (send, subId, filters) => {
+          reqs.push(filters);
+          // Decoys fill the #h filter; only the authors filter still finds ours.
+          send([
+            'EVENT',
+            subId,
+            createEvent(
+              [
+                ['h', 'ct_junk'],
+                ['h', 'ct_room'],
+              ],
+              otherKey,
+            ),
+          ]);
+          send([
+            'EVENT',
+            subId,
+            createEvent([['h', 'ct_room']], (writer as any).sk),
+          ]);
+          send(['EOSE', subId]);
+        },
+      });
+      await healthy();
+
+      await expect(writer.fetchGroupCreators('ct_room')).resolves.toEqual(
+        new Set([writer.pubkey]),
+      );
+      expect(reqs).toEqual([
+        [
+          { kinds: [9007], '#h': ['ct_room'] },
+          { kinds: [9007], '#h': ['ct_room'], authors: [writer.pubkey] },
+        ],
+      ]);
+    });
+
+    it.each([
+      [
+        'an earlier h tag names another group',
+        [
+          ['h', 'ct_junk'],
+          ['h', 'ct_room'],
+        ],
+      ],
+      [
+        'a d tag names the group but the h tag another',
+        [
+          ['d', 'ct_room'],
+          ['h', 'ct_junk'],
+          ['h', 'ct_room'],
+        ],
+      ],
+    ])('skips a 9007 matched by #h when %s', async (_label, tags) => {
+      await start({
+        onReq: (send, subId) => {
+          send(['EVENT', subId, createEvent(tags, otherKey)]);
+          send(['EVENT', subId, createEvent([['h', 'ct_room']])]);
+          send(['EOSE', subId]);
+        },
+      });
+      await healthy();
+
+      await expect(writer.fetchGroupCreators('ct_room')).resolves.toEqual(
+        new Set([getPublicKey(creatorKey)]),
+      );
+    });
+
+    it('rejects a read the relay closes instead of reporting no creator', async () => {
+      await start({
+        onReq: (send, subId) =>
+          send(['CLOSED', subId, 'restricted: not allowed']),
+      });
+      await healthy();
+
+      await expect(writer.fetchGroupCreators('ct_room')).rejects.toThrow(
+        'Relay creator read failed',
+      );
+    });
+  });
+
   it('reconnects once after the relay drops the socket', async () => {
     await start();
     await healthy();

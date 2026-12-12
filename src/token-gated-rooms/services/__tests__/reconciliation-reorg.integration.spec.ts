@@ -408,6 +408,65 @@ d('Task 11 reconciliation + reorg (integration)', () => {
     expect(row.relay_state).toBe('added');
   });
 
+  it('reorg flush in a blocked room sends no 9001 and leaves the row pending_remove', async () => {
+    await seedRoom();
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'blocked', has_nostr_room: false },
+    );
+    await setHeight(1000);
+    await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        eligible: false,
+        relay_state: 'added',
+      }),
+    );
+
+    await reorg.bufferEvictions([SALE]);
+    await setHeight(1000 + DEPTH);
+    const { published } = await reorg.flushDueEvictions();
+
+    expect(published).toBe(0);
+    expect(publishQueue.add).not.toHaveBeenCalled();
+    const row = await membershipRepo.findOneByOrFail({ sale_address: SALE });
+    expect(row.held_until_height).toBeNull();
+    expect(row.relay_state).toBe('pending_remove');
+  });
+
+  it('reconciliation never publishes into a blocked room', async () => {
+    await seedRoom();
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'blocked', has_nostr_room: false },
+    );
+    await membershipRepo.save([
+      // Eligible + linked but missing from 39002: would be a 9000 in a created room.
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        eligible: true,
+        relay_state: 'added',
+      }),
+      // Ineligible but listed in 39002: would be a 9001 in a created room.
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: 'ak_tgr11_gone',
+        member_pubkey: 'b'.repeat(64),
+        eligible: false,
+        relay_state: 'added',
+      }),
+    ]);
+    relayMembers = new Set(['b'.repeat(64)]);
+
+    await reconciliation.reconcileBatch();
+
+    expect(publishQueue.add).not.toHaveBeenCalled();
+  });
+
   // ── §A.8 buffer vs reconcile interaction ──────────────────────────────────────
 
   it('a row inside an unexpired reorg hold (still in 39002) is NOT reconciled as drift-to-remove', async () => {

@@ -40,4 +40,6 @@ export interface RelayWriter {
   fetchGroupMembers(groupId: string): Promise<Set<string>>;
   /** One-shot `39001` read of a group's admins. */
   fetchGroupAdmins(groupId: string): Promise<Set<string>>;
+  /** Authors of the stored `9007`s the relay keys to this group (empty when none). */
+  fetchGroupCreators(groupId: string): Promise<Set<string>>;
 }

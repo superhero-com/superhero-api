@@ -153,7 +153,8 @@ export class CommunityRoomBackfillService
 
   /**
    * Provision relay rooms for up to `limit` tokens that still have no confirmed
-   * room (`room_id IS NULL AND sale_address IS NOT NULL`). For each: read+upsert the
+   * room (`room_id IS NULL AND sale_address IS NOT NULL`, minus `blocked` rooms,
+   * which also have no `room_id`). For each: read+upsert the
    * on-chain community state (the canonical reactive seed), and if that upsert did
    * NOT itself emit `tgr.community.upserted` (the retry case — the `community_room`
    * row already exists but the relay room / `room_id` is still NULL), FORCE-emit it
@@ -178,6 +179,7 @@ export class CommunityRoomBackfillService
     const tokens = await this.tokenRepository
       .createQueryBuilder('token')
       .where('token.room_id IS NULL')
+      .andWhere('token.nostr_room_state <> :blocked', { blocked: 'blocked' })
       .andWhere('token.sale_address IS NOT NULL')
       .andWhere('token.market_cap > 0')
       .andWhere('token.holders_count >= 2')
@@ -249,8 +251,8 @@ export class CommunityRoomBackfillService
       if (!token || !token.sale_address) {
         return;
       }
-      // Already has a confirmed room → nothing to do (idempotent fast-path).
-      if (token.room_id) {
+      // Already has a confirmed room, or never can → nothing to do.
+      if (token.room_id || token.nostr_room_state === 'blocked') {
         return;
       }
       const result = await this.roomStateService.readAndUpsertRoomState(token);

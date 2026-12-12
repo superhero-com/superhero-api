@@ -4,7 +4,10 @@ import { BigNumber } from 'bignumber.js';
 import type { Token } from '@/tokens/entities/token.entity';
 import { NIP29_KIND } from '../nostr/nip29';
 import { TGR_ROOM_CREATED } from '../events';
-import type { NostrRoomState } from '../enums/nostr-room-state.enum';
+import type {
+  NostrRoomBlockReason,
+  NostrRoomState,
+} from '../enums/nostr-room-state.enum';
 import { TGR_CAPPED_BACKOFF } from '../queues/publish-nip29.job-options';
 import type { PublishNip29Job } from '../queues/publish-nip29.types';
 import { nextStateForAck, RoomBackfillService } from './room-backfill.service';
@@ -17,9 +20,9 @@ import { GroupMissingTracker } from './group-missing-tracker.service';
  *  - the batch cursor: deterministic `sale_address` ordering, page-size honors
  *    `backfillBatchSize`, the `has_nostr_room=false AND state NOT IN
  *    (created,deleted)` predicate, and cursor advance;
- *  - private-flag derivation for `9002` (private when `community_room.is_private`,
- *    public when the row is absent);
- *  - admin seeding is DELEGATED to the Task 08 helper (invoked once per room).
+ *  - the `9007` carries the room metadata (private when
+ *    `community_room.is_private`, public when the row is absent);
+ *  - a blocked ACK stops requests for a room whose group is not ours.
  *
  * All collaborators are mocked — no DB, no relay. Boot-safety (no auto-run) is
  * asserted via `onApplicationBootstrap` with the flag unset.
@@ -34,7 +37,6 @@ describe('RoomBackfillService (unit)', () => {
     backfillStateRepo: any;
     publishQueue: jest.Mocked<Pick<Queue, 'add'>>;
     backfillQueue: jest.Mocked<Pick<Queue, 'add'>>;
-    roomAdmins: { seedRoomAdmins: jest.Mock };
     emitter: EventEmitter2;
     groupMissing: GroupMissingTracker;
     update: jest.Mock;
@@ -99,7 +101,6 @@ describe('RoomBackfillService (unit)', () => {
     const backfillQueue = {
       add: jest.fn().mockResolvedValue({ id: 'bf1' }),
     } as any;
-    const roomAdmins = { seedRoomAdmins: jest.fn().mockResolvedValue(1) };
     const emitter = new EventEmitter2();
     const config: any = {
       backfillBatchSize: opts.batchSize ?? 200,
@@ -118,7 +119,6 @@ describe('RoomBackfillService (unit)', () => {
       backfillStateRepo,
       publishQueue,
       backfillQueue,
-      roomAdmins as any,
       emitter,
       config,
       groupMissing,
@@ -131,7 +131,6 @@ describe('RoomBackfillService (unit)', () => {
       backfillStateRepo,
       publishQueue,
       backfillQueue,
-      roomAdmins,
       emitter,
       groupMissing,
       update,
@@ -166,16 +165,12 @@ describe('RoomBackfillService (unit)', () => {
       );
     });
 
-    it('pending → failed on a 9002 failure ACK', () => {
-      expect(nextStateForAck('pending', NIP29_KIND.EDIT_METADATA, false)).toBe(
-        'failed',
-      );
-    });
-
-    it('9002 ok ACK is non-authoritative for existence → no change', () => {
-      expect(
-        nextStateForAck('pending', NIP29_KIND.EDIT_METADATA, true),
-      ).toBeUndefined();
+    it('an ACK of any other kind never moves the room', () => {
+      for (const ok of [true, false]) {
+        expect(
+          nextStateForAck('pending', NIP29_KIND.EDIT_METADATA, ok),
+        ).toBeUndefined();
+      }
     });
 
     it('created never regresses on a re-publish ACK (idempotent re-run)', () => {
@@ -192,14 +187,14 @@ describe('RoomBackfillService (unit)', () => {
         nextStateForAck('deleted', NIP29_KIND.CREATE_GROUP, true),
       ).toBeUndefined();
       expect(
-        nextStateForAck('deleted', NIP29_KIND.EDIT_METADATA, false),
+        nextStateForAck('deleted', NIP29_KIND.CREATE_GROUP, false),
       ).toBeUndefined();
     });
   });
 
   // ── requestRoom: none → pending + publish sequence ──────────────────────────
   describe('requestRoom (none → pending; publish sequence)', () => {
-    it('transitions none → pending, stamps group id, enqueues 9007 then 9002, seeds admins', async () => {
+    it('transitions none → pending, stamps group id, enqueues one 9007 with the metadata', async () => {
       const m = build({ isPrivateRow: null });
       const token = makeToken({ nostr_room_state: 'none' });
 
@@ -214,27 +209,22 @@ describe('RoomBackfillService (unit)', () => {
         { nostr_room_state: 'pending', nostr_group_id: SALE },
       );
 
-      // Two group-level publishes in order: 9007 then 9002.
-      expect(m.publishQueue.add).toHaveBeenCalledTimes(2);
+      // Admins and members wait for tgr.room.created, so the 9007 is the only publish.
+      expect(m.publishQueue.add).toHaveBeenCalledTimes(1);
       const [createJob, createOpts] = pub(m.publishQueue, 0);
       expect(createJob.template.kind).toBe(NIP29_KIND.CREATE_GROUP);
-      expect(createJob.template.tags[0]).toEqual(['h', SALE]);
+      expect(createJob.template.tags).toEqual([
+        ['h', SALE],
+        ['name', 'TG'],
+        ['about', RoomBackfillService.ROOM_ABOUT],
+        ['public'],
+        ['closed'],
+      ]);
       expect(createJob.groupId).toBe(SALE);
       expect(createJob.meta?.saleAddress).toBe(SALE);
       // §18 retry/backoff contract spread.
       expect(createOpts.attempts).toBe(6);
       expect(createOpts.backoff).toEqual({ type: TGR_CAPPED_BACKOFF });
-
-      const [editJob] = pub(m.publishQueue, 1);
-      expect(editJob.template.kind).toBe(NIP29_KIND.EDIT_METADATA);
-      const tagKeys = editJob.template.tags.map((t) => t[0]);
-      expect(tagKeys).toContain('name');
-      expect(tagKeys).toContain('public');
-      expect(tagKeys).toContain('closed');
-
-      // Admin seeding delegated to Task 08 (NOT reimplemented), once per room.
-      expect(m.roomAdmins.seedRoomAdmins).toHaveBeenCalledTimes(1);
-      expect(m.roomAdmins.seedRoomAdmins).toHaveBeenCalledWith(SALE);
     });
 
     it('retries a failed token: failed → pending', async () => {
@@ -260,8 +250,8 @@ describe('RoomBackfillService (unit)', () => {
       expect(result.state).toBe('pending');
       // No transition update for an already-pending row …
       expect(m.update).not.toHaveBeenCalled();
-      // … but the publishes are re-enqueued (relay collapses them).
-      expect(m.publishQueue.add).toHaveBeenCalledTimes(2);
+      // … but the 9007 is re-enqueued.
+      expect(m.publishQueue.add).toHaveBeenCalledTimes(1);
     });
 
     it('skips a created token — terminal/done, never re-enqueues', async () => {
@@ -274,26 +264,30 @@ describe('RoomBackfillService (unit)', () => {
       expect(result.requested).toBe(false);
       expect(result.state).toBe('created');
       expect(m.publishQueue.add).not.toHaveBeenCalled();
-      expect(m.roomAdmins.seedRoomAdmins).not.toHaveBeenCalled();
     });
 
-    it('skips a deleted token (9008 terminal) — never re-enqueues', async () => {
-      const m = build();
-      const token = makeToken({ nostr_room_state: 'deleted' });
-      const result = await m.service.requestRoom(token);
-      expect(result.requested).toBe(false);
-      expect(result.state).toBe('deleted');
-      expect(m.publishQueue.add).not.toHaveBeenCalled();
-    });
+    it.each<NostrRoomState>(['deleted', 'blocked'])(
+      'skips a %s token — never re-enqueues',
+      async (state) => {
+        const m = build();
+        const result = await m.service.requestRoom(
+          makeToken({ nostr_room_state: state }),
+        );
+        expect(result.requested).toBe(false);
+        expect(result.state).toBe(state);
+        expect(m.update).not.toHaveBeenCalled();
+        expect(m.publishQueue.add).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ── private flag derivation (§Req 2.2) ──────────────────────────────────────
-  describe('private flag on 9002', () => {
+  describe('private flag on the 9007', () => {
     it('private when community_room.is_private = true', async () => {
       const m = build({ isPrivateRow: { is_private: true } });
       await m.service.requestRoom(makeToken());
-      const [editJob] = pub(m.publishQueue, 1);
-      const tagKeys = editJob.template.tags.map((t) => t[0]);
+      const [createJob] = pub(m.publishQueue, 0);
+      const tagKeys = createJob.template.tags.map((t) => t[0]);
       expect(tagKeys).toContain('private');
       expect(tagKeys).not.toContain('public');
     });
@@ -301,8 +295,8 @@ describe('RoomBackfillService (unit)', () => {
     it('public when no community_room row exists (plain [TG] token, D8)', async () => {
       const m = build({ isPrivateRow: null });
       await m.service.requestRoom(makeToken());
-      const [editJob] = pub(m.publishQueue, 1);
-      const tagKeys = editJob.template.tags.map((t) => t[0]);
+      const [createJob] = pub(m.publishQueue, 0);
+      const tagKeys = createJob.template.tags.map((t) => t[0]);
       expect(tagKeys).toContain('public');
       expect(tagKeys).not.toContain('private');
     });
@@ -325,7 +319,7 @@ describe('RoomBackfillService (unit)', () => {
       });
       expect(qb.andWhere).toHaveBeenCalledWith(
         'token.nostr_room_state NOT IN (:...done)',
-        { done: ['created', 'deleted'] },
+        { done: ['created', 'deleted', 'blocked'] },
       );
       expect(qb.orderBy).toHaveBeenCalledWith('token.sale_address', 'ASC');
       expect(qb.limit).toHaveBeenCalledWith(50);
@@ -426,6 +420,38 @@ describe('RoomBackfillService (unit)', () => {
       expect(created).toEqual([SALE]);
     });
 
+    it('9007 ok whose row another ACK already moved: no room.created emit', async () => {
+      const m = build({
+        findToken: makeToken({ nostr_room_state: 'pending' }),
+      });
+      m.update.mockResolvedValue({ affected: 0 });
+      const created: string[] = [];
+      m.emitter.on(TGR_ROOM_CREATED, (p: { saleAddress: string }) =>
+        created.push(p.saleAddress),
+      );
+
+      await m.service.onPublishAck({
+        saleAddress: SALE,
+        kind: NIP29_KIND.CREATE_GROUP,
+        ok: true,
+      });
+
+      expect(m.update).toHaveBeenCalledTimes(1);
+      expect(created).toEqual([]);
+    });
+
+    it('ignores a 9002 ACK (nothing publishes one)', async () => {
+      const m = build({
+        findToken: makeToken({ nostr_room_state: 'pending' }),
+      });
+      await m.service.onPublishAck({
+        saleAddress: SALE,
+        kind: NIP29_KIND.EDIT_METADATA,
+        ok: false,
+      });
+      expect(m.update).not.toHaveBeenCalled();
+    });
+
     it('9007 failure → failed (no room.created emit)', async () => {
       const m = build({
         findToken: makeToken({ nostr_room_state: 'pending' }),
@@ -470,6 +496,107 @@ describe('RoomBackfillService (unit)', () => {
         kind: NIP29_KIND.CREATE_GROUP,
         ok: true,
       });
+      expect(m.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('onPublishAck with a blocked 9007', () => {
+    const ack = (blocked: NostrRoomBlockReason) => ({
+      saleAddress: SALE,
+      kind: NIP29_KIND.CREATE_GROUP,
+      ok: false,
+      blocked,
+    });
+
+    it.each<[NostrRoomState, NostrRoomBlockReason]>([
+      ['pending', 'squatted'],
+      ['pending', 'burned'],
+      ['failed', 'burned'],
+      ['created', 'squatted'],
+    ])('%s → blocked (%s), clearing room_id', async (from, reason) => {
+      const m = build({
+        findToken: makeToken({
+          nostr_room_state: from,
+          room_id: from === 'created' ? SALE : null,
+          has_nostr_room: from === 'created',
+        }),
+      });
+      const error = jest
+        .spyOn((m.service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+      const created: string[] = [];
+      m.emitter.on(TGR_ROOM_CREATED, (p: { saleAddress: string }) =>
+        created.push(p.saleAddress),
+      );
+
+      await m.service.onPublishAck(ack(reason));
+
+      expect(m.update).toHaveBeenCalledTimes(1);
+      expect(m.update).toHaveBeenCalledWith(
+        { sale_address: SALE, nostr_room_state: from },
+        { nostr_room_state: 'blocked', room_id: null, has_nostr_room: false },
+      );
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(created).toEqual([]);
+    });
+
+    it('leaves a created room alone when its re-create finds the id burned', async () => {
+      const m = build({
+        findToken: makeToken({ nostr_room_state: 'created', room_id: SALE }),
+      });
+      const error = jest
+        .spyOn((m.service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await m.service.onPublishAck(ack('burned'));
+
+      expect(m.update).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not log again when another worker already blocked the row', async () => {
+      const m = build({
+        findToken: makeToken({ nostr_room_state: 'pending' }),
+      });
+      m.update.mockResolvedValue({ affected: 0 });
+      const error = jest
+        .spyOn((m.service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await m.service.onPublishAck(ack('squatted'));
+
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it.each<NostrRoomState>(['blocked', 'deleted'])(
+      'does nothing for a %s room',
+      async (from) => {
+        const m = build({ findToken: makeToken({ nostr_room_state: from }) });
+        await m.service.onPublishAck(ack('squatted'));
+        expect(m.update).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('sweepStalePending', () => {
+    it('re-publishes only the 9007 of each stale pending room', async () => {
+      const m = build({
+        page: [
+          makeToken({ sale_address: 'ct_a', nostr_room_state: 'pending' }),
+          makeToken({ sale_address: 'ct_b', nostr_room_state: 'pending' }),
+        ],
+        isPrivateRow: null,
+      });
+
+      expect(await m.service.sweepStalePending()).toBe(2);
+
+      const jobs = m.publishQueue.add.mock.calls.map(
+        (c: any[]) => c[0] as PublishNip29Job,
+      );
+      expect(jobs.map((j) => [j.groupId, j.template.kind])).toEqual([
+        ['ct_a', NIP29_KIND.CREATE_GROUP],
+        ['ct_b', NIP29_KIND.CREATE_GROUP],
+      ]);
       expect(m.update).not.toHaveBeenCalled();
     });
   });
@@ -575,7 +702,7 @@ describe('RoomBackfillService (unit)', () => {
         holders_count: 5,
       });
 
-    it('re-publishes 9007 + 9002 and marks the group missing (debounced)', async () => {
+    it('re-publishes the 9007 with its metadata and marks the group missing (debounced)', async () => {
       const m = build({
         relayConfigured: true,
         findToken: worthyToken(),
@@ -584,14 +711,15 @@ describe('RoomBackfillService (unit)', () => {
 
       await m.service.onGroupMissing({ saleAddress: SALE });
 
-      // 9007 create + 9002 metadata re-published onto the publish queue.
-      expect(m.publishQueue.add).toHaveBeenCalledTimes(2);
-      const kinds = m.publishQueue.add.mock.calls.map(
-        (c: any[]) => c[0].template.kind,
-      );
-      expect(kinds).toEqual([
-        NIP29_KIND.CREATE_GROUP,
-        NIP29_KIND.EDIT_METADATA,
+      expect(m.publishQueue.add).toHaveBeenCalledTimes(1);
+      const [createJob] = pub(m.publishQueue, 0);
+      expect(createJob.template.kind).toBe(NIP29_KIND.CREATE_GROUP);
+      expect(createJob.template.tags.map((t) => t[0])).toEqual([
+        'h',
+        'name',
+        'about',
+        'public',
+        'closed',
       ]);
       // Suppressed so membership-sync stops adding members until it is re-created.
       expect(m.groupMissing.isMissing(SALE)).toBe(true);
@@ -620,6 +748,18 @@ describe('RoomBackfillService (unit)', () => {
           market_cap: new BigNumber(0),
           holders_count: 1,
         }),
+        isPrivateRow: null,
+      });
+
+      await m.service.onGroupMissing({ saleAddress: SALE });
+
+      expect(m.publishQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('does not re-create a blocked room', async () => {
+      const m = build({
+        relayConfigured: true,
+        findToken: { ...worthyToken(), nostr_room_state: 'blocked' } as Token,
         isPrivateRow: null,
       });
 

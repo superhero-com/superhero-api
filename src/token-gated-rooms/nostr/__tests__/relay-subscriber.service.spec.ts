@@ -4,7 +4,7 @@ import {
   startFakeRelay,
 } from '@/test/harness/fake-relay';
 import { waitForRelayState } from '@/test/harness/relay';
-import { firstHTag, RelaySubscriberService } from '../relay-subscriber.service';
+import { RelaySubscriberService } from '../relay-subscriber.service';
 import { shardForGroupId } from '../shard';
 
 /**
@@ -147,40 +147,6 @@ function chatEvent(
   };
 }
 
-describe('firstHTag', () => {
-  it('returns the first h-tag value', () => {
-    expect(firstHTag({ tags: [['h', GID]] })).toBe(GID);
-  });
-  it('first h-tag wins when multiple', () => {
-    expect(
-      firstHTag({
-        tags: [
-          ['h', 'ct_a'],
-          ['h', 'ct_b'],
-        ],
-      }),
-    ).toBe('ct_a');
-  });
-  it('ignores non-h tags before the h-tag', () => {
-    expect(
-      firstHTag({
-        tags: [
-          ['e', 'x'],
-          ['h', GID],
-        ],
-      }),
-    ).toBe(GID);
-  });
-  it('undefined when no h-tag', () => {
-    expect(firstHTag({ tags: [['e', 'x']] })).toBeUndefined();
-    expect(firstHTag({ tags: [] })).toBeUndefined();
-    expect(firstHTag({})).toBeUndefined();
-  });
-  it('undefined when h-tag has empty value', () => {
-    expect(firstHTag({ tags: [['h', '']] })).toBeUndefined();
-  });
-});
-
 describe('RelaySubscriberService.onEvent (window=0, immediate flush)', () => {
   it('h-routing: enqueues one job per added member except the author', async () => {
     const h = makeHarness();
@@ -210,6 +176,19 @@ describe('RelaySubscriberService.onEvent (window=0, immediate flush)', () => {
     const h = makeHarness();
     await h.svc.onEvent(chatEvent({ tags: [['e', 'x']] }));
     expect(h.recordSeen).not.toHaveBeenCalled();
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it('an event the relay keeps outside the room by its first h-tag is not routed to it', async () => {
+    const h = makeHarness();
+    await h.svc.onEvent(
+      chatEvent({
+        tags: [
+          ['h', ''],
+          ['h', GID],
+        ],
+      }),
+    );
     expect(h.add).not.toHaveBeenCalled();
   });
 

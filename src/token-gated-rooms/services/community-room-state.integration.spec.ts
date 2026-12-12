@@ -30,7 +30,8 @@ import { TGR_COMMUNITY_UPSERTED } from '../events';
  *  - re-running over synced rooms is idempotent (no events);
  *  - a simulated management change re-reads + updates the row and re-emits
  *    `tgr.community.upserted` with the diff;
- *  - raw thresholds round-trip through numeric without precision loss.
+ *  - raw thresholds round-trip through numeric without precision loss;
+ *  - the roomless-token provisioning cron skips `blocked` rooms.
  *
  * Requires the local Postgres (`DB_HOST`); auto-skips otherwise so unit-only runs
  * stay green.
@@ -279,5 +280,28 @@ d('Community-room state indexer (integration)', () => {
     });
     expect(row.min_token_threshold).toBeInstanceOf(BigNumber);
     expect(row.min_token_threshold.toFixed()).toBe(huge);
+  });
+
+  it('the provisioning cron skips a blocked room', async () => {
+    for (const sale of [SALE_COMMUNITY, SALE_TG]) {
+      await tokenRepo.update(
+        { sale_address: sale },
+        { market_cap: new BigNumber(1000), holders_count: 2 },
+      );
+    }
+    await tokenRepo.update(
+      { sale_address: SALE_TG },
+      { nostr_room_state: 'blocked' },
+    );
+    const upsert = jest.spyOn(roomState, 'readAndUpsertRoomState');
+
+    try {
+      expect(await backfill.provisionRoomlessTokens(500)).toBe(1);
+      expect(upsert.mock.calls.map(([t]) => t.sale_address)).toEqual([
+        SALE_COMMUNITY,
+      ]);
+    } finally {
+      upsert.mockRestore();
+    }
   });
 });

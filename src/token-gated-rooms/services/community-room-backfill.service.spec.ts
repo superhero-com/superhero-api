@@ -447,6 +447,26 @@ describe('CommunityRoomBackfillService', () => {
       expect(upsertEmits).toHaveLength(0);
     });
 
+    it('is a no-op for a blocked token', async () => {
+      const h = makeHarness(undefined, { relayConfigured: true });
+      h.tokenRepo.findOne.mockResolvedValue({
+        sale_address: 'sale_y',
+        address: 'ct_aex9_y',
+        room_id: null,
+        nostr_room_state: 'blocked',
+      } as unknown as Token);
+
+      await h.service.onBalanceChanged({
+        tokenAddress: 'ct_aex9_y',
+        holderAddress: 'ak_buyer',
+      });
+
+      expect(h.upsert).not.toHaveBeenCalled();
+      expect(
+        h.emitSpy.mock.calls.filter((c) => c[0] === TGR_COMMUNITY_UPSERTED),
+      ).toHaveLength(0);
+    });
+
     it('is a no-op when the relay is NOT configured (no room to create)', async () => {
       const h = makeHarness(undefined, { relayConfigured: false });
       await h.service.onBalanceChanged({

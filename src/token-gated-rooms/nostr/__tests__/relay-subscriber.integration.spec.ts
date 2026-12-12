@@ -277,6 +277,15 @@ d('RelaySubscriberService (integration)', () => {
     expect(ids.has('ct_pending')).toBe(false);
   });
 
+  it('never subscribes to a blocked room', async () => {
+    await tokenRepo.update(
+      { sale_address: GID },
+      { nostr_room_state: 'blocked', room_id: null, nostr_group_id: GID },
+    );
+    const ids = await (svc as any).loadShardGroupIds();
+    expect(ids.has(GID)).toBe(false);
+  });
+
   // ── relay-backed (auto-skip when unreachable) ────────────────────────────────
   describe('against a live groups_relay', () => {
     let available = false;

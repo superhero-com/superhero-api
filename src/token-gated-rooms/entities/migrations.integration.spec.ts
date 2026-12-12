@@ -206,6 +206,43 @@ d('TGR migrations (integration)', () => {
     });
   });
 
+  it('the blocked state migrates down to deleted and back up', async () => {
+    const states = async (): Promise<string[]> =>
+      (
+        await ds.query(
+          `SELECT unnest(enum_range(NULL::token_nostr_room_state_enum))::text AS v`,
+        )
+      ).map((r: { v: string }) => r.v);
+    const stateOf = async (address: string): Promise<string> =>
+      (
+        await ds.query(
+          `SELECT nostr_room_state FROM token WHERE address = $1`,
+          [address],
+        )
+      )[0].nostr_room_state;
+
+    expect(await states()).toContain('blocked');
+    await ds.query(
+      `INSERT INTO token (address, nostr_room_state) VALUES ('ct_blocked', 'blocked'), ('ct_created', 'created')`,
+    );
+
+    try {
+      await ds.undoLastMigration();
+
+      expect(await stateOf('ct_blocked')).toBe('deleted');
+      expect(await stateOf('ct_created')).toBe('created');
+      expect(await states()).toContain('blocked');
+
+      await ds.runMigrations();
+      expect(await states()).toContain('blocked');
+      expect(await stateOf('ct_blocked')).toBe('deleted');
+    } finally {
+      await ds.query(
+        `DELETE FROM token WHERE address IN ('ct_blocked', 'ct_created')`,
+      );
+    }
+  });
+
   it('reverting every migration removes the tables, Token columns and enum types', async () => {
     // Drain ALL applied migrations (count-independent, so adding a migration never
     // silently leaves a hardcoded loop under-reverting). `undoLastMigration` throws

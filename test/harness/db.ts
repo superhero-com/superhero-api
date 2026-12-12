@@ -10,6 +10,7 @@ import { TgrRoomBackfillState1718900000007 } from '@/migrations/1718900000007-Tg
 import { TgrTokenRoomId1718900000008 } from '@/migrations/1718900000008-TgrTokenRoomId';
 import { TgrRoomMembershipEvent1718900000009 } from '@/migrations/1718900000009-TgrRoomMembershipEvent';
 import { TgrRoomRetiredPubkey1718900000045 } from '@/migrations/1718900000045-TgrRoomRetiredPubkey';
+import { TgrTokenRoomBlocked1718900000050 } from '@/migrations/1718900000050-TgrTokenRoomBlocked';
 
 /**
  * Isolated throwaway-database helper for DB integration specs (Task 02 harness).
@@ -213,6 +214,7 @@ export const TGR_MIGRATIONS = [
   TgrTokenRoomId1718900000008,
   TgrRoomMembershipEvent1718900000009,
   TgrRoomRetiredPubkey1718900000045,
+  TgrTokenRoomBlocked1718900000050,
 ];
 
 export const MINIMAL_TOKEN_TABLE_SQL =

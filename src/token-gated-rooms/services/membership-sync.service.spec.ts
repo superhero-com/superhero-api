@@ -994,6 +994,103 @@ describe('MembershipSyncService — scan predicate + idempotency', () => {
   });
 });
 
+describe('MembershipSyncService — rooms whose group is not ours yet', () => {
+  it('holds a pending_add until tgr.room.created, then publishes it', async () => {
+    const row = makeMembership({ relay_state: 'pending_add' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'pending', room_id: null }),
+    });
+
+    expect(await h.service.publishForRow(row)).toBe(false);
+    expect(h.queue.add).not.toHaveBeenCalled();
+
+    h.tokenRepo.findOne.mockResolvedValue(
+      makeToken({ nostr_room_state: 'created', room_id: SALE }),
+    );
+    h.membershipRepo.createQueryBuilder = jest
+      .fn()
+      .mockReturnValue(queryBuilderReturning([[row]]));
+    await h.service.onRoomCreated({ saleAddress: SALE });
+
+    expect(h.queue.add.mock.calls.map((c) => c[0].template.kind)).toEqual([
+      NIP29_KIND.PUT_USER,
+    ]);
+  });
+
+  it('never adds a member to a blocked room', async () => {
+    const row = makeMembership({ relay_state: 'pending_add' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'blocked' }),
+    });
+
+    expect(await h.service.publishForRow(row)).toBe(false);
+    expect(h.queue.add).not.toHaveBeenCalled();
+    expect(h.membershipRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('marks a pending_remove in a blocked room removed without a 9001', async () => {
+    const row = makeMembership({ relay_state: 'pending_remove' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'blocked' }),
+    });
+
+    expect(await h.service.publishForRow(row)).toBe(false);
+
+    expect(h.queue.add).not.toHaveBeenCalled();
+    expect(h.membershipRepo.update).toHaveBeenCalledWith(
+      { id: row.id, relay_state: 'pending_remove' },
+      { relay_state: 'removed' },
+    );
+    expect(h.membershipAccess.recordAccessTransition).toHaveBeenCalledWith(
+      row,
+      false,
+      'eligibility_lost',
+    );
+  });
+
+  it('records the loss once when another path already settled the row', async () => {
+    const row = makeMembership({ relay_state: 'pending_remove' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'blocked' }),
+    });
+    h.membershipRepo.update.mockResolvedValue({ affected: 0 } as any);
+
+    await h.service.publishForRow(row);
+
+    expect(h.membershipAccess.recordAccessTransition).not.toHaveBeenCalled();
+  });
+
+  it('scan settles removals in a blocked room and skips its adds', async () => {
+    const add = makeMembership({ id: 1, relay_state: 'pending_add' });
+    const remove = makeMembership({
+      id: 2,
+      member_address: 'ak_other',
+      member_pubkey: 'b'.repeat(64),
+      relay_state: 'pending_remove',
+    });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'blocked' }),
+    });
+    h.membershipRepo.createQueryBuilder = jest
+      .fn()
+      .mockReturnValue(queryBuilderReturning([[add, remove]]));
+
+    expect(await h.service.scanAndPublishPending()).toBe(0);
+
+    expect(h.queue.add).not.toHaveBeenCalled();
+    expect(h.membershipRepo.update).toHaveBeenCalledTimes(1);
+    expect(h.membershipRepo.update).toHaveBeenCalledWith(
+      { id: remove.id, relay_state: 'pending_remove' },
+      { relay_state: 'removed' },
+    );
+  });
+});
+
 describe('MembershipSyncService — onModuleInit relay gate', () => {
   it('relay NOT configured → does NOT register the periodic scan interval', () => {
     const h = setup(); // no relay creds on the injected config → dormant
@@ -1039,5 +1136,11 @@ describe('roomConfirmedCreated (room_id is the durable created-marker)', () => {
     ).toBe(false);
     expect(roomConfirmedCreated({ nostr_room_state: 'pending' })).toBe(false);
     expect(roomConfirmedCreated(null)).toBe(false);
+  });
+
+  it('false for a blocked room, whatever its room_id says', () => {
+    expect(
+      roomConfirmedCreated({ nostr_room_state: 'blocked', room_id: 'ct_abc' }),
+    ).toBe(false);
   });
 });

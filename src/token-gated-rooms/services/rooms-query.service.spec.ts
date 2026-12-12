@@ -19,6 +19,7 @@ function fakeQb() {
   const qb: any = {};
   for (const m of [
     'innerJoin',
+    'leftJoin',
     'where',
     'andWhere',
     'select',

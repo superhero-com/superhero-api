@@ -12,6 +12,7 @@
  * imports from here so producers and consumers stay in sync. Do not redefine
  * these strings elsewhere.
  */
+import type { NostrRoomBlockReason } from './enums/nostr-room-state.enum';
 
 /** The writer has authenticated and verified relay-admin identity. No payload. */
 export const TGR_RELAY_READY = 'tgr.relay.ready';
@@ -104,4 +105,6 @@ export interface TgrPublishAckPayload {
   /** NIP-29 kind that was published (9007/9002/9000/9001/...). */
   kind: number;
   ok: boolean;
+  /** On a failed `9007`: the group can never be ours, so stop requesting the room. */
+  blocked?: NostrRoomBlockReason;
 }

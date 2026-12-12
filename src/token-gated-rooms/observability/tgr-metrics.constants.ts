@@ -116,6 +116,7 @@ export type OverallStatus = 'healthy' | 'warning' | 'critical';
  */
 export const TGR_ALERT_RULES = {
   FAILED_ROOM_RATIO: 'failed_room_ratio',
+  BLOCKED_ROOMS: 'blocked_rooms',
   DRIFT_RATIO: 'drift_ratio',
   STALE_RECONCILE: 'stale_reconcile',
   RELAY_DOWN: 'relay_down',
@@ -129,6 +130,11 @@ export const TGR_ALERT_RULES = {
 export const TGR_METRICS_THRESHOLD_DEFAULTS = {
   /** `failed_room_ratio` warning; critical at 2× (Req 4.1, plan §4.7). */
   failedRoomRatio: 0.05,
+  /**
+   * `blocked_rooms` warning. A blocked room is a squat or a burned id, and it
+   * stays blocked until ops resets it; raise this to acknowledge known ones.
+   */
+  blockedRooms: 0,
   /** `drift_ratio` warning (Req 4.2). */
   driftRatio: 0.02,
   /** `stale_reconcile` critical — §11 24h SLA (Req 4.3). */
@@ -146,6 +152,7 @@ export const TGR_METRICS_THRESHOLD_DEFAULTS = {
 /** Env var names for the thresholds (documented in `.env.example`). */
 export const TGR_METRICS_THRESHOLD_ENV = {
   failedRoomRatio: 'TG_FAILED_ROOM_RATIO_THRESHOLD',
+  blockedRooms: 'TG_BLOCKED_ROOMS_THRESHOLD',
   driftRatio: 'TG_DRIFT_RATIO_THRESHOLD',
   reconcileStaleSeconds: 'TG_RECONCILE_STALE_SECONDS',
   relayDownAlertSeconds: 'TG_RELAY_DOWN_ALERT_SECONDS',

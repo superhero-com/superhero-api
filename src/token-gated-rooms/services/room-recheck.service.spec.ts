@@ -2,8 +2,8 @@ import { RoomRecheckService } from './room-recheck.service';
 
 /**
  * Unit tests for the on-demand recheck heal paths. The service composes
- * eligibility recompute + a relay `39002` read + DB heal / publish; here we mock
- * each collaborator and assert the convergence decisions.
+ * eligibility recompute + a room request or a relay `39002` read + DB heal /
+ * publish; here we mock each collaborator and assert the convergence decisions.
  */
 describe('RoomRecheckService', () => {
   const SALE = 'ct_sophia';
@@ -100,7 +100,25 @@ describe('RoomRecheckService', () => {
     expect(h.eligibility.recomputeMember).toHaveBeenCalledTimes(1);
   });
 
-  it('relay-ahead heal: group exists on relay but DB lost the created marker → stamps created/room_id', async () => {
+  it('returns null for a blocked room without touching it', async () => {
+    const h = makeHarness({
+      token: { nostr_room_state: 'blocked', room_id: null },
+      membership: {
+        id: 1,
+        member_address: ADDR,
+        member_pubkey: PUBKEY,
+        eligible: true,
+        relay_state: 'pending_add',
+        role: 'member',
+      },
+    });
+    expect(await h.service.recheck(ADDR, SALE)).toBeNull();
+    expect(h.eligibility.recomputeMember).not.toHaveBeenCalled();
+    expect(h.roomBackfill.requestRoom).not.toHaveBeenCalled();
+    expect(h.publishQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('room not created yet: requests its 9007 and adds nobody, even when the relay lists the caller', async () => {
     const h = makeHarness({
       token: { nostr_room_state: 'pending', room_id: null },
       membership: {
@@ -108,20 +126,22 @@ describe('RoomRecheckService', () => {
         member_address: ADDR,
         member_pubkey: PUBKEY,
         eligible: true,
-        relay_state: 'added',
+        relay_state: 'pending_add',
         role: 'member',
       },
       relayMembers: new Set([PUBKEY]),
     });
     await h.service.recheck(ADDR, SALE);
-    expect(h.tokenRepo.update).toHaveBeenCalledWith(
-      { sale_address: SALE },
+    expect(h.roomBackfill.requestRoom).toHaveBeenCalledWith(
       expect.objectContaining({
-        nostr_room_state: 'created',
-        has_nostr_room: true,
-        room_id: SALE,
+        sale_address: SALE,
+        nostr_room_state: 'pending',
       }),
     );
+    // The group under the id may be another key's: no created stamp, no heal, no 9000.
+    expect(h.tokenRepo.update).not.toHaveBeenCalled();
+    expect(h.membershipRepo.update).not.toHaveBeenCalled();
+    expect(h.publishQueue.add).not.toHaveBeenCalled();
   });
 
   it('caller-present heal: caller in 39002 but DB pending_add → flips to added', async () => {

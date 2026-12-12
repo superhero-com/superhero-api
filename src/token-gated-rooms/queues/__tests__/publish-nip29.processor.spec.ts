@@ -12,6 +12,8 @@ import { TerminalPublishError } from '../publish-policy';
 import type { PublishNip29Job } from '../publish-nip29.types';
 
 const PK = 'a'.repeat(64);
+const BOT = 'b'.repeat(64);
+const OTHER = 'e'.repeat(64);
 const GID = 'ct_Group1';
 
 function makeConfig(overrides: Partial<Record<string, number>> = {}) {
@@ -77,7 +79,9 @@ function groupJob(): PublishNip29Job {
 }
 
 describe('PublishNip29Processor', () => {
-  let relay: jest.Mocked<Pick<RelayWriter, 'isHealthy' | 'publish'>>;
+  let relay: jest.Mocked<
+    Pick<RelayWriter, 'isHealthy' | 'publish' | 'fetchGroupCreators'>
+  > & { pubkey: string };
   let emitter: EventEmitter2;
   let emitted: Array<{ name: string; payload: TgrPublishAckPayload }>;
   let groupMissing: TgrGroupMissingPayload[];
@@ -95,8 +99,10 @@ describe('PublishNip29Processor', () => {
 
   beforeEach(() => {
     relay = {
+      pubkey: BOT,
       isHealthy: jest.fn().mockReturnValue(true),
       publish: jest.fn(),
+      fetchGroupCreators: jest.fn().mockResolvedValue(new Set([BOT])),
     } as any;
     emitter = new EventEmitter2();
     emitted = [];
@@ -163,19 +169,99 @@ describe('PublishNip29Processor', () => {
     expect(emitted[0].payload.pubkey).toBeUndefined();
   });
 
-  it('"Group already exists" reject: resolves successfully, ack ok:true, no throw', async () => {
+  describe('"Group already exists" on a 9007', () => {
+    const FINAL = { attempts: 6, attemptsMade: 5 };
+    const ack = (extra: Partial<TgrPublishAckPayload> = {}) => ({
+      saleAddress: GID,
+      kind: 9007,
+      ok: false,
+      ...extra,
+    });
+
+    beforeEach(() => {
+      relay.publish.mockResolvedValue({
+        ok: false,
+        id: 'evt2',
+        reason: 'Group already exists',
+        timedOut: false,
+      });
+    });
+
+    it('our own stored 9007: resolves, ack ok:true', async () => {
+      const res = await processor.process(makeJob(groupJob()));
+
+      expect(relay.fetchGroupCreators).toHaveBeenCalledWith(GID);
+      expect(res).toEqual({ id: 'evt2' });
+      expect(emitted.map((e) => e.payload)).toEqual([ack({ ok: true })]);
+    });
+
+    it.each([
+      ['another key', [OTHER]],
+      ['another key next to ours', [BOT, OTHER]],
+    ])(
+      'created by %s: discards, throws TerminalPublishError, acks squatted',
+      async (_label, creators) => {
+        relay.fetchGroupCreators.mockResolvedValue(new Set(creators));
+        const job = makeJob(groupJob());
+
+        await expect(processor.process(job)).rejects.toBeInstanceOf(
+          TerminalPublishError,
+        );
+        expect(job.discard).toHaveBeenCalledTimes(1);
+        expect(emitted.map((e) => e.payload)).toEqual([
+          ack({ blocked: 'squatted' }),
+        ]);
+        expect(queue.pause).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['no readable 9007', () => Promise.resolve(new Set<string>())],
+      ['a failed creator read', () => Promise.reject(new Error('timed out'))],
+    ])(
+      '%s before the last attempt: retries without an ack',
+      async (_l, read) => {
+        relay.fetchGroupCreators.mockImplementation(read);
+        const job = makeJob(groupJob());
+
+        await expect(processor.process(job)).rejects.toThrow();
+        expect(job.discard).not.toHaveBeenCalled();
+        expect(emitted).toHaveLength(0);
+      },
+    );
+
+    it('no readable 9007 after every retry: a plain failure, never blocked', async () => {
+      relay.fetchGroupCreators.mockResolvedValue(new Set());
+
+      await expect(
+        processor.process(makeJob(groupJob(), FINAL)),
+      ).rejects.toThrow('9007 is not readable');
+      expect(emitted.map((e) => e.payload)).toEqual([ack()]);
+    });
+
+    it('a failed creator read after every retry: a plain failure, never blocked', async () => {
+      relay.fetchGroupCreators.mockRejectedValue(new Error('timed out'));
+
+      await expect(
+        processor.process(makeJob(groupJob(), FINAL)),
+      ).rejects.toThrow('group creator read failed: timed out');
+      expect(emitted.map((e) => e.payload)).toEqual([ack()]);
+    });
+  });
+
+  it('"already exists" on a non-create kind: ack ok:true without a creator read', async () => {
     relay.publish.mockResolvedValue({
       ok: false,
-      id: 'evt2',
-      reason: 'Group already exists',
+      id: 'evt2b',
+      reason: 'duplicate: already have this event',
       timedOut: false,
     });
 
-    const res = await processor.process(makeJob(groupJob()));
+    const res = await processor.process(makeJob(membershipJob(9000)));
 
-    expect(res).toEqual({ id: 'evt2' });
+    expect(res).toEqual({ id: 'evt2b' });
+    expect(relay.fetchGroupCreators).not.toHaveBeenCalled();
     expect(emitted[0].payload.ok).toBe(true);
-    expect(emitted[0].payload.kind).toBe(9007);
   });
 
   it('terminal "Only relay admin…" reject: discards (no retry), throws TerminalPublishError, ack ok:false', async () => {
@@ -192,8 +278,9 @@ describe('PublishNip29Processor', () => {
       TerminalPublishError,
     );
     expect(job.discard).toHaveBeenCalledTimes(1);
-    expect(emitted).toHaveLength(1);
-    expect(emitted[0].payload.ok).toBe(false);
+    expect(emitted.map((e) => e.payload)).toEqual([
+      { saleAddress: GID, kind: 9007, ok: false },
+    ]);
     expect(queue.pause).toHaveBeenCalledTimes(1);
   });
 
@@ -210,7 +297,9 @@ describe('PublishNip29Processor', () => {
       TerminalPublishError,
     );
     expect(job.discard).toHaveBeenCalledTimes(1);
-    expect(emitted[0].payload.ok).toBe(false);
+    expect(emitted.map((e) => e.payload)).toEqual([
+      { saleAddress: GID, kind: 9007, ok: false, blocked: 'burned' },
+    ]);
     expect(queue.pause).not.toHaveBeenCalled();
   });
 

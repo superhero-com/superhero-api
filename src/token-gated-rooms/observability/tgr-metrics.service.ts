@@ -175,12 +175,14 @@ export class TgrMetricsService {
     const alerts = evaluateAlerts(
       {
         roomFailed: roomState.failed,
+        roomBlocked: roomState.blocked,
         roomTotal:
           roomState.none +
           roomState.pending +
           roomState.created +
           roomState.failed +
-          roomState.deleted,
+          roomState.deleted +
+          roomState.blocked,
         driftCount,
         membershipTotal,
         reconcileMaxAgeS: reconcile.maxAgeSeconds,
@@ -303,6 +305,7 @@ export class TgrMetricsService {
       created: 0,
       failed: 0,
       deleted: 0,
+      blocked: 0,
     };
     for (const row of rows) {
       if (row.state in dist) {
@@ -416,6 +419,10 @@ export class TgrMetricsService {
       failedRoomRatio: num(
         TGR_METRICS_THRESHOLD_ENV.failedRoomRatio,
         TGR_METRICS_THRESHOLD_DEFAULTS.failedRoomRatio,
+      ),
+      blockedRooms: num(
+        TGR_METRICS_THRESHOLD_ENV.blockedRooms,
+        TGR_METRICS_THRESHOLD_DEFAULTS.blockedRooms,
       ),
       driftRatio: num(
         TGR_METRICS_THRESHOLD_ENV.driftRatio,
