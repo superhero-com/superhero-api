@@ -69,6 +69,19 @@ jobs:
             fi
           done < .env.example > ".env.api.$ENVIRONMENT"
 
+          # Missing optional settings disable Shorts without blocking the API.
+          # Report names only; never echo credential values.
+          if grep -Eq '^(SHORTS_SERVICE_URL|SHORTS_SERVICE_ENVIRONMENT|SHORTS_SERVICE_SECRET)=.+' ".env.api.$ENVIRONMENT"; then
+            missing=()
+            for key in SHORTS_SERVICE_URL SHORTS_SERVICE_ENVIRONMENT \
+              SHORTS_SERVICE_SECRET; do
+              grep -q "^${key}=." ".env.api.$ENVIRONMENT" || missing+=("$key")
+            done
+            if [ "${#missing[@]}" -ne 0 ]; then
+              echo "::warning::Shorts will be disabled; missing runtime settings: ${missing[*]}"
+            fi
+          fi
+
       - name: Check browser push (VAPID) secrets
         env:
           ENVIRONMENT: ${{ inputs.ENVIRONMENT }}

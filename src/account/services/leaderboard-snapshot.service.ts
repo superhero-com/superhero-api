@@ -161,7 +161,7 @@ export class LeaderboardSnapshotService {
       .createQueryBuilder('t')
       .select('t.address', 'address')
       .addSelect(
-        "COALESCE(SUM(CAST(CASE WHEN lower(t.amount->>'usd') = 'nan' THEN NULL ELSE t.amount->>'usd' END AS DECIMAL)), 0)",
+        "COALESCE(SUM(NULLIF(t.amount_ae * t.rate_usd, 'NaN')), 0)",
         'volume_usd',
       )
       .groupBy('t.address')

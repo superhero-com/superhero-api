@@ -59,6 +59,7 @@ describeWithDb('sponsored name to public profile (integration)', () => {
       db.dataSource.getRepository(ProfileCache),
       accounts,
       { isConfigured: () => false } as any,
+      { config: { enabled: false } } as any,
     );
     claims = new ProfileChainNameService(
       db.dataSource.getRepository(ProfileChainNameClaim),

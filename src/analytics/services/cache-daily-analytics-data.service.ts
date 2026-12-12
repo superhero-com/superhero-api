@@ -123,7 +123,7 @@ export class CacheDailyAnalyticsDataService {
          COUNT(*)::int                              AS total_transactions,
          COUNT(DISTINCT address)::int               AS total_active_accounts,
          COALESCE(SUM(
-           CAST(NULLIF(amount->>'ae', 'NaN') AS decimal)
+           NULLIF(amount_ae, 'NaN')
          ), 0)                                      AS total_volume,
          COUNT(*) FILTER (
            WHERE tx_type = $3
@@ -189,7 +189,7 @@ export class CacheDailyAnalyticsDataService {
          COUNT(*)::int                              AS total_transactions,
          COUNT(DISTINCT address)::int               AS total_active_accounts,
          COALESCE(SUM(
-           CAST(NULLIF(amount->>'ae', 'NaN') AS decimal)
+           NULLIF(amount_ae, 'NaN')
          ), 0)                                      AS total_volume,
          COUNT(*) FILTER (
            WHERE tx_type = $3
@@ -294,9 +294,9 @@ export class CacheDailyAnalyticsDataService {
         `SELECT COALESCE(SUM(cap.market_cap), 0) AS total
          FROM (
            SELECT DISTINCT ON (sale_address)
-             CAST(NULLIF(market_cap->>'ae', 'NaN') AS decimal) AS market_cap
+             NULLIF(market_cap_ae, 'NaN') AS market_cap
            FROM transactions
-           WHERE market_cap->>'ae' IS NOT NULL
+           WHERE market_cap_ae IS NOT NULL
              AND created_at <= $1
              AND sale_address IN (
                SELECT sale_address FROM token WHERE creator_address = $2
@@ -312,9 +312,9 @@ export class CacheDailyAnalyticsDataService {
       `SELECT COALESCE(SUM(cap.market_cap), 0) AS total
        FROM (
          SELECT DISTINCT ON (sale_address)
-           CAST(NULLIF(market_cap->>'ae', 'NaN') AS decimal) AS market_cap
+           NULLIF(market_cap_ae, 'NaN') AS market_cap
          FROM transactions
-         WHERE market_cap->>'ae' IS NOT NULL
+         WHERE market_cap_ae IS NOT NULL
            AND created_at <= $1
          ORDER BY sale_address, created_at DESC
        ) cap`,

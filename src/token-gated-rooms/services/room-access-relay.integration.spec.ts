@@ -11,6 +11,7 @@ import { Account } from '@/account/entities/account.entity';
 import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from '../entities/community-room.entity';
 import { RoomMembership } from '../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { TokenBalance } from '../entities/token-balance.entity';
 import { RelayWriterService } from '../nostr/relay-writer.service';
 import { createGroup, editMetadata, putUser } from '../nostr/nip29';
@@ -50,7 +51,14 @@ run('balance → eligibility → real relay membership', () => {
       throw new Error('This test requires a disposable loopback relay.');
     }
     database = await createIsolatedSchema({
-      entities: [Account, Token, CommunityRoom, RoomMembership, TokenBalance],
+      entities: [
+        Account,
+        Token,
+        CommunityRoom,
+        RoomMembership,
+        RoomRetiredPubkey,
+        TokenBalance,
+      ],
     });
     writer = new RelayWriterService(config, new EventEmitter2());
     await writer.onModuleInit();
@@ -93,6 +101,7 @@ run('balance → eligibility → real relay membership', () => {
     const identity = new IdentityService(
       accounts,
       memberships,
+      ds.getRepository(RoomRetiredPubkey),
       config,
       emitter,
     );

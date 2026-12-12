@@ -14,6 +14,7 @@ import { RoomNotificationPreference } from './entities/room-notification-prefere
 import { RoomMessageSeen } from './entities/room-message-seen.entity';
 import { TokenBalance } from './entities/token-balance.entity';
 import { RoomBackfillState } from './entities/room-backfill-state.entity';
+import { RoomRetiredPubkey } from './entities/room-retired-pubkey.entity';
 import { IdentityService } from './services/identity.service';
 import { IdentityBackfillService } from './services/identity-backfill.service';
 import { EligibilityService } from './services/eligibility.service';
@@ -61,6 +62,7 @@ const TGR_ENTITIES = [
   RoomMessageSeen,
   TokenBalance,
   RoomBackfillState,
+  RoomRetiredPubkey,
   Account,
   Token,
   SyncState,

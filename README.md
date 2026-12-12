@@ -190,6 +190,10 @@ docker compose up --build
 
 The application will be available at `http://localhost:3000`.
 
+For a Shorts-enabled deployment, build the API from a clean Git checkout and keep
+local upload state and keys outside the build context. Deploy the media services
+from [superhero-shorts](https://github.com/superhero-com/superhero-shorts).
+
 ## 📦 Manual Installation
 
 If you prefer to run the services locally:
@@ -200,6 +204,9 @@ npm install
 
 # Setup environment variables
 cp .env.example .env
+
+# Build or update the database schema
+npm run migration:run
 
 # Start the development server
 npm run start:dev
@@ -217,7 +224,7 @@ DB_PORT=5432
 DB_USER=postgres
 DB_PASSWORD=postgres     # Change in production
 DB_DATABASE=bcl_api
-DB_SYNC=true            # Set to false in production
+DB_SYNC=false           # Schema comes from migrations; see Database Management
 
 # Redis Configuration
 REDIS_HOST=localhost    # Use 'redis' if running with Docker
@@ -331,18 +338,32 @@ The stack uses `AE_NETWORK_ID=ae_uat`, separate volumes (`postgres_testnet2_data
 
 ### 🗄️ Database Management
 
-The database automatically syncs schema changes in development (`DB_SYNC=true`). For production, you should manage database migrations manually.
+The schema comes from migrations: run `npm run migration:run` after pulling changes. The Docker image runs them on start. `DB_SYNC=true` (ignored when `NODE_ENV=production`) only applies what the entities declare. It can't create the triggers and SQL functions some migrations add, so a database it built still needs the migrations.
 
 ## 🚀 Production Deployment
 
 For production deployment:
 
 1. Set appropriate environment variables
-2. Apply the required manual SQL migration files
+2. Run `node scripts/migrate-with-lock.js` as a deployment job with migration credentials
 3. Disable `DB_SYNC`
 4. Use proper secrets management
 5. Configure proper network settings
 6. Enable SSL/TLS
+
+Use the same release image for the migration job and API. Wait for the job to
+succeed, then start the API with `node dist/main` and its restricted runtime
+database credentials. The image's default command combines migration and startup;
+override it when the two roles are separate. Do not give the running API schema
+ownership or `CREATE` permissions just to run migrations.
+
+Apply `1791849600000-ProductionRuntimeSchema` before this runtime. It moves the
+legacy token eligibility tables and DEX schema additions into migrations.
+Production startup checks required columns without executing DDL. Existing data
+is preserved, including when reverting the migration. Missing indexes are built
+in the migration transaction; allow for its locks when scheduling an upgrade on
+large tables. Production GraphQL builds its schema in memory, so the application
+filesystem can be read-only.
 
 ## 🤝 Contributing
 

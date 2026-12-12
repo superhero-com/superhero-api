@@ -46,8 +46,9 @@ export class BclAffiliationTransactionProcessorService {
     tx: Tx,
     syncDirection: SyncDirection,
   ): Promise<Invitation[] | null> {
-    // Check transaction result
-    if (tx.raw.result !== 'ok') {
+    // MDW reports reverted calls with `result: 'ok'`; only `returnType` tells
+    // whether the call took effect.
+    if (tx.raw?.returnType !== 'ok') {
       return null;
     }
 

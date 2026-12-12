@@ -63,18 +63,6 @@ export default registerAs(NOTIFICATIONS_CONFIG, () => ({
     'NOTIF_CHALLENGE_TTL_MS',
   ),
 
-  /**
-   * Hard cap on un-consumed un-expired challenges per address. Combined with the
-   * RateLimitGuard, this caps an attacker's ability to flood the table from a
-   * single address. Env-tunable so ops can dial down during an abuse event
-   * without a deploy.
-   */
-  challengeMaxPendingPerAddress: parsePositiveInt(
-    process.env.NOTIF_CHALLENGE_MAX_PENDING_PER_ADDRESS,
-    5,
-    'NOTIF_CHALLENGE_MAX_PENDING_PER_ADDRESS',
-  ),
-
   /** Idempotency window for (notification-type, dedup-key). */
   dedupTtlMs: parsePositiveInt(
     process.env.NOTIF_DEDUP_TTL_MS,

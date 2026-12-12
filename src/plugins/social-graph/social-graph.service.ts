@@ -38,9 +38,12 @@ export class SocialGraphService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     if (!this.isConfigured()) {
-      if (process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS?.trim())
-        this.logger.error(
-          'Social graph disabled: set SOCIAL_GRAPH_NETWORK_ID alongside SOCIAL_GRAPH_CONTRACT_ADDRESS to enable it',
+      if (
+        process.env.SOCIAL_GRAPH_CONTRACT_ADDRESS?.trim() ||
+        process.env.SOCIAL_GRAPH_NETWORK_ID?.trim()
+      )
+        this.logger.warn(
+          'Social graph disabled: configure both SOCIAL_GRAPH_CONTRACT_ADDRESS and SOCIAL_GRAPH_NETWORK_ID to enable it; the API will continue without social graph',
         );
       return;
     }
