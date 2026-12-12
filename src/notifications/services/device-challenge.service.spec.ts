@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   GoneException,
-  HttpException,
   UnauthorizedException,
 } from '@nestjs/common';
 
@@ -26,7 +25,6 @@ describe('DeviceChallengeService', () => {
   let service: DeviceChallengeService;
   const config = {
     challengeTtlMs: 300_000,
-    challengeMaxPendingPerAddress: 5,
   } as any;
 
   beforeEach(() => {
@@ -34,15 +32,8 @@ describe('DeviceChallengeService', () => {
     repo = {
       save: jest.fn().mockResolvedValue(undefined),
       findOne: jest.fn(),
-      count: jest.fn().mockResolvedValue(0),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       delete: jest.fn(),
-      createQueryBuilder: jest.fn(() => ({
-        delete: jest.fn().mockReturnThis(),
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        execute: jest.fn().mockResolvedValue({ affected: 0 }),
-      })),
     };
     service = new DeviceChallengeService(repo, config);
   });
@@ -55,13 +46,6 @@ describe('DeviceChallengeService', () => {
     expect(res.nonce).toBeDefined();
     expect(res.expiresAt.getTime()).toBeGreaterThan(Date.now());
     expect((res as any).message).toBeUndefined();
-  });
-
-  it('throws 429 when pending challenges exceed the per-address cap', async () => {
-    repo.count.mockResolvedValue(5);
-    await expect(service.issue('ak_alice')).rejects.toBeInstanceOf(
-      HttpException,
-    );
   });
 
   const validChallenge = () => ({

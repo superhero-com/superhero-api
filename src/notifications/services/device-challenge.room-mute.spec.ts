@@ -24,7 +24,6 @@ describe('DeviceChallengeService.verifyAndConsumeForRoomMute', () => {
   let service: DeviceChallengeService;
   const config = {
     challengeTtlMs: 300_000,
-    challengeMaxPendingPerAddress: 5,
   } as any;
 
   const validChallenge = () => ({
