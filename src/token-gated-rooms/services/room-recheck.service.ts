@@ -31,23 +31,20 @@ import { RoomBackfillService } from './room-backfill.service';
  *     ({@link EligibilityService.recomputeMember}) — picks up a just-settled buy +
  *     resolves the Nostr pubkey, so a fresh holder gets a desired-state row.
  *  2. **Reconciles against the relay** (the authoritative member set, when a relay
- *     is configured + healthy):
- *     - **relay-ahead heal:** if the NIP-29 group already exists on the relay
- *       (`39002` non-empty) but the DB never recorded it (`room_id` NULL — e.g. a
- *       group created out-of-band, or a `synchronize` wipe), stamp the token
- *       `created`/`room_id`. This is the desync that strands holders forever (the
- *       normal pipeline only reconciles rooms the DB already thinks are created).
+ *     is configured + healthy) for an eligible + linked caller:
+ *     - **room not created yet:** (re)request its `9007`. A group already under
+ *       the id may be another key's, so the caller is added only once
+ *       `tgr.room.created` confirms the group is ours.
  *     - **caller-present heal:** if the caller's pubkey is already in `39002` but
  *       the DB says `pending_add`, flip it to `added` — they can already post.
- *     - **caller-missing publish:** if the caller is eligible + linked but absent
- *       from `39002`, (re)request the room create if needed and enqueue a `9000`
- *       put-user so the worker adds them.
+ *     - **caller-missing publish:** if the caller is absent from `39002`, enqueue
+ *       a `9000` put-user so the worker adds them.
  *  3. Returns the **refreshed** {@link RoomViewDto} for the caller so the client
  *     unlocks immediately (and should also invalidate its rooms query).
  *
  * Idempotent + safe to spam (rate-limited at the controller): every write is a
  * convergence the system would eventually perform anyway; relay idempotency
- * collapses duplicate `9007`/`9000`.
+ * collapses a duplicate `9000`.
  */
 @Injectable()
 export class RoomRecheckService {
@@ -84,7 +81,8 @@ export class RoomRecheckService {
     const token = await this.tokenRepo.findOne({
       where: { sale_address: saleAddress },
     });
-    if (!room || !token) {
+    // A blocked room's relay group is another key's: no room to show or join.
+    if (!room || !token || token.nostr_room_state === 'blocked') {
       return null;
     }
 
@@ -135,29 +133,6 @@ export class RoomRecheckService {
     saleAddress: string,
     address: string,
   ): Promise<void> {
-    const groupId = groupIdFor({
-      sale_address: saleAddress,
-      nostr_group_id: token.nostr_group_id,
-    });
-    const relayMembers = await this.relay.fetchGroupMembers(groupId);
-
-    // relay-ahead heal: group exists on the relay but the DB lost the created marker.
-    if (relayMembers.size > 0 && !roomConfirmedCreated(token)) {
-      await this.tokenRepo.update(
-        { sale_address: saleAddress },
-        {
-          nostr_room_state: 'created',
-          has_nostr_room: true,
-          room_id: saleAddress,
-          nostr_group_id: token.nostr_group_id ?? saleAddress,
-          nostr_room_created_at: token.nostr_room_created_at ?? new Date(),
-        },
-      );
-      this.logger.log(
-        `recheck: healed ${saleAddress} → created (group present on relay, DB was behind)`,
-      );
-    }
-
     const membership = await this.membershipRepo.findOne({
       where: { sale_address: saleAddress, member_address: address },
     });
@@ -167,6 +142,16 @@ export class RoomRecheckService {
       return;
     }
 
+    if (!roomConfirmedCreated(token)) {
+      await this.roomBackfill.requestRoom(token);
+      return;
+    }
+
+    const groupId = groupIdFor({
+      sale_address: saleAddress,
+      nostr_group_id: token.nostr_group_id,
+    });
+    const relayMembers = await this.relay.fetchGroupMembers(groupId);
     if (relayMembers.has(membership.member_pubkey)) {
       // caller-present heal: already a relay member, DB just hadn't caught up.
       if (membership.relay_state !== 'added') {
@@ -181,15 +166,8 @@ export class RoomRecheckService {
       return;
     }
 
-    // caller-missing publish: eligible + linked but absent from the relay → make
-    // sure the room exists, then enqueue the put-user. Relay idempotency collapses
-    // a duplicate 9007/9000, so this is safe to repeat.
-    const fresh = await this.tokenRepo.findOne({
-      where: { sale_address: saleAddress },
-    });
-    if (!roomConfirmedCreated(fresh)) {
-      await this.roomBackfill.requestRoom(token);
-    }
+    // caller-missing publish: eligible + linked but absent from the relay. Relay
+    // idempotency collapses a duplicate 9000, so this is safe to repeat.
     await this.publishQueue.add(
       {
         template: putUser(

@@ -1,6 +1,7 @@
 import {
   cappedExponentialBackoff,
   isAlreadyExists,
+  isDeletedGroupReject,
   isGroupNotFound,
   isTerminalReject,
   PUBLISH_BACKOFF_CAP_MS,
@@ -83,6 +84,20 @@ describe('isGroupNotFound', () => {
       false,
     );
     expect(isGroupNotFound('connection reset')).toBe(false);
+  });
+});
+
+describe('isDeletedGroupReject', () => {
+  it('matches only the 9008-deleted reject', () => {
+    expect(
+      isDeletedGroupReject('error: Group existed before and was deleted'),
+    ).toBe(true);
+    expect(
+      isDeletedGroupReject(
+        'Only relay admin can create a managed group from an unmanaged one',
+      ),
+    ).toBe(false);
+    expect(isDeletedGroupReject('Group already exists')).toBe(false);
   });
 });
 

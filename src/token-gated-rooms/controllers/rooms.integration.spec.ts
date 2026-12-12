@@ -211,6 +211,34 @@ d('Client room API (integration)', () => {
     expect(res.items[0].sale_address).toBe(SALE_ELIGIBLE);
   });
 
+  it('listEligibleRooms leaves out a blocked room', async () => {
+    const tokenRepo = ds.getRepository(Token);
+    await tokenRepo.clear();
+    await tokenRepo.save(
+      [
+        [SALE_ELIGIBLE, 'blocked'],
+        [SALE_UNLINKED, 'created'],
+      ].map(([sale, state]) =>
+        tokenRepo.create({
+          sale_address: sale,
+          address: `ct_token_${sale}`,
+          name: sale,
+          symbol: 'T',
+          owner_address: 'ak_owner',
+          nostr_room_state: state,
+        } as Partial<Token>),
+      ),
+    );
+
+    try {
+      const res = await query.listEligibleRooms(address, 1, 100);
+      expect(res.items.map((r) => r.sale_address)).toEqual([SALE_UNLINKED]);
+      expect(res.meta.totalItems).toBe(1);
+    } finally {
+      await tokenRepo.clear();
+    }
+  });
+
   it('listEligibleRooms paginates deterministically', async () => {
     const p1 = await query.listEligibleRooms(address, 1, 1);
     const p2 = await query.listEligibleRooms(address, 2, 1);

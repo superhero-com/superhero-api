@@ -70,11 +70,12 @@ export const MEMBERSHIP_SYNC_SCAN_JOB = 'tgr-membership-sync-scan';
  * but the state column was reset); gating membership promotion on `nostr_room_state`
  * alone left those members stuck at `pending_add` forever. Accept EITHER signal so
  * a desynced state column can never strand a holder who already has a real group.
+ * A `blocked` room's group is another key's, so it is never ready.
  */
 export function roomConfirmedCreated(
   token: { nostr_room_state?: string | null; room_id?: string | null } | null,
 ): boolean {
-  if (!token) {
+  if (!token || token.nostr_room_state === 'blocked') {
     return false;
   }
   return token.nostr_room_state === 'created' || token.room_id != null;
@@ -445,7 +446,13 @@ export class MembershipSyncService
    * @returns true iff a publish was enqueued.
    */
   async publishForRow(row: RoomMembership): Promise<boolean> {
-    const groupId = await this.resolveGroupId(row.sale_address);
+    const token = await this.tokenRepo.findOne({
+      where: { sale_address: row.sale_address },
+    });
+    const groupId = groupIdFor({
+      sale_address: row.sale_address,
+      nostr_group_id: token?.nostr_group_id,
+    });
 
     // A `deleted` room is terminal — never (re)publish members into it (§4.7).
     const room = await this.communityRoomRepo.findOne({
@@ -456,9 +463,18 @@ export class MembershipSyncService
     }
 
     if (row.relay_state === 'pending_add') {
+      // Our key can add members to a group another key created first, so adds
+      // wait for tgr.room.created on our own group.
+      if (!roomConfirmedCreated(token)) {
+        return false;
+      }
       return this.maybeEnqueueAdd(row, room, groupId);
     }
     if (row.relay_state === 'pending_remove') {
+      if (token?.nostr_room_state === 'blocked') {
+        await this.markRemovedUnpublished(row);
+        return false;
+      }
       return this.maybeEnqueueRemove(row, groupId);
     }
     // `added` / `removed` are terminal published states: a re-delivered, unchanged
@@ -534,6 +550,17 @@ export class MembershipSyncService
       'membership-remove',
     );
     return true;
+  }
+
+  /** A `blocked` room's group is not ours, so a removal there needs no `9001`. */
+  private async markRemovedUnpublished(row: RoomMembership): Promise<void> {
+    const { affected } = await this.membershipRepo.update(
+      { id: row.id, relay_state: 'pending_remove' },
+      { relay_state: 'removed' },
+    );
+    if (affected) {
+      await this.recordAccess(row, false, 'eligibility_lost');
+    }
   }
 
   /**
@@ -753,9 +780,11 @@ export class MembershipSyncService
 
   /**
    * Periodic / triggered resume scan (§6.3, idempotent + resumable). Selects
-   * `room_membership WHERE relay_state IN ('pending_add','pending_remove')` for
-   * rooms whose `Token.nostr_room_state='created'`, skipping unlinked
-   * `pending_add` rows (NULL pubkey can never be published, §6.6). The
+   * `room_membership WHERE relay_state IN ('pending_add','pending_remove')`,
+   * skipping unlinked `pending_add` rows (NULL pubkey can never be published,
+   * §6.6), and publishes them for rooms that pass {@link roomConfirmedCreated}
+   * and are not deleted. A `pending_remove` in a `blocked` room is marked removed
+   * without a publish; its `pending_add` rows wait. The
    * `pending_*` ledger + relay idempotency mean a re-run never double-adds. Called
    * by the repeatable {@link MEMBERSHIP_SYNC_SCAN_JOB} and exercised directly in
    * tests.
@@ -773,6 +802,7 @@ export class MembershipSyncService
     let published = 0;
     // Cache created-group + deleted lookups per room within a single scan.
     const roomReady = new Map<string, boolean>();
+    const roomBlocked = new Set<string>();
     const rooms = new Map<string, CommunityRoom | null>();
     const groupIds = new Map<string, string>();
 
@@ -816,6 +846,9 @@ export class MembershipSyncService
           });
           ready = roomConfirmedCreated(token) && !room?.deleted;
           roomReady.set(sale, ready);
+          if (token?.nostr_room_state === 'blocked') {
+            roomBlocked.add(sale);
+          }
           rooms.set(sale, room ?? null);
           groupIds.set(
             sale,
@@ -826,6 +859,9 @@ export class MembershipSyncService
           );
         }
         if (!ready) {
+          if (row.relay_state === 'pending_remove' && roomBlocked.has(sale)) {
+            await this.markRemovedUnpublished(row);
+          }
           continue;
         }
         const groupId = groupIds.get(sale) as string;

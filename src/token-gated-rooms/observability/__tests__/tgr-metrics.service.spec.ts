@@ -104,6 +104,7 @@ describe('TgrMetricsService.collect', () => {
         { state: 'none', count: '2' },
         { state: 'created', count: '7' },
         { state: 'failed', count: '1' },
+        { state: 'blocked', count: '3' },
       ],
       total: 10,
     });
@@ -127,7 +128,11 @@ describe('TgrMetricsService.collect', () => {
       none: 2,
       created: 7,
       failed: 1,
+      blocked: 3,
     });
+    expect(report.alerts).toContainEqual(
+      expect.objectContaining({ rule: 'blocked_rooms', value: 3 }),
+    );
     // drift = pending_add + pending_remove = 4; ratio = 4/20 = 0.2
     expect(report.drift.count).toBe(4);
     expect(report.drift.ratio).toBeCloseTo(0.2, 5);
@@ -283,6 +288,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
   const saved: Record<string, string | undefined> = {};
   const KEYS = [
     'TG_FAILED_ROOM_RATIO_THRESHOLD',
+    'TG_BLOCKED_ROOMS_THRESHOLD',
     'TG_DRIFT_RATIO_THRESHOLD',
     'TG_RECONCILE_STALE_SECONDS',
     'TG_RELAY_DOWN_ALERT_SECONDS',
@@ -312,6 +318,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
     );
     expect(service.getThresholds()).toMatchObject({
       failedRoomRatio: 0.05,
+      blockedRooms: 0,
       driftRatio: 0.02,
       reconcileStaleSeconds: 86400,
       relayDownAlertSeconds: 60,
@@ -324,6 +331,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
   it('reads overrides from env (garbage falls back)', () => {
     process.env.TG_DRIFT_RATIO_THRESHOLD = '0.1';
     process.env.TG_QUEUE_BACKLOG_THRESHOLD = 'not-a-number';
+    process.env.TG_BLOCKED_ROOMS_THRESHOLD = '4';
     const service = new TgrMetricsService(
       makeMembershipRepo({}),
       makeTokenRepo({}),
@@ -331,6 +339,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
       CONFIG,
     );
     expect(service.getThresholds().driftRatio).toBe(0.1);
+    expect(service.getThresholds().blockedRooms).toBe(4);
     expect(service.getThresholds().queueBacklogThreshold).toBe(5000);
   });
 });

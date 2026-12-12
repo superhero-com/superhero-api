@@ -16,12 +16,14 @@ import {
   type TgrGroupMissingPayload,
   type TgrPublishAckPayload,
 } from '../events';
+import type { NostrRoomBlockReason } from '../enums/nostr-room-state.enum';
 import { NIP29_KIND } from '../nostr/nip29';
 import { RELAY_WRITER } from '../nostr/relay-writer.contract';
 import type { RelayWriter } from '../nostr/relay-writer.contract';
 import type { PublishNip29Job } from './publish-nip29.types';
 import {
   isAlreadyExists,
+  isDeletedGroupReject,
   isGroupNotFound,
   isRelayAdminReject,
   isTerminalReject,
@@ -50,8 +52,8 @@ export const PUBLISH_NIP29_CONCURRENCY = Number(
  * `tgr.publish.ack` exactly once per settled job. This is the SOLE owner of the
  * `tgr.publish.ack` emit; Tasks 10/11 consume that event — they never read ACKs.
  *
- * Idempotency is relay-owned (no process-local cache): a duplicate `9007`
- * resolves successfully via the already-exists predicate (§6.2). Retry/backoff
+ * Idempotency is relay-owned (no process-local cache): a duplicate `9007` of
+ * ours resolves successfully via the already-exists predicate (§6.2). Retry/backoff
  * is configured on the enqueued job (`attempts` + capped-exponential `backoff`);
  * terminal rejects fail fast without exhausting retries.
  */
@@ -133,6 +135,9 @@ export class PublishNip29Processor
 
     // Reject classification ---------------------------------------------------
     if (isAlreadyExists(reason)) {
+      if (template.kind === NIP29_KIND.CREATE_GROUP) {
+        return this.settleExistingGroup(job, groupId, saleAddress, result.id);
+      }
       // Resumable-backfill no-op (§6.2): treat as success, do not retry.
       this.logger.debug(
         `publish kind ${template.kind} for ${groupId}: already exists (no-op)`,
@@ -147,13 +152,21 @@ export class PublishNip29Processor
       if (isRelayAdminReject(reason)) {
         await this.pauseForOutage();
       }
-      // Permanent (D7 / 9008-deleted): fail fast, surface for alerting, ack false.
-      this.logger.error(
-        `terminal publish reject kind ${template.kind} for ${groupId}: ${reason}`,
-      );
+      const blocked =
+        template.kind === NIP29_KIND.CREATE_GROUP &&
+        isDeletedGroupReject(reason)
+          ? 'burned'
+          : undefined;
+      // Permanent (D7 / 9008-deleted): fail fast, ack false. The ACK consumer
+      // logs a blocked room, so it is not logged twice.
+      if (!blocked) {
+        this.logger.error(
+          `terminal publish reject kind ${template.kind} for ${groupId}: ${reason}`,
+        );
+      }
       // Bull retries any thrown error unless the job is discarded.
       job.discard();
-      this.emitAck(saleAddress, template.kind, pubkey, false);
+      this.emitAck(saleAddress, template.kind, pubkey, false, blocked);
       throw new TerminalPublishError(reason);
     }
 
@@ -195,16 +208,80 @@ export class PublishNip29Processor
       await this.pauseForOutage();
     }
 
-    // Retryable: throw so Bull re-attempts with its configured backoff. Emit a
-    // failure ack ONLY when retries are exhausted (this is the last attempt).
+    return this.failRetryable(
+      job,
+      template.kind,
+      groupId,
+      saleAddress,
+      reason,
+      pubkey,
+    );
+  }
+
+  /**
+   * The relay says "Group already exists" to any key, so the group is ours only
+   * when its stored `9007` is. Adopting another key's group would seat holders in
+   * a room that key administers.
+   */
+  private async settleExistingGroup(
+    job: Job<PublishNip29Job>,
+    groupId: string,
+    saleAddress: string,
+    id: string,
+  ): Promise<{ id?: string }> {
+    const kind = NIP29_KIND.CREATE_GROUP;
+    let creators: Set<string>;
+    try {
+      creators = await this.relay.fetchGroupCreators(groupId);
+    } catch (e) {
+      return this.failRetryable(
+        job,
+        kind,
+        groupId,
+        saleAddress,
+        `group creator read failed: ${(e as Error)?.message ?? e}`,
+      );
+    }
+    if ([...creators].some((pk) => pk !== this.relay.pubkey)) {
+      job.discard();
+      this.emitAck(saleAddress, kind, undefined, false, 'squatted');
+      throw new TerminalPublishError(
+        `group ${groupId} was created by another key`,
+      );
+    }
+    if (creators.size > 0) {
+      this.logger.debug(`publish kind ${kind} for ${groupId}: ours (no-op)`);
+      this.emitAck(saleAddress, kind, undefined, true);
+      return { id };
+    }
+    // Anyone can delete a 9007 through the relay, ours included, so an empty read
+    // never blocks: the room fails and is requested again later.
+    return this.failRetryable(
+      job,
+      kind,
+      groupId,
+      saleAddress,
+      'group exists but its 9007 is not readable',
+    );
+  }
+
+  /** Throw so Bull retries; ack the failure only once retries are exhausted. */
+  private failRetryable(
+    job: Job<PublishNip29Job>,
+    kind: number,
+    groupId: string,
+    saleAddress: string,
+    reason: string,
+    pubkey?: string,
+  ): never {
     if (this.isLastAttempt(job)) {
       this.logger.error(
-        `publish kind ${template.kind} for ${groupId} exhausted retries: ${reason}`,
+        `publish kind ${kind} for ${groupId} exhausted retries: ${reason}`,
       );
-      this.emitAck(saleAddress, template.kind, pubkey, false);
+      this.emitAck(saleAddress, kind, pubkey, false);
     } else {
       this.logger.warn(
-        `publish kind ${template.kind} for ${groupId} failed (will retry): ${reason}`,
+        `publish kind ${kind} for ${groupId} failed (will retry): ${reason}`,
       );
     }
     throw new Error(reason);
@@ -216,10 +293,14 @@ export class PublishNip29Processor
     kind: number,
     pubkey: string | undefined,
     ok: boolean,
+    blocked?: NostrRoomBlockReason,
   ): void {
     const payload: TgrPublishAckPayload = { saleAddress, kind, ok };
     if (pubkey) {
       payload.pubkey = pubkey;
+    }
+    if (blocked) {
+      payload.blocked = blocked;
     }
     this.eventEmitter.emit(TGR_PUBLISH_ACK, payload);
   }

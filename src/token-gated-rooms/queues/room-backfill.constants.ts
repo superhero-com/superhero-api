@@ -4,8 +4,8 @@ import { prefixQueue } from '../config/queue-prefix';
  * Constants for the eager room-backfill queue (Task 09).
  *
  * Worst case (stated for the load-test gate, §6.2 / Task 16): ~54k BCL factory
- * tokens × 2 group-level publishes (`9007` create-group + `9002` edit-metadata)
- * ≈ 108k publishes flowing through `worker:publish-nip29`. This path MUST be
+ * tokens × 1 group-level publish (a `9007` create-group carrying the metadata)
+ * ≈ 54k publishes flowing through `worker:publish-nip29`. This path MUST be
  * load-tested against `groups_relay` before cutover; do NOT raise
  * `TG_PUBLISH_CONCURRENCY` / `TG_PUBLISH_RATE_PER_SEC` past their configured values.
  */
@@ -45,9 +45,9 @@ export const ROOM_BACKFILL_STATE_ID = 'global';
 export const BACKFILL_ON_BOOT_ENV = 'TG_BACKFILL_ON_BOOT';
 
 /**
- * A `pending` row with no ACK for longer than this is re-published (§4.7 — relay
- * idempotency makes the duplicate `9007`/`9002` a no-op). Stays `pending` (not a
- * state change). 24h in milliseconds.
+ * A `pending` row with no ACK for longer than this is re-published (§4.7 — a
+ * duplicate `9007` of ours settles as "Group already exists"). Stays `pending`
+ * (not a state change). 24h in milliseconds.
  */
 export const STALE_PENDING_MS = 24 * 60 * 60 * 1000;
 

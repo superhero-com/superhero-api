@@ -7,13 +7,14 @@ import {
 } from './nostr-room-state.enum';
 
 describe('nostr-room-state transition table (plan §4.7)', () => {
-  it('declares the five canonical states with `none` as default', () => {
+  it('declares the canonical states with `none` as default', () => {
     expect([...NOSTR_ROOM_STATES]).toEqual([
       'none',
       'pending',
       'created',
       'failed',
       'deleted',
+      'blocked',
     ]);
     expect(NOSTR_ROOM_STATE_DEFAULT).toBe('none');
   });
@@ -21,10 +22,11 @@ describe('nostr-room-state transition table (plan §4.7)', () => {
   it('encodes exactly the §4.7 adjacency', () => {
     expect(NOSTR_ROOM_STATE_TRANSITIONS).toEqual({
       none: ['pending'],
-      pending: ['created', 'failed', 'deleted'],
-      created: ['deleted'],
-      failed: ['pending'],
+      pending: ['created', 'failed', 'deleted', 'blocked'],
+      created: ['deleted', 'blocked'],
+      failed: ['pending', 'blocked'],
       deleted: [],
+      blocked: [],
     });
   });
 
@@ -36,6 +38,9 @@ describe('nostr-room-state transition table (plan §4.7)', () => {
       ['failed', 'pending'], // retry, capped backoff
       ['created', 'deleted'],
       ['pending', 'deleted'],
+      ['pending', 'blocked'],
+      ['failed', 'blocked'],
+      ['created', 'blocked'],
     ];
     it.each(legal)('allows %s → %s', (from, to) => {
       expect(isLegalNostrRoomStateTransition(from, to)).toBe(true);
@@ -50,16 +55,21 @@ describe('nostr-room-state transition table (plan §4.7)', () => {
       ['none', 'failed'],
       ['failed', 'created'],
       ['pending', 'none'],
+      ['none', 'blocked'],
+      ['deleted', 'blocked'],
     ];
     it.each(illegal)('rejects %s → %s', (from, to) => {
       expect(isLegalNostrRoomStateTransition(from, to)).toBe(false);
     });
   });
 
-  it('treats `deleted` as terminal (no outgoing transitions)', () => {
-    expect([...NOSTR_ROOM_STATE_TRANSITIONS.deleted]).toEqual([]);
-    for (const to of NOSTR_ROOM_STATES) {
-      expect(isLegalNostrRoomStateTransition('deleted', to)).toBe(false);
-    }
-  });
+  it.each(['deleted', 'blocked'] as const)(
+    'has no outgoing transition from `%s`',
+    (from) => {
+      expect([...NOSTR_ROOM_STATE_TRANSITIONS[from]]).toEqual([]);
+      for (const to of NOSTR_ROOM_STATES) {
+        expect(isLegalNostrRoomStateTransition(from, to)).toBe(false);
+      }
+    },
+  );
 });

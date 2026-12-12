@@ -35,6 +35,7 @@ import {
   roomMessageNotifyJobOptions,
   type RoomMessageNotifyJob,
 } from '../queues/room-message-notify.types';
+import { firstHTag } from './nip29';
 import { ownsGroupId, resolveShardIndex } from './shard';
 import { setRelaySubscriberConnected } from '../observability/tgr-metrics';
 import { authenticateRelay } from './relay-auth';
@@ -871,15 +872,4 @@ export class RelaySubscriberService
   private shortPk(): string {
     return this.pubkey.slice(0, 8);
   }
-}
-
-/** Extract the first `["h", gid]` tag's value (verbatim). Undefined if absent. */
-export function firstHTag(event: { tags?: string[][] }): string | undefined {
-  const tags = event?.tags ?? [];
-  for (const tag of tags) {
-    if (tag[0] === 'h' && typeof tag[1] === 'string' && tag[1].length > 0) {
-      return tag[1];
-    }
-  }
-  return undefined;
 }

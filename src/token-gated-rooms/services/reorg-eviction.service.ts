@@ -23,6 +23,11 @@ import { RoomAdminsService } from './room-admins.service';
  */
 const SYNC_STATE_ID = 'global';
 
+interface EvictionTarget {
+  groupId: string;
+  blocked: boolean;
+}
+
 /**
  * Reorg-gated membership eviction (Task 11, plan §6.5). Splits the eviction of a
  * member who *became ineligible because of a reorg* into two phases so a transient
@@ -209,7 +214,8 @@ export class ReorgEvictionService {
    *     clear `held_until_height`, leave `relay_state` (`added`), publish nothing;
    *   - else enqueue `9001` `removeUser` via `worker:publish-nip29`, flip the row
    *     to `pending_remove`, and clear `held_until_height`. The ACK seam (Task 10
-   *     `onPublishAck`) then drives `pending_remove → removed`.
+   *     `onPublishAck`) then drives `pending_remove → removed`. A `blocked` room
+   *     gets no `9001`.
    *
    * The depth gate is enforced by the `held_until_height <= currentHeight`
    * predicate: a removal whose hold has NOT passed is simply not selected (req §7).
@@ -236,7 +242,7 @@ export class ReorgEvictionService {
     let cursorId = 0;
     let published = 0;
     let cancelled = 0;
-    const groupIds = new Map<string, string>();
+    const rooms = new Map<string, EvictionTarget>();
 
     for (;;) {
       const due = await this.membershipRepo
@@ -294,12 +300,18 @@ export class ReorgEvictionService {
             continue;
           }
 
-          const groupId = await this.resolveGroupId(
-            fresh.sale_address,
-            groupIds,
-          );
+          const room = await this.resolveRoom(fresh.sale_address, rooms);
+          if (room.blocked) {
+            // The group is not ours, so no 9001; membership-sync's scan records
+            // the pending_remove as removed.
+            await this.membershipRepo.update(
+              { id: fresh.id },
+              { relay_state: 'pending_remove', held_until_height: null },
+            );
+            continue;
+          }
           await this.enqueueRemove(
-            groupId,
+            room.groupId,
             fresh.sale_address,
             fresh.member_pubkey,
           );
@@ -334,11 +346,11 @@ export class ReorgEvictionService {
 
   // ── helpers ─────────────────────────────────────────────────────────────────
 
-  /** Resolve + memoize the NIP-29 group id for a sale (D3 verbatim). */
-  private async resolveGroupId(
+  /** Resolve + memoize a sale's NIP-29 group id (D3 verbatim) and block state. */
+  private async resolveRoom(
     saleAddress: string,
-    cache: Map<string, string>,
-  ): Promise<string> {
+    cache: Map<string, EvictionTarget>,
+  ): Promise<EvictionTarget> {
     const cached = cache.get(saleAddress);
     if (cached) {
       return cached;
@@ -346,12 +358,15 @@ export class ReorgEvictionService {
     const token = await this.tokenRepo.findOne({
       where: { sale_address: saleAddress },
     });
-    const groupId = groupIdFor({
-      sale_address: saleAddress,
-      nostr_group_id: token?.nostr_group_id,
-    });
-    cache.set(saleAddress, groupId);
-    return groupId;
+    const room = {
+      groupId: groupIdFor({
+        sale_address: saleAddress,
+        nostr_group_id: token?.nostr_group_id,
+      }),
+      blocked: token?.nostr_room_state === 'blocked',
+    };
+    cache.set(saleAddress, room);
+    return room;
   }
 
   /** Enqueue one `9001` remove-user onto `worker:publish-nip29` (Task 07 path). */

@@ -1,6 +1,7 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { Job, Queue } from 'bull';
 import {
+  finalizeEvent,
   generateSecretKey,
   getPublicKey,
   nip19,
@@ -10,6 +11,7 @@ import { startFakeRelay, type FakeRelay } from '@/test/harness/fake-relay';
 import { waitForRelayState } from '@/test/harness/relay';
 import { TGR_PUBLISH_ACK, type TgrPublishAckPayload } from '../../events';
 import { PublishNip29Processor } from '../../queues/publish-nip29.processor';
+import { TerminalPublishError } from '../../queues/publish-policy';
 import type { PublishNip29Job } from '../../queues/publish-nip29.types';
 import {
   createGroup,
@@ -131,6 +133,14 @@ describe('configured relay publishing over HTTP and WebSocket', () => {
           duplicate ? 'Group already exists' : '',
         ]);
       },
+      // Like groups_relay: the accepted 9007 stays readable by its h tag.
+      onReq: (send, subId, [filter]) => {
+        if ((filter.kinds as number[]).includes(9007)) {
+          const stored = relay.events.find((event) => event.kind === 9007);
+          if (stored) send(['EVENT', subId, stored]);
+        }
+        send(['EOSE', subId]);
+      },
     });
     makeWriter(secret);
     await writer.onModuleInit();
@@ -186,6 +196,58 @@ describe('configured relay publishing over HTTP and WebSocket', () => {
     expect(infoRequests).toEqual([
       { path: '/nostr', accept: 'application/nostr+json' },
       { path: '/nostr', accept: 'application/nostr+json' },
+    ]);
+  }, 15_000);
+
+  it('refuses a duplicate create of a group another key created', async () => {
+    const secret = generateSecretKey();
+    const groupId = 'ct_squatted';
+    const squat = finalizeEvent(
+      {
+        kind: 9007,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['h', groupId]],
+        content: '',
+      },
+      generateSecretKey(),
+    );
+    relay = await startFakeRelay({
+      relayInfo: () => ({ pubkey: getPublicKey(secret) }),
+      onEvent: (send, event) =>
+        send(['OK', event.id, false, 'Group already exists']),
+      onReq: (send, subId) => {
+        send(['EVENT', subId, squat]);
+        send(['EOSE', subId]);
+      },
+    });
+    makeWriter(secret);
+    await writer.onModuleInit();
+    await healthy();
+
+    const emitter = new EventEmitter2();
+    const acks: TgrPublishAckPayload[] = [];
+    emitter.on(TGR_PUBLISH_ACK, (ack: TgrPublishAckPayload) => acks.push(ack));
+    processor = new PublishNip29Processor(
+      writer,
+      emitter,
+      { publishRatePerSec: 1000, relayHealthPauseSec: 1 } as any,
+      { pause: jest.fn() } as unknown as Queue<PublishNip29Job>,
+    );
+    const job = {
+      data: { groupId, template: createGroup(groupId) },
+      discard: jest.fn(),
+    } as unknown as Job<PublishNip29Job>;
+
+    await expect(processor.process(job)).rejects.toBeInstanceOf(
+      TerminalPublishError,
+    );
+    expect(job.discard).toHaveBeenCalledTimes(1);
+    expect(acks).toEqual([
+      { saleAddress: groupId, kind: 9007, ok: false, blocked: 'squatted' },
+    ]);
+    expect(relay.reqs).toContainEqual([
+      { kinds: [9007], '#h': [groupId] },
+      { kinds: [9007], '#h': [groupId], authors: [getPublicKey(secret)] },
     ]);
   }, 15_000);
 
