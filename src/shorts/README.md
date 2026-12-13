@@ -553,7 +553,7 @@ access fails authentication; there is no SQLite or address-only fallback.
 
 Challenges expire in five minutes and are consumed once, including an invalid
 signature attempt. Shared admission permits at most three outstanding challenges
-per wallet and 100 per deployment/origin. Signed sessions expire after 30 minutes,
+per wallet and 100 per deployment/origin. Signed sessions expire 24 hours after verification,
 with at most 30 per wallet and 3,000 per deployment/origin. Admission is serialized
 in the database, so concurrent instances cannot exceed those bounds. Expired rows
 are removed during challenge/issuance operations. These are interim capacity limits,

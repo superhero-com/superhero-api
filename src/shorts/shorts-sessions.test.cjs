@@ -41,6 +41,23 @@ test('shared wallet sessions: real signatures, atomic admission, replay and revo
   }
   const params = s => [s.network, s.contract, s.origin];
 
+  await t.test('signed Studio access lasts 24 hours from verification on the database clock', async () => {
+    const f = setup();
+    const [{ before }] = await first.query('SELECT clock_timestamp() AS before');
+    const challenge = await f.a.challenge(f.creator.address);
+    const [{ issued }] = await second.query('SELECT clock_timestamp() AS issued');
+    const session = await f.b.verify(challenge.id, await sign(f.creator, challenge.message));
+    const [{ verified }] = await first.query('SELECT clock_timestamp() AS verified');
+    const fiveMinutes = 5 * 60 * 1000, day = 24 * 60 * 60 * 1000;
+    assert.ok(challenge.expiresAt >= before.getTime() + fiveMinutes);
+    assert.ok(challenge.expiresAt <= issued.getTime() + fiveMinutes);
+    assert.ok(session.expiresAt >= issued.getTime() + day);
+    assert.ok(session.expiresAt <= verified.getTime() + day);
+    assert.equal(await f.a.authenticate(`Bearer ${session.token}`), f.creator.address);
+    await f.b.logout(`Bearer ${session.token}`);
+    await assert.rejects(f.a.authenticate(`Bearer ${session.token}`), { status: 401 });
+  });
+
   await t.test('open website origins remain isolated across concurrent signed sessions', async () => {
     const f = setup();
     delete process.env.SHORTS_WEB_ORIGIN;
