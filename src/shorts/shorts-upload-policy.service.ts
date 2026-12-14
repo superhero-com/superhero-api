@@ -32,7 +32,7 @@ export function shortsUploadPolicyConfig(
     Number(bytes) > SHORTS_ORIGINAL_HARD_LIMIT
   )
     throw new Error(
-      'SHORTS_ORIGINAL_UPLOAD_MAX_BYTES must be between 1 and 100000000',
+      `SHORTS_ORIGINAL_UPLOAD_MAX_BYTES must be between 1 and ${SHORTS_ORIGINAL_HARD_LIMIT}`,
     );
   return {
     maxOriginalBytes: Number(bytes),

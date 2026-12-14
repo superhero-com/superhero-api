@@ -120,19 +120,17 @@ also returns `source` with the accepted format, full-file SHA-256, byte count an
 frozen admission limit. Status never returns private object references or grants.
 Clients hash the original incrementally and verify this identity before resuming.
 
-The hosted API accepts original MP4 and MOV files by default. Run the API migrations before starting the worker. The maximum is 100,000,000 bytes across up to 96 parts. The accepted size limit stays with the session through retries.
+The hosted API accepts original MP4 and MOV files by default. Run the API migrations before starting the worker. The maximum is 300,000,000 bytes across up to 287 parts. The accepted size limit stays with the session through retries.
 
-If the upload proxy bounds part indexes in its route, allow exactly 0–95 for
-these 96-part sessions while preserving the existing method, origin, signature,
+If the upload proxy bounds part indexes in its route, allow exactly 0–286 for
+these 287-part sessions while preserving the existing method, origin, signature,
 body-size and rate limits.
 
 ```dotenv
-SHORTS_ORIGINAL_UPLOAD_MAX_BYTES=100000000
+SHORTS_ORIGINAL_UPLOAD_MAX_BYTES=300000000
 ```
 
-The effective new-upload maximum is the smaller of the
-configured operational limit and the active contract limit, with an absolute
-ceiling of 100,000,000 decimal bytes. Uploads require the hosted media worker.
+The API defaults to 300,000,000 decimal bytes. A lower configured value or a lower limit on a legacy contract takes precedence. The successor has no on-chain size limit. Uploads require the hosted media worker.
 Clients may send `expectedFormat: "original-file-v1"` as a creation precondition;
 a mismatch is rejected. A new original upload must
 receive an original-format source confirmation before transferring any parts.
@@ -144,3 +142,18 @@ format.
 Existing hourly byte quotas and retained-source budgets are unchanged, so fewer
 maximum-size originals fit into a given budget. This setting does not increase
 capacity or authorize a larger on-chain file limit.
+
+## Mainnet release selection
+
+Keep the existing release selected until native import is complete. The API and
+publisher select the imported deployment with the same public address.
+
+```dotenv
+AE_NETWORK_ID=ae_mainnet
+SHORTS_MAINNET_CONTRACT=ct_pR7WYw4aBF83JdQ7VPGXgsiqecbYkpQKSAhCJWoyqRaDyayzA
+```
+
+Leave the deployment and artifact JSON overrides unset when selecting a bundled
+address. Omit the selector on testnet. The service credentials stay the same.
+The publisher keeps the original instance identity for storage and requires
+an empty pending journal before switching. Its historical records are retained.

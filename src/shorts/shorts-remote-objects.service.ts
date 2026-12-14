@@ -1,3 +1,4 @@
+import { SHORTS_ORIGINAL_HARD_LIMIT } from './shorts-media-file';
 import {
   ShortsAvailabilityService,
   shortsStartup,
@@ -12,7 +13,11 @@ import {
 import { createHash } from 'node:crypto';
 import { open, rm } from 'node:fs/promises';
 import { ShortsServiceTransport } from './shorts-service-transport';
-import { loadShortsRelease, ShortsRelease } from './shorts-release';
+import {
+  storageRelease,
+  loadShortsRelease,
+  ShortsRelease,
+} from './shorts-release';
 import type { PrivateObjectRef } from './shorts-private-objects.service';
 import type { ShortsScope } from './shorts-metadata.service';
 import { SHORTS_MAX_SOURCE_PARTS } from './shorts-upload-policy';
@@ -46,7 +51,7 @@ export class ShortsRemoteObjectsService implements OnModuleInit {
             throw new Error(
               'Media storage credentials belong on the media host',
             );
-        this.release = await loadShortsRelease();
+        this.release = storageRelease(await loadShortsRelease());
         const value = await this.call(
           { network: this.release.network, contract: this.release.contract },
           'capabilities',
@@ -113,7 +118,7 @@ export class ShortsRemoteObjectsService implements OnModuleInit {
       !ref.key.endsWith(`/${ref.keyId}/${ref.sha256}`) ||
       !Number.isSafeInteger(ref.bytes) ||
       ref.bytes < 1 ||
-      ref.bytes > 100000000
+      ref.bytes > SHORTS_ORIGINAL_HARD_LIMIT
     )
       throw new BadRequestException('Invalid private object reference');
   }

@@ -184,6 +184,7 @@ export class ShortsLikeSponsorWorker
       (await this.contract.$call('get_config', [], { callStatic: true }))
         .decodedResult,
       2,
+      c.release.aciHash,
     );
     if (
       shortsLikeMode(c.release, c.artifact, policy) !== 'free' ||

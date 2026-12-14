@@ -9,7 +9,7 @@ export interface ShortsMediaFile {
   sha256: string;
 }
 
-export const SHORTS_ORIGINAL_HARD_LIMIT = 100_000_000;
+export const SHORTS_ORIGINAL_HARD_LIMIT = 300_000_000;
 
 export function validateMediaIdentity(
   value: Pick<ShortsMediaFile, 'bytes' | 'sha256'>,

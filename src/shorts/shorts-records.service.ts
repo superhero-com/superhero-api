@@ -3,6 +3,7 @@ import {
   shortsStartup,
 } from './shorts-availability.service';
 import {
+  shortsRuntimeScope,
   shortsStorageScope,
   shortsStorageSourceHash,
 } from './shorts-runtime-scope';
@@ -54,6 +55,11 @@ export class ShortsRecordsService implements OnModuleInit {
         shortsStorageSourceHash(this.chain),
       );
       await this.metadata.verifyHostedStorage(this.scope());
+      // Receipts and sponsorship bind to the signing contract, while catalog
+      // and object references keep their original scope.
+      const current = shortsRuntimeScope(this.chain);
+      if (current.contract !== this.scope().contract)
+        await this.metadata.initialize(current, this.chain.state.sourceHash);
     });
   }
   async read(id: string): Promise<StoredShort> {

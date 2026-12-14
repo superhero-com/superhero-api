@@ -27,6 +27,7 @@ import { isAbsolute, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { ShortsScope } from './shorts-metadata.service';
 import {
+  SHORTS_ORIGINAL_HARD_LIMIT,
   ShortsMediaFile,
   validateMediaIdentity,
   verifiedMediaBytes,
@@ -36,7 +37,7 @@ export const SHORTS_PRIVATE_OBJECT_CONFIG = Symbol(
   'SHORTS_PRIVATE_OBJECT_CONFIG',
 );
 const MAX_BYTES = 64 * 1024 * 1024;
-const MAX_FILE_BYTES = 100_000_000;
+const MAX_FILE_BYTES = SHORTS_ORIGINAL_HARD_LIMIT;
 const MAGIC = Buffer.from('SHPRIV01');
 const DIRECT_MAGIC = Buffer.from('SHPRIV02');
 const OVERHEAD = MAGIC.length + 12 + 16;

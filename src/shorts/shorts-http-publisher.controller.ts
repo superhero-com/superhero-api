@@ -165,6 +165,7 @@ export class ShortsHttpPublisherCoordinator {
           ...data,
           ...deployment.scope,
           sourceHash: deployment.sourceHash,
+          ...deployment.storage,
           operator: deployment.operator,
           policy: deployment.policy,
         });

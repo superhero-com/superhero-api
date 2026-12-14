@@ -107,7 +107,7 @@ export function validateOriginalContent(short: ShortRecord) {
       files.has(file.name) ||
       !Number.isSafeInteger(file.bytes) ||
       file.bytes < 1 ||
-      file.bytes > SHORTS_ORIGINAL_HARD_LIMIT ||
+      file.bytes > 100_000_000 ||
       !shaPattern.test(file.sha256)
     )
       throw new Error('Invalid original video derivative');

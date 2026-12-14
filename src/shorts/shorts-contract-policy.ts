@@ -1,3 +1,4 @@
+import { SHORTS_ORIGINAL_HARD_LIMIT } from './shorts-media-file';
 import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
 
 export interface ShortsContractPolicy {
@@ -29,6 +30,7 @@ const integer = (value: unknown, maximum?: bigint) => {
 export function shortsContractPolicy(
   value: unknown,
   schema: 1 | 2,
+  aciHash?: string,
 ): ShortsContractPolicy {
   if (!Array.isArray(value) || value.length !== (schema === 2 ? 2 : 4))
     throw new Error('Invalid Shorts contract configuration');
@@ -55,9 +57,15 @@ export function shortsContractPolicy(
   const economics = ['treasury', 'like_fee', 'treasury_bps'];
   const present = economics.filter((key) => Object.hasOwn(cfg, key));
   const compact = schema === 2 && present.length === 0;
+  // Schema 2 predates the removal of max_video_bytes. A missing field
+  // must still fail validation on deployments using the old interface.
+  const serviceLimit =
+    compact &&
+    aciHash ===
+      'f8c56cbeb0cd123dbb1dae922b3bf2fa4f688cbb7556689ac703a3915e52970b';
   const fields = [
     'operator',
-    'max_video_bytes',
+    ...(serviceLimit ? [] : ['max_video_bytes']),
     'max_comment_chars',
     'max_comment_bytes',
     'comment_cooldown',
@@ -83,7 +91,9 @@ export function shortsContractPolicy(
     treasury: compact ? null : cfg.treasury,
     likeFeeAetto: compact ? '0' : integer(cfg.like_fee),
     treasuryBps: compact ? 0 : Number(integer(cfg.treasury_bps, 10000n)),
-    maxVideoBytes: Number(integer(cfg.max_video_bytes, 100000000n)),
+    maxVideoBytes: serviceLimit
+      ? SHORTS_ORIGINAL_HARD_LIMIT
+      : Number(integer(cfg.max_video_bytes, 100000000n)),
     maxCommentChars: Number(integer(cfg.max_comment_chars, 280n)),
     maxCommentBytes: Number(integer(cfg.max_comment_bytes, 1120n)),
     commentCooldown: Number(integer(cfg.comment_cooldown, 10000n)),

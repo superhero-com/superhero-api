@@ -25,7 +25,8 @@ export class ShortsTipsService {
     if (
       !target ||
       target.network !== scope.network ||
-      target.contract !== scope.contract
+      (target.contract !== scope.contract &&
+        target.contract !== this.chain.release.previousContract)
     )
       return false;
     await this.network.ensure();
@@ -57,8 +58,17 @@ export class ShortsTipsService {
       `SELECT COALESCE(SUM(t.amount::numeric),0)::text AS "totalTips", COUNT(*)::int AS count,
        COALESCE(array_agg(t.tx_hash) FILTER (WHERE t.tx_hash=ANY($3::varchar[])),ARRAY[]::varchar[]) AS "indexedHashes"
        FROM tips t JOIN txs tx ON tx.hash=t.indexed_tx_hash
-       WHERE t.type=$1 AND t.receiver_address=$2 AND t.sender_address<>t.receiver_address`,
-      [payload, creator, hashes],
+       WHERE t.type=ANY($1::varchar[]) AND t.receiver_address=$2 AND t.sender_address<>t.receiver_address`,
+      [
+        this.chain.release.previousContract
+          ? [
+              payload,
+              `TIP_SHORT:${scope.network}:${this.chain.release.previousContract}:${id}`,
+            ]
+          : [payload],
+        creator,
+        hashes,
+      ],
     );
     shortsRuntimeScope(this.chain);
     return { ...scope, id, creator, ...row };

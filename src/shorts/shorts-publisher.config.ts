@@ -35,6 +35,7 @@ async function deploymentForRelease(
   return {
     scope: { network: release.network, contract: release.contract },
     sourceHash: release.sourceHash,
+    ...(release.storage ? { storage: release.storage } : {}),
     operator: release.operator,
     policy: publishingPolicy(await shortsPublicConfig('publishingPolicy', env)),
   };

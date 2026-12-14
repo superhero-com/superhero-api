@@ -1,3 +1,4 @@
+import successor from './releases/mainnet/successor.json';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import {
@@ -17,6 +18,18 @@ export async function shortsPublicConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<any> {
   assertNoLegacyShortsConfiguration(env);
+  // Explicit cutover only. Do not mix an address selector with a JSON
+  // override or accidentally load mainnet artifacts on testnet.
+  const selected = env.SHORTS_MAINNET_CONTRACT;
+  if (
+    selected &&
+    (env.AE_NETWORK_ID !== 'ae_mainnet' ||
+      ![successor.previousContract, successor.contract].includes(selected) ||
+      env.SHORTS_DEPLOYMENT_JSON !== undefined ||
+      env.SHORTS_CONTRACT_ARTIFACT_JSON !== undefined)
+  )
+    throw new Error('Invalid or conflicting SHORTS_MAINNET_CONTRACT');
+  const migrated = selected === successor.contract;
   const override = env[overrides[kind]];
   if (override !== undefined)
     return shortsJsonValue(override, overrides[kind], 1048576);
@@ -32,12 +45,21 @@ export async function shortsPublicConfig(
     );
   const path =
     kind === 'artifact'
-      ? join(__dirname, 'releases', 'artifacts', 'Shorts.json')
+      ? join(
+          __dirname,
+          'releases',
+          'artifacts',
+          migrated ? 'ShortsSuccessor.json' : 'Shorts.json',
+        )
       : join(
           __dirname,
           'releases',
           network,
-          kind === 'deployment' ? 'release.json' : 'publishing-policy.json',
+          kind === 'deployment'
+            ? migrated
+              ? 'successor.json'
+              : 'release.json'
+            : 'publishing-policy.json',
         );
   return shortsJsonValue(
     await readFile(path, 'utf8'),

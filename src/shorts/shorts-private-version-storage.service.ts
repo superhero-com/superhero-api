@@ -1,3 +1,4 @@
+import { SHORTS_ORIGINAL_HARD_LIMIT } from './shorts-media-file';
 import { randomUUID } from 'node:crypto';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
@@ -182,7 +183,11 @@ export class ShortsPrivateVersionStorageService implements OnModuleDestroy {
     signal: AbortSignal,
   ) {
     const args = this.args(key, version);
-    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > 100000000)
+    if (
+      !Number.isSafeInteger(bytes) ||
+      bytes < 1 ||
+      bytes > SHORTS_ORIGINAL_HARD_LIMIT
+    )
       throw new Error('Invalid retired version length');
     signal.throwIfAborted();
     try {

@@ -55,6 +55,8 @@ export class ShortsChainService
 {
   sdk: AeSdk;
   contract: Contract<any>;
+  previousContract?: Contract<any>;
+  previousArtifact?: typeof this.artifact;
   operator: Pick<AccountMemory, 'address'>;
   artifact: any;
   release: ShortsRelease;
@@ -174,7 +176,29 @@ export class ShortsChainService
         aci: this.artifact.aci,
         address: deployment.contract,
       });
-      assertActiveShortsContract(await this.read('migration_status'));
+      assertActiveShortsContract(
+        await this.read('migration_status'),
+        deployment,
+      );
+      if (deployment.previousContract) {
+        const previous = await loadShortsArtifact(deployment.previousArtifact, {
+          AE_NETWORK_ID: deployment.network,
+        });
+        const oldCode = await this.sdk.api.getContractCode(
+          deployment.previousContract,
+        );
+        if (
+          createHash('sha256').update(oldCode.bytecode).digest('hex') !==
+          previous.bytecodeHash
+        )
+          throw new Error('Previous Shorts bytecode mismatch');
+        this.previousArtifact = previous;
+        this.previousContract = await Contract.initialize({
+          ...this.sdk.getContext(),
+          aci: previous.aci,
+          address: deployment.previousContract,
+        });
+      }
       assertShortsReleaseConfig(deployment, await this.read('get_config'));
       if (!this.sharedReceipts) this.state = this.store.load() || this.state;
       if (this.state.contract && this.state.contract !== deployment.contract)
@@ -251,6 +275,7 @@ export class ShortsChainService
     return shortsContractPolicy(
       await this.read('get_config', [], signal),
       this.release.schemaVersion,
+      this.release.aciHash,
     );
   }
   private async invoke(method: string, args: unknown[], callStatic = false) {
