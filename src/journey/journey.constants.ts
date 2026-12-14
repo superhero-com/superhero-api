@@ -12,6 +12,12 @@
 export const JOURNEY_EVENTS = [
   // Page
   'page_view',
+  // What happened on a page before the visitor left it: engaged (10 s
+  // visible, a scroll past half the page, or a tap on a control; once per page
+  // view), a link to another site, a page of the app opened in a new tab.
+  'page_engaged',
+  'outbound_click',
+  'new_tab_open',
   // Profile / onboarding flow
   'profile_view',
   'profile_edit_open',
@@ -27,15 +33,28 @@ export const JOURNEY_EVENTS = [
   'wallet_created',
   // Trade / DeFi
   'token_view',
+  // Token page: a tab opened, the buy form opened, the Earn AE card, Share.
+  'token_tab_feed',
+  'token_tab_trade',
+  'token_tab_info',
+  'token_tab_transactions',
+  'token_tab_holders',
+  'token_buy_open',
+  'earn_ae_card_click',
+  'token_share_click',
   'token_buy_done',
   'token_sell_done',
   'swap_done',
   'liquidity_added',
   // Social
+  'post_open',
+  'post_reply_open',
+  'tip_open',
   'tip_sent',
   'reply_created',
   // Chat / governance
   'chat_message_sent',
+  'dao_vote_open',
   'governance_vote_done',
 ] as const;
 
@@ -43,7 +62,30 @@ export type JourneyEventName = (typeof JOURNEY_EVENTS)[number];
 
 export const JOURNEY_EVENT_SET: ReadonlySet<string> = new Set(JOURNEY_EVENTS);
 
-export type JourneyFunnelStep = { label: string; event: JourneyEventName };
+/**
+ * Sent by the app with every view of certain pages, so they say nothing about
+ * what the visitor did there. Left out of the per-page actions.
+ */
+export const PAGE_VIEW_EVENTS: JourneyEventName[] = [
+  'page_view',
+  'profile_view',
+  'token_view',
+];
+
+/**
+ * One funnel step. `event` is the step's event; with `anyOf`, any of those
+ * events completes the step (for steps with more than one way in).
+ */
+export type JourneyFunnelStep = {
+  label: string;
+  event: JourneyEventName;
+  anyOf?: JourneyEventName[];
+};
+
+/** Every event that completes a step. */
+export function stepEvents(step: JourneyFunnelStep): JourneyEventName[] {
+  return step.anyOf?.length ? step.anyOf : [step.event];
+}
 export type JourneyFunnel = {
   id: string;
   label: string;
@@ -92,6 +134,21 @@ export const JOURNEY_FUNNELS: JourneyFunnel[] = [
       { label: 'Token page', event: 'token_view' },
       { label: 'Bought', event: 'token_buy_done' },
       { label: 'Sold', event: 'token_sell_done' },
+    ],
+  },
+  {
+    // Desktop shows the buy form beside the page, mobile behind the Trade
+    // tab: opening either one is the middle step.
+    id: 'token-page',
+    label: 'Token page',
+    steps: [
+      { label: 'Token page', event: 'token_view' },
+      {
+        label: 'Opened Trade or Buy',
+        event: 'token_buy_open',
+        anyOf: ['token_tab_trade', 'token_buy_open'],
+      },
+      { label: 'Bought', event: 'token_buy_done' },
     ],
   },
   {
@@ -145,6 +202,8 @@ export const JOURNEY_LIMITS = {
   MAX_RANGE_DAYS: 180,
   /** A page view with no next page view within this window is an exit. */
   VISIT_GAP_MINUTES: 30,
+  /** Actions listed per page in the page-flow report. */
+  ACTIONS_PER_PAGE: 12,
 } as const;
 
 export const JOURNEY_OTHER_PAGE = '(other)';

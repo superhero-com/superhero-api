@@ -1,9 +1,15 @@
 import { BadRequestException } from '@nestjs/common';
-import { JOURNEY_FUNNELS, JourneyFunnel } from './journey.constants';
+import {
+  JOURNEY_EVENTS,
+  JOURNEY_FUNNELS,
+  JourneyFunnel,
+  stepEvents,
+} from './journey.constants';
 import {
   buildFunnelSql,
   buildFunnelSteps,
   PAGE_FLOW_SQL,
+  toPageFlowRow,
 } from './journey-query.service';
 import { resolveJourneyRange } from './journey-range';
 
@@ -53,9 +59,95 @@ describe('JOURNEY_FUNNELS', () => {
 
   it('never repeats an event in a funnel, or a step would match itself', () => {
     for (const funnel of JOURNEY_FUNNELS) {
-      const events = funnel.steps.map((s) => s.event);
+      const events = funnel.steps.flatMap((s) => stepEvents(s));
       expect(new Set(events).size).toBe(events.length);
     }
+  });
+
+  it('every event a step accepts is on the allowlist', () => {
+    for (const funnel of JOURNEY_FUNNELS) {
+      for (const step of funnel.steps) {
+        expect(stepEvents(step)).toContain(step.event);
+        for (const event of stepEvents(step)) {
+          expect(JOURNEY_EVENTS).toContain(event);
+        }
+      }
+    }
+  });
+
+  it('token page funnel: opening Trade (mobile) or the buy form (desktop) is one step', () => {
+    const funnel = JOURNEY_FUNNELS.find((f) => f.id === 'token-page');
+    expect(funnel.steps.map((s) => stepEvents(s))).toEqual([
+      ['token_view'],
+      ['token_tab_trade', 'token_buy_open'],
+      ['token_buy_done'],
+    ]);
+  });
+});
+
+describe('toPageFlowRow', () => {
+  it('splits exits four ways and turns action counts into a share of views', () => {
+    const row = toPageFlowRow({
+      page: '/trends/tokens/:tokenName',
+      views: '8',
+      visitors: '5',
+      exits: '4',
+      exits_bounced: 1,
+      exits_engaged: 1,
+      exits_external: 1,
+      exits_new_tab: 1,
+      engaged_views: 6,
+      next_pages: '[{"page":"/post/:slug","count":3}]',
+      actions: [
+        { event: 'token_tab_trade', count: 5, views: 4 },
+        { event: 'earn_ae_card_click', count: 1, views: 1 },
+      ],
+    });
+    expect(row).toMatchObject({
+      views: 8,
+      exits: 4,
+      exitRate: 50,
+      exitSplit: {
+        bounced: 1,
+        engaged: 1,
+        external: 1,
+        newTab: 1,
+      },
+      engagedViews: 6,
+      nextPages: [{ page: '/post/:slug', count: 3 }],
+    });
+    expect(row.actions).toEqual([
+      {
+        event: 'token_tab_trade',
+        count: 5,
+        views: 4,
+        pctOfViews: 50,
+      },
+      {
+        event: 'earn_ae_card_click',
+        count: 1,
+        views: 1,
+        pctOfViews: 12.5,
+      },
+    ]);
+  });
+
+  it('reads an older row with no split or actions as zeros', () => {
+    const row = toPageFlowRow({
+      page: '/',
+      views: 2,
+      visitors: 2,
+      exits: 0,
+    });
+    expect(row.exitSplit).toEqual({
+      unknown: 0,
+      bounced: 0,
+      engaged: 0,
+      external: 0,
+      newTab: 0,
+    });
+    expect(row.actions).toEqual([]);
+    expect(row.nextPages).toEqual([]);
   });
 });
 
@@ -158,7 +250,8 @@ describe('buildFunnelSql', () => {
     expect(sql).toContain('s3 AS');
     expect(sql).not.toContain('s4 AS');
     expect(sql).toContain('e.occurred_at >= p.t');
-    expect(sql).toContain('e.event = $5');
+    expect(sql).toContain('e.event = ANY($5::varchar[])');
+    expect(sql).toContain('event = ANY($3::varchar[])');
   });
 
   it('bounds every later step by the range start, so its index scan starts there', () => {
@@ -169,5 +262,12 @@ describe('buildFunnelSql', () => {
 describe('PAGE_FLOW_SQL', () => {
   it('materialises next_ranked, so the per-page lookup does not rescan the range', () => {
     expect(PAGE_FLOW_SQL).toContain('next_ranked AS MATERIALIZED');
+  });
+
+  it('reads the range once and ties every event to the page view before it', () => {
+    expect(PAGE_FLOW_SQL.match(/FROM journey_events/g)).toHaveLength(1);
+    expect(PAGE_FLOW_SQL).toContain(
+      "COUNT(*) FILTER (WHERE event = 'page_view') OVER",
+    );
   });
 });

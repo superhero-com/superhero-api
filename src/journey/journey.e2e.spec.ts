@@ -452,6 +452,72 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
       expect(report.steps.map((s) => s.count)).toEqual([1, 1, 1]);
     });
 
+    it('token page funnel: Trade tab OR the buy form counts as the middle step', async () => {
+      await insert([
+        // A: opened the Trade tab (mobile), then bought.
+        [A, 'token_view', '/trends/tokens/:tokenName', '2026-10-10T10:00:00Z'],
+        [
+          A,
+          'token_tab_trade',
+          '/trends/tokens/:tokenName',
+          '2026-10-10T10:00:05Z',
+        ],
+        [
+          A,
+          'token_buy_done',
+          '/trends/tokens/:tokenName',
+          '2026-10-10T10:01:05Z',
+        ],
+        // B: started a buy in the side form (desktop), never finished.
+        [B, 'token_view', '/trends/tokens/:tokenName', '2026-10-10T11:00:00Z'],
+        [
+          B,
+          'token_buy_open',
+          '/trends/tokens/:tokenName',
+          '2026-10-10T11:00:10Z',
+        ],
+        // C: both; the earliest one is the match.
+        [C, 'token_view', '/trends/tokens/:tokenName', '2026-10-10T12:00:00Z'],
+        [
+          C,
+          'token_tab_trade',
+          '/trends/tokens/:tokenName',
+          '2026-10-10T12:00:20Z',
+        ],
+        [
+          C,
+          'token_buy_open',
+          '/trends/tokens/:tokenName',
+          '2026-10-10T12:00:30Z',
+        ],
+        [
+          C,
+          'token_buy_done',
+          '/trends/tokens/:tokenName',
+          '2026-10-10T12:00:40Z',
+        ],
+        // D: looked and left.
+        [D, 'token_view', '/trends/tokens/:tokenName', '2026-10-10T13:00:00Z'],
+      ]);
+      const report = await queries.getFunnel(
+        JOURNEY_FUNNELS.find((f) => f.id === 'token-page'),
+        range,
+      );
+      expect(report.steps.map((s) => s.count)).toEqual([4, 3, 2]);
+      expect(report.steps[1].events).toEqual([
+        'token_tab_trade',
+        'token_buy_open',
+      ]);
+      // A 5 s, B 10 s, C 20 s.
+      expect(report.steps[1].medianSecondsFromPrevious).toBe(10);
+      expect(report.topDropOffs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ from: 'Token page', lost: 1 }),
+          expect.objectContaining({ from: 'Opened Trade or Buy', lost: 1 }),
+        ]),
+      );
+    });
+
     it('returns zeros and eventsInRange 0 for an empty range', async () => {
       const report = await queries.getFunnel(funnel, range);
       expect(report.eventsInRange).toBe(0);
@@ -504,6 +570,152 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
       expect(byPage['/users/:address']).toMatchObject({ views: 1, exits: 1 });
       // Sorted by exits, most first.
       expect(report.pages[0].page).toBe('/trends');
+    });
+
+    const TOKEN = '/trends/tokens/:tokenName';
+    const E = '55555555-5555-4555-8555-555555555555';
+    const tokenVisits = (): [string, string, string, string][] => [
+      // Before any page view: tied to no page.
+      [A, 'wallet_connected', '/', '2026-10-10T09:59:00Z'],
+      // A: token page, engaged, Trade tab twice, bought, then a post (no exit here).
+      [A, 'page_view', TOKEN, '2026-10-10T10:00:00Z'],
+      [A, 'token_view', TOKEN, '2026-10-10T10:00:00Z'],
+      [A, 'page_engaged', TOKEN, '2026-10-10T10:00:10Z'],
+      [A, 'token_tab_trade', TOKEN, '2026-10-10T10:00:12Z'],
+      [A, 'token_tab_trade', TOKEN, '2026-10-10T10:00:20Z'],
+      [A, 'token_buy_done', TOKEN, '2026-10-10T10:00:40Z'],
+      [A, 'page_view', '/post/:slug', '2026-10-10T10:01:00Z'],
+      // B: engaged, then a link to another site.
+      [B, 'page_view', TOKEN, '2026-10-10T11:00:00Z'],
+      [B, 'token_view', TOKEN, '2026-10-10T11:00:00Z'],
+      [B, 'page_engaged', TOKEN, '2026-10-10T11:00:05Z'],
+      [B, 'outbound_click', TOKEN, '2026-10-10T11:00:05Z'],
+      // C: opened another app page in a new tab.
+      [C, 'page_view', TOKEN, '2026-10-10T12:00:00Z'],
+      [C, 'page_engaged', TOKEN, '2026-10-10T12:00:03Z'],
+      [C, 'new_tab_open', TOKEN, '2026-10-10T12:00:03Z'],
+      // D: engaged, opened the buy form (desktop), tapped Earn AE, left.
+      [D, 'page_view', TOKEN, '2026-10-10T13:00:00Z'],
+      [D, 'token_view', TOKEN, '2026-10-10T13:00:00Z'],
+      [D, 'page_engaged', TOKEN, '2026-10-10T13:00:10Z'],
+      [D, 'token_buy_open', TOKEN, '2026-10-10T13:00:12Z'],
+      [D, 'earn_ae_card_click', TOKEN, '2026-10-10T13:00:15Z'],
+      // E: nothing at all.
+      [E, 'page_view', TOKEN, '2026-10-10T14:00:00Z'],
+    ];
+
+    it('splits each exit by how it ended and lists what people did on the page', async () => {
+      await insert(tokenVisits());
+      const report = await queries.getPageFlow(range);
+      const byPage = Object.fromEntries(report.pages.map((p) => [p.page, p]));
+      expect(byPage[TOKEN]).toMatchObject({
+        views: 5,
+        visitors: 5,
+        exits: 4,
+        exitRate: 80,
+        exitSplit: {
+          bounced: 1,
+          engaged: 1,
+          external: 1,
+          newTab: 1,
+        },
+        engagedViews: 4,
+        nextPages: [{ page: '/post/:slug', count: 1 }],
+      });
+      // Per view, most views first; page_view/token_view are not actions;
+      // the event before any page view belongs to no page.
+      expect(byPage[TOKEN].actions).toEqual([
+        { event: 'page_engaged', count: 4, views: 4, pctOfViews: 80 },
+        { event: 'token_tab_trade', count: 2, views: 1, pctOfViews: 20 },
+        { event: 'earn_ae_card_click', count: 1, views: 1, pctOfViews: 20 },
+        { event: 'new_tab_open', count: 1, views: 1, pctOfViews: 20 },
+        { event: 'outbound_click', count: 1, views: 1, pctOfViews: 20 },
+        { event: 'token_buy_done', count: 1, views: 1, pctOfViews: 20 },
+        { event: 'token_buy_open', count: 1, views: 1, pctOfViews: 20 },
+      ]);
+      expect(byPage['/post/:slug']).toMatchObject({
+        views: 1,
+        exits: 1,
+        exitSplit: { bounced: 1, engaged: 0, external: 0, newTab: 0 },
+        actions: [],
+      });
+      expect(byPage['/']).toBeUndefined();
+    });
+
+    it('keeps an action on the page it happened on, not the next one', async () => {
+      await insert([
+        [A, 'page_view', '/', '2026-10-10T10:00:00Z'],
+        [A, 'post_open', '/', '2026-10-10T10:00:05Z'],
+        [A, 'page_view', '/post/:slug', '2026-10-10T10:00:06Z'],
+        [A, 'post_reply_open', '/post/:slug', '2026-10-10T10:00:30Z'],
+        // 31 minutes later: a new visit, and the post page above is an exit.
+        [A, 'page_view', '/', '2026-10-10T10:31:07Z'],
+      ]);
+      const report = await queries.getPageFlow(range);
+      const byPage = Object.fromEntries(report.pages.map((p) => [p.page, p]));
+      expect(byPage['/'].actions.map((a) => a.event)).toEqual(['post_open']);
+      expect(byPage['/post/:slug'].actions.map((a) => a.event)).toEqual([
+        'post_reply_open',
+      ]);
+      // No view in range was engaged, so the exit can't be called a bounce.
+      expect(byPage['/post/:slug'].exitSplit).toEqual({
+        unknown: 1,
+        bounced: 0,
+        engaged: 0,
+        external: 0,
+        newTab: 0,
+      });
+    });
+
+    it('token page funnel: Trade tab or buy form both count as the middle step', async () => {
+      await insert(tokenVisits());
+      const report = await queries.getFunnel(
+        JOURNEY_FUNNELS.find((f) => f.id === 'token-page'),
+        range,
+      );
+      expect(report.steps.map((s) => s.count)).toEqual([3, 2, 1]);
+      expect(report.steps[1].events).toEqual([
+        'token_tab_trade',
+        'token_buy_open',
+      ]);
+      expect(report.topDropOffs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            from: 'Token page',
+            to: 'Opened Trade or Buy',
+            lost: 1,
+          }),
+        ]),
+      );
+    });
+
+    it('does not call exits bounces before the app recorded engagement', async () => {
+      await insert([
+        // Old app: no engagement events at all.
+        [A, 'page_view', TOKEN, '2026-10-05T10:00:00Z'],
+        [B, 'page_view', TOKEN, '2026-10-05T11:00:00Z'],
+        // New app from here on.
+        [C, 'page_view', TOKEN, '2026-10-10T10:00:00Z'],
+        [C, 'page_engaged', TOKEN, '2026-10-10T10:00:10Z'],
+        [D, 'page_view', TOKEN, '2026-10-10T11:00:00Z'],
+      ]);
+      const report = await queries.getPageFlow(range);
+      expect(report.pages[0].exitSplit).toEqual({
+        unknown: 2,
+        bounced: 1,
+        engaged: 1,
+        external: 0,
+        newTab: 0,
+      });
+    });
+
+    it('leaves every exit unsplit when the range has no engagement at all', async () => {
+      await insert([[A, 'page_view', TOKEN, '2026-10-10T10:00:00Z']]);
+      const report = await queries.getPageFlow(range);
+      expect(report.pages[0].exitSplit).toMatchObject({
+        unknown: 1,
+        bounced: 0,
+      });
     });
   });
 
@@ -867,6 +1079,8 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
         .expect(200);
       expect(page.text).toContain('Biggest drop-offs');
       expect(page.text).toContain('Journey from entry');
+      expect(page.text).toContain('What people did here');
+      expect(page.text).toContain('How exits ended');
       expect(page.text).toContain('No journey events in this range yet.');
       expect(page.text).toContain('href="/api/analytics/journey/preview"');
     });
