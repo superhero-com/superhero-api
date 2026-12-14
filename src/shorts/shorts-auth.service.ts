@@ -14,6 +14,7 @@ import { verifyAeAddressSignature } from '../profile/services/profile-signature.
 import {
   ShortsAuthScope,
   ShortsSessionsService,
+  SIGNED_STUDIO_SESSION_MS,
 } from './shorts-sessions.service';
 
 @Injectable()
@@ -167,7 +168,9 @@ export class ShortsAuthService {
     // cannot become verified sessions when the local shortcut is switched off.
     const table = connectedWallet ? 'connected_wallet_sessions' : 'sessions';
     const token = randomBytes(32).toString('hex');
-    const expires = Date.now() + 1800000;
+    const expires =
+      Date.now() +
+      (connectedWallet ? 30 * 60 * 1000 : SIGNED_STUDIO_SESSION_MS);
     this.store.db
       .prepare(`DELETE FROM ${table} WHERE expires<?`)
       .run(Date.now());

@@ -9,6 +9,8 @@ import { randomBytes } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import type { ShortsScope } from './shorts-metadata.service';
 
+export const SIGNED_STUDIO_SESSION_MS = 24 * 60 * 60 * 1000;
+
 export interface ShortsAuthScope extends ShortsScope {
   origin: string;
 }
@@ -123,8 +125,9 @@ export class ShortsSessionsService {
       if (count.total >= 3000 || count.own >= 30) return 'capacity';
       const [session] = await manager.query(
         `INSERT INTO shorts_auth_sessions
-        VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '30 minutes') RETURNING address,expires_at`,
-        [...params, tokenHash, row.address],
+        VALUES($1,$2,$3,$4,$5,clock_timestamp() + $6 * interval '1 millisecond')
+        RETURNING address,expires_at`,
+        [...params, tokenHash, row.address, SIGNED_STUDIO_SESSION_MS],
       );
       return {
         address: session.address,

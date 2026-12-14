@@ -89,6 +89,23 @@ test('local demo tokens and signed challenges cannot cross contract or origin sc
   await assert.rejects(auth.verify(fresh.id, Buffer.from(await wallet.signMessage(fresh.message)).toString('hex')), { status: 401 });
 });
 
+test('local signed sessions last 24 hours and connection-only demo access stays short-lived', async t => {
+  const { AccountMemory } = require('@aeternity/aepp-sdk');
+  const { auth } = studioAuth(t), wallet = AccountMemory.generate();
+  const start = Date.now();
+  const clock = t.mock.method(Date, 'now', () => start);
+  const challenge = await auth.challenge(wallet.address);
+  const signature = Buffer.from(await wallet.signMessage(challenge.message)).toString('hex');
+  const session = await auth.verify(challenge.id, signature);
+  const demo = await auth.connect(wallet.address);
+  assert.equal(demo.expiresAt, start + 30 * 60 * 1000);
+  assert.equal(session.expiresAt, start + 24 * 60 * 60 * 1000);
+  clock.mock.mockImplementation(() => session.expiresAt - 1);
+  assert.equal(await auth.authenticate(`Bearer ${session.token}`), wallet.address);
+  clock.mock.mockImplementation(() => session.expiresAt);
+  await assert.rejects(auth.authenticate(`Bearer ${session.token}`), { status: 401 });
+});
+
 test('local logout revokes tokens and a connection-only session cannot revoke signed authority', async t => {
   const { AccountMemory } = require('@aeternity/aepp-sdk');
   const { auth } = studioAuth(t), wallet = AccountMemory.generate();
