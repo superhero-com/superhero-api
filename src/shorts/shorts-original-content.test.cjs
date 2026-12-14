@@ -25,7 +25,7 @@ const mutations = [
   r => { delete r.original; }, r => { delete r.derivatives; }, r => { r.original = null; },
   r => { r.original.sha256 = 'bad'; }, r => { r.original.mediaType = 'image/jpeg'; },
   r => { r.original.importProfile = 'directory'; }, r => { r.bytes = 500; },
-  r => { r.bytes = '1234'; }, r => { r.bytes = 1234.5; }, r => { r.bytes = 100000001; },
+  r => { r.bytes = '1234'; }, r => { r.bytes = 1234.5; }, r => { r.bytes = 300000001; },
   r => { r.derivatives.cid = '../evil'; }, r => { r.derivatives.profile = 'unknown'; },
   r => { delete r.derivatives.assetsCid; }, r => { r.derivatives.assetsCid = '../bad'; },
   r => { r.derivatives.assetsCid = r.cid; }, r => { r.derivatives.assetsCid = r.derivatives.cid; },

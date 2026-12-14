@@ -6,7 +6,7 @@ export const SHORTS_BUFFERED_SOURCE_MAX_BYTES = 40 * SHORTS_UPLOAD_PART_BYTES;
 export const SHORTS_MAX_SOURCE_PARTS = Math.ceil(
   SHORTS_ORIGINAL_HARD_LIMIT / SHORTS_UPLOAD_PART_BYTES,
 );
-export const SHORTS_SOURCE_MANIFEST_BYTES = 98304;
+export const SHORTS_SOURCE_MANIFEST_BYTES = 3 * 98304;
 
 export interface AcceptedSourcePolicy {
   processingProfile?: typeof SHORTS_ORIGINAL_PROFILE;

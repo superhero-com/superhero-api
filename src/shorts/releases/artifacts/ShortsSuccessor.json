@@ -1,0 +1,1368 @@
+{
+  "schemaVersion": 2,
+  "likeMode": "free",
+  "compiler": "8.0.0",
+  "sourceHash": "ef7d61672375840c2273ee49c2ff527946ac5e0efa55aa987129710f6ac1a5e1",
+  "bytecodeHash": "bdde31aa0af05549e4614f4e641125f2548400ea49fd258a18bfa0b27b8b3646",
+  "bytecode": "cb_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fgA3AncHhwI3ADcBNwRHAHcHBwwBAAIDEUmUmnUMAQInDAQPAgIaCgSgLyigAgcMBgEDr4IAAQA/KygEAkT8IwACAgIA/uhS6UQANwE3BndHAJdAl0AHNwQHBwcHl0AMA0FTSE9SVFNfVjJfTEVHQUNZXgAMAQAnDAYcAAD+/HdbSwA3ADcAAgMRTpEnIg8Cb4ImzwIDEX5TmKQPAm+CJs8aCgSyCD6yCAZGOgYEABoOsq+CAAEAPxoOtAB2CAZE/PMGBggCAgQEAgIEAgQEAgAOAgQDEWWl4A/7AzFOT19TVUNDRVNTT1K5BwovUBECxcjWOWFiYW5kb25faW1wb3J0EQSrYjRRLlNob3J0cy52YWxpZF90b3RhbHMRBLuXfzFiZWdpbl9pbXBvcnQRBymkFhFsaWtlEQf80LElZ2V0X293bmVyEQ9dwoRVLlNob3J0cy52YWxpZGF0ZV90ZXh0ERBLXrlFZ2V0X2ltcG9ydF9zb3VyY2URFU8jmjUuU2hvcnRzLnRvdGFsERtuPwspZ2V0X2F1dGhvchEiTxZrOXNjaGVtYV92ZXJzaW9uESQD5bA5LlNob3J0cy5ib3VuZHMRJlHXZ1kuU2hvcnRzLnZhbGlkYXRlX2JhdGNoETDZfKRdLlNob3J0cy52YWxpZGF0ZV9jb25maWcRM8osL1kuU2hvcnRzLnZhbGlkYXRlX3ZpZGVvETbW+7YpZ2V0X3RvdGFscxE34A+nMS5MaXN0Lmxlbmd0aBFA6vpHZS5TaG9ydHMuc3VjY2Vzc29yX2FkZHJlc3MRQYaWeUEuU3RyaW5nLnRvX2J5dGVzEUG4Qt01ZmluaXNoX2ltcG9ydBFE1kQfEWluaXQRR6fiPC0uU2hvcnRzLm1pbhFJSx9QSWdldF9jb21tZW50c19jb3VudBFJeJrENS5MaXN0Lmxlbmd0aF8RSZSadUUuU2hvcnRzLnZpZGVvX2tleRFJy/QrUWZyZWV6ZV9mb3JfbWlncmF0aW9uEU6RJyJJLlNob3J0cy5vd25lcl9vbmx5EU7HpHg9Z2V0X3ZpZGVvX3N0YXRzEVICzNdRLlNob3J0cy5pbXBvcnRfaXRlbXMRWRdrE1EuU2hvcnRzLmNoZWNrX3NvdXJjZRFZlJhdJWhhc19saWtlZBFdEykGVS5TaG9ydHMuc25hcHNob3Rfc2VlZBFdPVv+NWdldF92aWRlb19rZXkRX47QIlkuU2hvcnRzLnNvdXJjZV9hZGRyZXNzEV/HWcUdcHVibGlzaBFhVPTynS5nZXRfdmlkZW9fc3RhdHNfYmF0Y2guJWxhbWJkYS4xMTMuMTkuMBFh6t0EVXJlc2VydmVfaW1wb3J0X3NvdXJjZRFiBEH9RS5TaG9ydHMuaW1wb3J0aW5nEWWl4A8tQ2hhaW4uZXZlbnQRZa3Qt1VnZXRfdmlkZW9fc3RhdHNfYmF0Y2gRbkfcWmEuU2hvcnRzLnJlbWFpbmluZ19jb3VudHMRci/ZcXEuU2hvcnRzLnZhbGlkYXRlX2Rlc3RpbmF0aW9uEXq/DQtNZ2V0X2ltcG9ydF9wcm9ncmVzcxF89YkeSWFubm91bmNlX3N1Y2Nlc3NvchF+U5ikQS5TaG9ydHMud3JpdGFibGURfwl66U0uU2hvcnRzLmV4cG9ydF9pdGVtEYC7C1olc2VhbF9uZXh0EYGnFdMtZXhwb3J0X3BhZ2URhc2CQ0UuU2hvcnRzLmF1dGhvcl9vZhGHJdeaRWdldF9jb21tZW50c19wYWdlEY2dIXBBbWlncmF0aW9uX3N0YXR1cxGWtjVVnS5TaG9ydHMudmFsaWRhdGVfYmF0Y2guJWxhbWJkYS4zNjYuMzIuMBGW84r/LWFkZF9jb21tZW50EZdyr1A1LlNob3J0cy5zdGFnZRGXc8IVTWJlZ2luX2xlZ2FjeV9pbXBvcnQRmhbj6WUuU2hvcnRzLmVtcHR5X2Rlc3RpbmF0aW9uEZrNdYNRLlNob3J0cy5leHBvcnRfaXRlbXMRm84Lu20uU2hvcnRzLmNvbW1lbnRzX3BhZ2VfaXRlbXMRnDGXWj1nZXRfbGlrZXNfY291bnQRnxKOnC1pbXBvcnRfbmV4dBGgAot4JS5MaXN0Lm1hcBGi5VSIVS5TaG9ydHMucmVjb3JkX2F1dGhvchGqwMKGOS5TdHJpbmcubGVuZ3RoEa3abRtZLlNob3J0cy5yZWNvcmRfY29tbWVudBGxWjAgOW5vbWluYXRlX293bmVyEbVb6fBBYWNjZXB0X293bmVyc2hpcBHA+fUYRS5TaG9ydHMuemVyb19oYXNoEcPyLzw1Lkxpc3QuZm9yZWFjaBHEQsn/US5TaG9ydHMuZW1wdHlfdG90YWxzEcdZwslJLlNob3J0cy5oYXNoX2l0ZW1zEct1EIMtLlNob3J0cy5tYXgRy6pVDlFoYXNoX21pZ3JhdGlvbl9iYXRjaBHP31x7KXNldF9jb25maWcR0HB4BilnZXRfY29uZmlnEdRC/uYlZ2V0X3ZpZGVvEdWBcgdJLlNob3J0cy52ZXJzaW9uX2lzEeDnOlJNaW1wb3J0X2xlZ2FjeV9iYXRjaBHg+9P/TS5TaG9ydHMucmVjb3JkX2xpa2UR5DI6fi1nZXRfY29tbWVudBHoUulELWxlZ2FjeV9zZWVkEfx3W0tBY2FuY2VsX3N1Y2Nlc3NvcoIvAIU4LjAuMACgOdWf",
+  "aci": [
+    {
+      "namespace": {
+        "name": "ListInternal",
+        "typedefs": []
+      }
+    },
+    {
+      "namespace": {
+        "name": "List",
+        "typedefs": []
+      }
+    },
+    {
+      "namespace": {
+        "name": "String",
+        "typedefs": []
+      }
+    },
+    {
+      "namespace": {
+        "name": "ShortsData",
+        "typedefs": [
+          {
+            "name": "video",
+            "typedef": {
+              "record": [
+                {
+                  "name": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "creator",
+                  "type": "address"
+                },
+                {
+                  "name": "cid",
+                  "type": "string"
+                },
+                {
+                  "name": "size",
+                  "type": "int"
+                },
+                {
+                  "name": "withdrawn",
+                  "type": "bool"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "stats",
+            "typedef": {
+              "record": [
+                {
+                  "name": "likes",
+                  "type": "int"
+                },
+                {
+                  "name": "comments",
+                  "type": "int"
+                },
+                {
+                  "name": "next_comment",
+                  "type": "int"
+                },
+                {
+                  "name": "comment_version",
+                  "type": "int"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "comment",
+            "typedef": {
+              "record": [
+                {
+                  "name": "author",
+                  "type": "address"
+                },
+                {
+                  "name": "text",
+                  "type": "string"
+                },
+                {
+                  "name": "height",
+                  "type": "int"
+                },
+                {
+                  "name": "sequence",
+                  "type": "int"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "author",
+            "typedef": {
+              "record": [
+                {
+                  "name": "sequence",
+                  "type": "int"
+                },
+                {
+                  "name": "height",
+                  "type": "int"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "totals",
+            "typedef": {
+              "record": [
+                {
+                  "name": "videos",
+                  "type": "int"
+                },
+                {
+                  "name": "likes",
+                  "type": "int"
+                },
+                {
+                  "name": "comments",
+                  "type": "int"
+                },
+                {
+                  "name": "authors",
+                  "type": "int"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "item",
+            "typedef": {
+              "variant": [
+                {
+                  "Video": [
+                    "int",
+                    "ShortsData.video",
+                    "ShortsData.stats"
+                  ]
+                },
+                {
+                  "Like": [
+                    "int",
+                    "address"
+                  ]
+                },
+                {
+                  "Comment": [
+                    "int",
+                    "int",
+                    "ShortsData.comment"
+                  ]
+                },
+                {
+                  "Author": [
+                    "address",
+                    "ShortsData.author"
+                  ]
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "page",
+            "typedef": {
+              "record": [
+                {
+                  "name": "items",
+                  "type": {
+                    "list": [
+                      "ShortsData.item"
+                    ]
+                  }
+                },
+                {
+                  "name": "next_cursor",
+                  "type": "int"
+                },
+                {
+                  "name": "end_cursor",
+                  "type": "int"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "status",
+            "typedef": {
+              "record": [
+                {
+                  "name": "schema",
+                  "type": "int"
+                },
+                {
+                  "name": "owner",
+                  "type": "address"
+                },
+                {
+                  "name": "importing",
+                  "type": "bool"
+                },
+                {
+                  "name": "import_started",
+                  "type": "bool"
+                },
+                {
+                  "name": "reserved_source",
+                  "type": {
+                    "option": [
+                      "address"
+                    ]
+                  }
+                },
+                {
+                  "name": "abandoned",
+                  "type": "bool"
+                },
+                {
+                  "name": "frozen",
+                  "type": "bool"
+                },
+                {
+                  "name": "successor",
+                  "type": {
+                    "option": [
+                      "address"
+                    ]
+                  }
+                },
+                {
+                  "name": "successor_at",
+                  "type": "int"
+                },
+                {
+                  "name": "totals",
+                  "type": "ShortsData.totals"
+                },
+                {
+                  "name": "snapshot_height",
+                  "type": "int"
+                },
+                {
+                  "name": "sealed",
+                  "type": "bool"
+                },
+                {
+                  "name": "digest",
+                  "type": {
+                    "bytes": 32
+                  }
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "manifest",
+            "typedef": {
+              "record": [
+                {
+                  "name": "network",
+                  "type": "string"
+                },
+                {
+                  "name": "source",
+                  "type": "address"
+                },
+                {
+                  "name": "source_code_hash",
+                  "type": {
+                    "bytes": 32
+                  }
+                },
+                {
+                  "name": "cutoff_hash",
+                  "type": {
+                    "bytes": 32
+                  }
+                },
+                {
+                  "name": "cutoff_height",
+                  "type": "int"
+                },
+                {
+                  "name": "totals",
+                  "type": "ShortsData.totals"
+                }
+              ]
+            },
+            "vars": []
+          }
+        ]
+      }
+    },
+    {
+      "contract": {
+        "functions": [
+          {
+            "arguments": [],
+            "name": "migration_status",
+            "payable": false,
+            "returns": "ShortsData.status",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "_1",
+                "type": "int"
+              },
+              {
+                "name": "_2",
+                "type": "int"
+              }
+            ],
+            "name": "export_page",
+            "payable": false,
+            "returns": "ShortsData.page",
+            "stateful": false
+          }
+        ],
+        "kind": "contract_interface",
+        "name": "ShortsSource",
+        "payable": false,
+        "typedefs": []
+      }
+    },
+    {
+      "contract": {
+        "event": {
+          "variant": [
+            {
+              "Published": [
+                "address",
+                "int",
+                "string"
+              ]
+            },
+            {
+              "Liked": [
+                "address",
+                "int",
+                "string"
+              ]
+            },
+            {
+              "CommentAdded": [
+                "address",
+                "int",
+                "int",
+                "string"
+              ]
+            },
+            {
+              "OwnerNominated": [
+                "address"
+              ]
+            },
+            {
+              "OwnerChanged": [
+                "address"
+              ]
+            },
+            {
+              "ConfigChanged": [
+                "int",
+                {
+                  "bytes": 32
+                }
+              ]
+            },
+            {
+              "SuccessorAnnounced": [
+                "address",
+                "int"
+              ]
+            },
+            {
+              "SuccessorCancelled": [
+                "address"
+              ]
+            },
+            {
+              "Frozen": [
+                "address"
+              ]
+            },
+            {
+              "SnapshotProgress": [
+                "int",
+                {
+                  "bytes": 32
+                }
+              ]
+            },
+            {
+              "ImportSourceReserved": [
+                "address"
+              ]
+            },
+            {
+              "ImportStarted": [
+                "address",
+                {
+                  "bytes": 32
+                }
+              ]
+            },
+            {
+              "ImportProgress": [
+                "int",
+                {
+                  "bytes": 32
+                }
+              ]
+            },
+            {
+              "ImportCompleted": [
+                "address"
+              ]
+            },
+            {
+              "ImportAbandoned": []
+            }
+          ]
+        },
+        "functions": [
+          {
+            "arguments": [
+              {
+                "name": "cfg",
+                "type": "Shorts.config"
+              },
+              {
+                "name": "import_mode",
+                "type": "bool"
+              }
+            ],
+            "name": "init",
+            "payable": false,
+            "returns": "Shorts.state",
+            "stateful": false
+          },
+          {
+            "arguments": [],
+            "name": "schema_version",
+            "payable": false,
+            "returns": "int",
+            "stateful": false
+          },
+          {
+            "arguments": [],
+            "name": "get_owner",
+            "payable": false,
+            "returns": {
+              "tuple": [
+                "address",
+                {
+                  "option": [
+                    "address"
+                  ]
+                }
+              ]
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [],
+            "name": "get_config",
+            "payable": false,
+            "returns": {
+              "tuple": [
+                "Shorts.config",
+                "int"
+              ]
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "a",
+                "type": "address"
+              }
+            ],
+            "name": "get_author",
+            "payable": false,
+            "returns": "ShortsData.author",
+            "stateful": false
+          },
+          {
+            "arguments": [],
+            "name": "get_totals",
+            "payable": false,
+            "returns": "ShortsData.totals",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              }
+            ],
+            "name": "get_video_key",
+            "payable": false,
+            "returns": "int",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              }
+            ],
+            "name": "get_video",
+            "payable": false,
+            "returns": "ShortsData.video",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              }
+            ],
+            "name": "get_video_stats",
+            "payable": false,
+            "returns": "ShortsData.stats",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              }
+            ],
+            "name": "get_likes_count",
+            "payable": false,
+            "returns": "int",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              }
+            ],
+            "name": "get_comments_count",
+            "payable": false,
+            "returns": "int",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "ids",
+                "type": {
+                  "list": [
+                    "string"
+                  ]
+                }
+              }
+            ],
+            "name": "get_video_stats_batch",
+            "payable": false,
+            "returns": {
+              "list": [
+                {
+                  "tuple": [
+                    "string",
+                    "ShortsData.stats"
+                  ]
+                }
+              ]
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "a",
+                "type": "address"
+              },
+              {
+                "name": "id",
+                "type": "string"
+              }
+            ],
+            "name": "has_liked",
+            "payable": false,
+            "returns": "bool",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              },
+              {
+                "name": "n",
+                "type": "int"
+              }
+            ],
+            "name": "get_comment",
+            "payable": false,
+            "returns": {
+              "option": [
+                "ShortsData.comment"
+              ]
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "a",
+                "type": "address"
+              }
+            ],
+            "name": "nominate_owner",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [],
+            "name": "accept_ownership",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "cfg",
+                "type": "Shorts.config"
+              },
+              {
+                "name": "expected_version",
+                "type": "int"
+              }
+            ],
+            "name": "set_config",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              },
+              {
+                "name": "creator",
+                "type": "address"
+              },
+              {
+                "name": "cid",
+                "type": "string"
+              },
+              {
+                "name": "size",
+                "type": "int"
+              }
+            ],
+            "name": "publish",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              },
+              {
+                "name": "expected_config_version",
+                "type": "int"
+              }
+            ],
+            "name": "like",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              },
+              {
+                "name": "text",
+                "type": "string"
+              },
+              {
+                "name": "expected_config_version",
+                "type": "int"
+              },
+              {
+                "name": "author_sequence",
+                "type": "int"
+              }
+            ],
+            "name": "add_comment",
+            "payable": false,
+            "returns": "int",
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "id",
+                "type": "string"
+              },
+              {
+                "name": "cursor",
+                "type": "int"
+              },
+              {
+                "name": "limit",
+                "type": "int"
+              },
+              {
+                "name": "expected_version",
+                "type": "int"
+              }
+            ],
+            "name": "get_comments_page",
+            "payable": false,
+            "returns": "Shorts.comment_page",
+            "stateful": false
+          },
+          {
+            "arguments": [],
+            "name": "get_import_source",
+            "payable": false,
+            "returns": {
+              "tuple": [
+                {
+                  "option": [
+                    "address"
+                  ]
+                },
+                {
+                  "option": [
+                    "ShortsData.manifest"
+                  ]
+                }
+              ]
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [],
+            "name": "migration_status",
+            "payable": false,
+            "returns": "ShortsData.status",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "next",
+                "type": "ShortsSource"
+              },
+              {
+                "name": "notice_blocks",
+                "type": "int"
+              }
+            ],
+            "name": "announce_successor",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [],
+            "name": "cancel_successor",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [],
+            "name": "freeze_for_migration",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "cursor",
+                "type": "int"
+              },
+              {
+                "name": "limit",
+                "type": "int"
+              }
+            ],
+            "name": "export_page",
+            "payable": false,
+            "returns": "ShortsData.page",
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "expected_cursor",
+                "type": "int"
+              },
+              {
+                "name": "limit",
+                "type": "int"
+              }
+            ],
+            "name": "seal_next",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "source",
+                "type": "ShortsSource"
+              }
+            ],
+            "name": "reserve_import_source",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "source",
+                "type": "ShortsSource"
+              }
+            ],
+            "name": "begin_import",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "manifest",
+                "type": "ShortsData.manifest"
+              }
+            ],
+            "name": "legacy_seed",
+            "payable": false,
+            "returns": {
+              "bytes": 32
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "manifest",
+                "type": "ShortsData.manifest"
+              },
+              {
+                "name": "commitment",
+                "type": {
+                  "bytes": 32
+                }
+              }
+            ],
+            "name": "begin_legacy_import",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "previous",
+                "type": {
+                  "bytes": 32
+                }
+              },
+              {
+                "name": "items",
+                "type": {
+                  "list": [
+                    "ShortsData.item"
+                  ]
+                }
+              }
+            ],
+            "name": "hash_migration_batch",
+            "payable": false,
+            "returns": {
+              "bytes": 32
+            },
+            "stateful": false
+          },
+          {
+            "arguments": [
+              {
+                "name": "expected_cursor",
+                "type": "int"
+              },
+              {
+                "name": "limit",
+                "type": "int"
+              }
+            ],
+            "name": "import_next",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [
+              {
+                "name": "expected_cursor",
+                "type": "int"
+              },
+              {
+                "name": "items",
+                "type": {
+                  "list": [
+                    "ShortsData.item"
+                  ]
+                }
+              }
+            ],
+            "name": "import_legacy_batch",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [],
+            "name": "finish_import",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [],
+            "name": "abandon_import",
+            "payable": false,
+            "returns": {
+              "tuple": []
+            },
+            "stateful": true
+          },
+          {
+            "arguments": [],
+            "name": "get_import_progress",
+            "payable": false,
+            "returns": {
+              "tuple": [
+                "int",
+                "int",
+                {
+                  "bytes": 32
+                },
+                {
+                  "bytes": 32
+                },
+                "int",
+                "int"
+              ]
+            },
+            "stateful": false
+          }
+        ],
+        "kind": "contract_main",
+        "name": "Shorts",
+        "payable": false,
+        "state": {
+          "record": [
+            {
+              "name": "owner",
+              "type": "address"
+            },
+            {
+              "name": "pending_owner",
+              "type": {
+                "option": [
+                  "address"
+                ]
+              }
+            },
+            {
+              "name": "config",
+              "type": "Shorts.config"
+            },
+            {
+              "name": "config_version",
+              "type": "int"
+            },
+            {
+              "name": "ids",
+              "type": {
+                "map": [
+                  "string",
+                  "int"
+                ]
+              }
+            },
+            {
+              "name": "videos",
+              "type": {
+                "map": [
+                  "int",
+                  "ShortsData.video"
+                ]
+              }
+            },
+            {
+              "name": "stats",
+              "type": {
+                "map": [
+                  "int",
+                  "ShortsData.stats"
+                ]
+              }
+            },
+            {
+              "name": "liked",
+              "type": {
+                "map": [
+                  {
+                    "tuple": [
+                      "int",
+                      "address"
+                    ]
+                  },
+                  "bool"
+                ]
+              }
+            },
+            {
+              "name": "like_keys",
+              "type": {
+                "map": [
+                  "int",
+                  {
+                    "tuple": [
+                      "int",
+                      "address"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "comments",
+              "type": {
+                "map": [
+                  {
+                    "tuple": [
+                      "int",
+                      "int"
+                    ]
+                  },
+                  "ShortsData.comment"
+                ]
+              }
+            },
+            {
+              "name": "comment_slots",
+              "type": {
+                "map": [
+                  {
+                    "tuple": [
+                      "int",
+                      "int"
+                    ]
+                  },
+                  "int"
+                ]
+              }
+            },
+            {
+              "name": "comment_keys",
+              "type": {
+                "map": [
+                  "int",
+                  {
+                    "tuple": [
+                      "int",
+                      "int"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "authors",
+              "type": {
+                "map": [
+                  "address",
+                  "ShortsData.author"
+                ]
+              }
+            },
+            {
+              "name": "author_keys",
+              "type": {
+                "map": [
+                  "int",
+                  "address"
+                ]
+              }
+            },
+            {
+              "name": "totals",
+              "type": "ShortsData.totals"
+            },
+            {
+              "name": "successor",
+              "type": {
+                "option": [
+                  "ShortsSource"
+                ]
+              }
+            },
+            {
+              "name": "successor_at",
+              "type": "int"
+            },
+            {
+              "name": "frozen",
+              "type": "bool"
+            },
+            {
+              "name": "snapshot_height",
+              "type": "int"
+            },
+            {
+              "name": "seal_cursor",
+              "type": "int"
+            },
+            {
+              "name": "snapshot_hash",
+              "type": {
+                "bytes": 32
+              }
+            },
+            {
+              "name": "importing",
+              "type": "bool"
+            },
+            {
+              "name": "abandoned",
+              "type": "bool"
+            },
+            {
+              "name": "import_started",
+              "type": "bool"
+            },
+            {
+              "name": "source",
+              "type": {
+                "option": [
+                  "ShortsSource"
+                ]
+              }
+            },
+            {
+              "name": "legacy",
+              "type": {
+                "option": [
+                  "ShortsData.manifest"
+                ]
+              }
+            },
+            {
+              "name": "expected_totals",
+              "type": "ShortsData.totals"
+            },
+            {
+              "name": "expected_hash",
+              "type": {
+                "bytes": 32
+              }
+            },
+            {
+              "name": "import_cursor",
+              "type": "int"
+            },
+            {
+              "name": "import_hash",
+              "type": {
+                "bytes": 32
+              }
+            },
+            {
+              "name": "remaining",
+              "type": {
+                "map": [
+                  "int",
+                  {
+                    "tuple": [
+                      "int",
+                      "int"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "unchecked_videos",
+              "type": "int"
+            },
+            {
+              "name": "author_requirements",
+              "type": {
+                "map": [
+                  "address",
+                  {
+                    "tuple": [
+                      "int",
+                      "int",
+                      "int"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "unchecked_authors",
+              "type": "int"
+            }
+          ]
+        },
+        "typedefs": [
+          {
+            "name": "config",
+            "typedef": {
+              "record": [
+                {
+                  "name": "operator",
+                  "type": "address"
+                },
+                {
+                  "name": "max_comment_chars",
+                  "type": "int"
+                },
+                {
+                  "name": "max_comment_bytes",
+                  "type": "int"
+                },
+                {
+                  "name": "comment_cooldown",
+                  "type": "int"
+                },
+                {
+                  "name": "publishing_enabled",
+                  "type": "bool"
+                },
+                {
+                  "name": "likes_enabled",
+                  "type": "bool"
+                },
+                {
+                  "name": "comments_enabled",
+                  "type": "bool"
+                }
+              ]
+            },
+            "vars": []
+          },
+          {
+            "name": "comment_page",
+            "typedef": {
+              "record": [
+                {
+                  "name": "items",
+                  "type": {
+                    "list": [
+                      {
+                        "tuple": [
+                          "int",
+                          "ShortsData.comment"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "next_cursor",
+                  "type": "int"
+                },
+                {
+                  "name": "end_cursor",
+                  "type": "int"
+                },
+                {
+                  "name": "version",
+                  "type": "int"
+                }
+              ]
+            },
+            "vars": []
+          }
+        ]
+      }
+    }
+  ]
+}

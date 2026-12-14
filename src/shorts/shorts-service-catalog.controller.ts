@@ -1,5 +1,5 @@
 import { ShortsAvailabilityService } from './shorts-availability.service';
-import { shortsRuntimeScope } from './shorts-runtime-scope';
+import { shortsStorageScope } from './shorts-runtime-scope';
 import {
   CanActivate,
   Controller,
@@ -82,7 +82,7 @@ export class ShortsServiceCatalogController {
   async health() {
     return {
       ...(await this.shorts.playbackHealth()),
-      ...shortsRuntimeScope(this.shorts.chain),
+      ...shortsStorageScope(this.shorts.chain),
     };
   }
 }

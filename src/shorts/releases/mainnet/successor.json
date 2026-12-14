@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "network": "ae_mainnet",
+  "node": "https://mainnet.aeternity.io",
+  "middleware": "https://mainnet.aeternity.io/mdw",
+  "contract": "ct_pR7WYw4aBF83JdQ7VPGXgsiqecbYkpQKSAhCJWoyqRaDyayzA",
+  "previousContract": "ct_2p59ch3gniUj5sYjVMuPJRAcGtZUGhagkGfpUfnrXGDeMAZkAx",
+  "operator": "ak_Y9jeroijDae6iwP8Fk9AzzmuQXqVjhsYG9e8cHT1cQL8Yo4S1",
+  "treasury": "ak_Y9jeroijDae6iwP8Fk9AzzmuQXqVjhsYG9e8cHT1cQL8Yo4S1",
+  "compiler": "8.0.0",
+  "sourceHash": "ef7d61672375840c2273ee49c2ff527946ac5e0efa55aa987129710f6ac1a5e1",
+  "bytecodeHash": "bdde31aa0af05549e4614f4e641125f2548400ea49fd258a18bfa0b27b8b3646",
+  "aciHash": "f8c56cbeb0cd123dbb1dae922b3bf2fa4f688cbb7556689ac703a3915e52970b",
+  "likeFeeAetto": "0",
+  "treasuryBps": 0,
+  "previousArtifact": {
+    "compiler": "8.0.0",
+    "sourceHash": "653ba0e3ef396d062390662bce939413d7200aa799814f299c3778f697ef8514",
+    "bytecodeHash": "26081e7e4ec618431ff5e5cdc1989c8fee28066c97311934703d5d377ed4a756",
+    "aciHash": "2dec2f3badac1dd8a09cfe1c4e37d37d9cb8df70701168e81cb647b3238f1b0f"
+  },
+  "storage": {
+    "contract": "ct_2p59ch3gniUj5sYjVMuPJRAcGtZUGhagkGfpUfnrXGDeMAZkAx",
+    "sourceHash": "653ba0e3ef396d062390662bce939413d7200aa799814f299c3778f697ef8514"
+  }
+}

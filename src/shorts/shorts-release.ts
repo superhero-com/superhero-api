@@ -1,8 +1,9 @@
+import successor from './releases/mainnet/successor.json';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
-import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
+import { decode, encode, Encoding, isAddressValid } from '@aeternity/aepp-sdk';
 import { shortsPublicConfig } from './shorts-public-config';
 import {
   ShortsContractPolicy,
@@ -22,7 +23,9 @@ export interface ShortsRelease {
   node: string;
   middleware: string;
   contract: `ct_${string}`;
-  previousContract: null;
+  previousContract: `ct_${string}` | null;
+  previousArtifact?: ShortsArtifactIdentity;
+  storage?: { contract: `ct_${string}`; sourceHash: string };
   operator: `ak_${string}`;
   treasury: `ak_${string}`;
   compiler: string;
@@ -109,15 +112,32 @@ export function shortsRelease(
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid Shorts release manifest');
   const v = value as Record<string, any>;
+  const migrated = v.contract === successor.contract;
+  // A manifest cannot redirect storage to an unrelated deployment.
+  if (migrated) {
+    for (const [key, expected] of Object.entries(successor)) {
+      if (typeof expected === 'object' && expected) {
+        if (
+          !v[key] ||
+          Object.entries(expected).some(
+            ([name, field]) => v[key][name] !== field,
+          )
+        )
+          throw new Error('Invalid Shorts predecessor identity');
+      } else if (v[key] !== expected)
+        throw new Error('Invalid Shorts successor identity');
+    }
+  }
   if (
     v.schemaVersion !== 2 ||
     !['ae_uat', 'ae_mainnet'].includes(v.network) ||
     !isAddressValid(v.contract, Encoding.ContractAddress) ||
     !isAddressValid(v.operator, Encoding.AccountAddress) ||
     !isAddressValid(v.treasury, Encoding.AccountAddress) ||
-    v.previousContract != null ||
-    v.previousArtifact !== undefined ||
-    v.storage !== undefined ||
+    (!migrated &&
+      (v.previousContract != null ||
+        v.previousArtifact !== undefined ||
+        v.storage !== undefined)) ||
     (v.rewardContracts !== undefined &&
       !(Array.isArray(v.rewardContracts) && v.rewardContracts.length === 0)) ||
     typeof v.compiler !== 'string' ||
@@ -140,7 +160,7 @@ export function shortsRelease(
     node: endpoint(v.node, true, allowLoopback),
     middleware: endpoint(v.middleware, false, allowLoopback),
     contract: v.contract,
-    previousContract: null,
+    previousContract: migrated ? v.previousContract : null,
     operator: v.operator,
     treasury: v.treasury,
     compiler: v.compiler,
@@ -149,6 +169,15 @@ export function shortsRelease(
     aciHash: v.aciHash,
     likeFeeAetto: v.likeFeeAetto,
     treasuryBps: v.treasuryBps,
+    ...(migrated
+      ? {
+          previousArtifact: Object.freeze({ ...successor.previousArtifact }),
+          storage: Object.freeze({
+            contract: successor.storage.contract as `ct_${string}`,
+            sourceHash: successor.storage.sourceHash,
+          }),
+        }
+      : {}),
   });
 }
 
@@ -188,6 +217,14 @@ export async function loadShortsArtifact(
   release: ShortsArtifactIdentity,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ShortsArtifact> {
+  if (
+    release.aciHash === successor.aciHash &&
+    env.SHORTS_CONTRACT_ARTIFACT_JSON === undefined
+  )
+    return shortsArtifact(
+      (await import('./releases/artifacts/ShortsSuccessor.json')).default,
+      release,
+    );
   return shortsArtifact(await shortsPublicConfig('artifact', env), release);
 }
 
@@ -248,18 +285,49 @@ export function assertShortsReleaseConfig(
   release: ShortsRelease,
   cfg: unknown,
 ) {
-  shortsContractPolicy(cfg, release.schemaVersion);
+  shortsContractPolicy(cfg, release.schemaVersion, release.aciHash);
 }
 
-/** The contract exposes its deployment mode and lifecycle in this getter. */
-export function assertActiveShortsContract(status: Record<string, unknown>) {
+// The signed transaction uses the current contract. Existing catalog rows,
+// media objects and the queue keep their original deployment namespace.
+export function storageRelease(release: ShortsRelease): ShortsRelease {
+  if (release.contract !== successor.contract) return release;
+  const verified = shortsRelease(release);
+  const { storage, previousArtifact, ...rest } = verified;
+  return Object.freeze({
+    ...rest,
+    ...previousArtifact,
+    contract: storage.contract,
+    previousContract: null,
+  });
+}
+
+/** Native import permanently records the source. A partially imported contract
+ * or a different predecessor must never be used for public writes. */
+export function assertActiveShortsContract(
+  status: Record<string, unknown>,
+  release?: ShortsRelease,
+) {
   if (
     status?.schema !== 2n ||
     status.importing !== false ||
-    status.import_started !== false ||
     status.abandoned !== false ||
-    status.frozen !== false ||
-    status.reserved_source != null
+    status.frozen !== false
   )
+    throw new Error('Expected a fresh, active Shorts contract');
+  if (release?.contract === successor.contract) {
+    const source = status.reserved_source;
+    if (
+      status.import_started !== true ||
+      typeof source !== 'string' ||
+      (!isAddressValid(source, Encoding.AccountAddress) &&
+        !isAddressValid(source, Encoding.ContractAddress)) ||
+      encode(
+        decode(source as `ak_${string}` | `ct_${string}`),
+        Encoding.ContractAddress,
+      ) !== successor.previousContract
+    )
+      throw new Error('Expected the completed Shorts content migration');
+  } else if (status.import_started !== false || status.reserved_source != null)
     throw new Error('Expected a fresh, active Shorts contract');
 }

@@ -100,7 +100,7 @@ export class ShortsStudioReadService {
         ), events AS (
           SELECT short_id,count(*) FILTER(WHERE action IN ('Liked','PaidLike')) AS likes,
             bool_or(action='Published') AS published,bool_or(action='Withdrawn') AS withdrawn
-          FROM shorts_chain_events WHERE contract=$14 AND beneficiary=$3 AND block_height<=$4
+          FROM shorts_chain_events WHERE contract=ANY($14::text[]) AND beneficiary=$3 AND block_height<=$4
             AND short_id IN (SELECT id FROM owned) GROUP BY short_id
         ), plays AS (
           SELECT short_id,count(*) AS views FROM shorts_measurement_plays
@@ -142,7 +142,10 @@ export class ShortsStudioReadService {
           cursor.position?.id ?? null,
           limit + 1,
           selection?.ids ?? null,
-          this.chain.state.contract,
+          [
+            this.chain.state.contract,
+            this.chain.release.previousContract,
+          ].filter(Boolean),
         ],
       );
       const rows: (StudioRow & { rank: number; at: number; id: string })[] =

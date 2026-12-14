@@ -23,6 +23,7 @@ import { receiptHash } from './shorts-receipts.service';
 
 export interface PublishingDeployment {
   scope: ShortsScope;
+  storage?: { contract: string; sourceHash: string };
   sourceHash: string;
   operator: string;
   policy: PublishingPolicy;
@@ -64,6 +65,7 @@ export class ShortsPublicationBoundaryService {
               ...data,
               ...deployment.scope,
               sourceHash: deployment.sourceHash,
+              ...deployment.storage,
               operator: deployment.operator,
               policy: publishingPolicy(deployment.policy),
             }),

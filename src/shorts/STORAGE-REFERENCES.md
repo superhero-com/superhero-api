@@ -6,8 +6,8 @@ decrypts source manifests to recover references to parts absent from SQL, includ
 accepted uploads. It does not download source video parts or rendered video files.
 
 Source references carry their saved processing profile and accepted byte limit
-through manifest inspection and snapshot comparison. This permits the 96 parts of
-a 100,000,000-byte original while keeping smaller accepted limits in
+through manifest inspection and snapshot comparison. This permits the 287 parts of
+a 300,000,000-byte original while keeping smaller accepted limits in
 force. Two claims for the same manifest with different saved policies are
 validated separately; a policy change during inspection invalidates the scan
 step before any reference rows are committed.
@@ -33,7 +33,7 @@ deployments. The ordinary API and workers do not start it.
    with `npm run build`. Finish a storage inventory for this exact deployment,
    endpoint, region, bucket, prefix and addressing mode.
    Original-media outputs are matched to their declared file name, size and hash
-   before accepting references up to 100,000,000 bytes. Legacy outputs retain the
+   before accepting references up to 300,000,000 bytes. Legacy outputs retain the
    64 MiB ceiling. Reference inspection reads metadata, not the large media files.
 2. Give the command a separate S3 identity with **GetObject only** on the private
    deployment prefix. Do not grant listing, writes, deletion or bucket management.

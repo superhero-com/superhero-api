@@ -147,6 +147,12 @@ export class ShortsService {
       topics: TOPICS,
       operator: policy.operator,
       aci: this.chain.artifact.aci,
+      ...(release.previousContract
+        ? {
+            previousContract: release.previousContract,
+            previousAci: this.chain.previousArtifact.aci,
+          }
+        : {}),
       bytecodeHash: this.chain.artifact.bytecodeHash,
     };
   }

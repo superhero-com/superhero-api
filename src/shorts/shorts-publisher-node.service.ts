@@ -157,7 +157,11 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       callStatic: true,
     });
     assertShortsReleaseConfig(this.config.release, cfg);
-    const policy = shortsContractPolicy(cfg, this.config.release.schemaVersion);
+    const policy = shortsContractPolicy(
+      cfg,
+      this.config.release.schemaVersion,
+      this.config.release.aciHash,
+    );
     if (policy.operator !== this.config.operator)
       throw new Error('Publisher is no longer authorized by the contract');
     const { decodedResult: status } = await this.contract.$call(
@@ -165,7 +169,7 @@ export class ShortsPublisherNodeService implements OnModuleInit {
       [],
       { callStatic: true },
     );
-    assertActiveShortsContract(status);
+    assertActiveShortsContract(status, this.config.release);
     return policy;
   }
   async verify() {

@@ -1,9 +1,9 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import type { ShortsRelease } from './shorts-release';
+import { storageRelease, type ShortsRelease } from './shorts-release';
 import type { ShortsScope } from './shorts-metadata.service';
 
 type Runtime = {
-  release?: Pick<ShortsRelease, 'network' | 'contract'>;
+  release?: Pick<ShortsRelease, 'network' | 'contract' | 'storage'>;
   state?: { contract?: string; sourceHash?: string };
 };
 const bindings = new WeakMap<
@@ -43,9 +43,16 @@ export function shortsRuntimeScope(chain: Runtime): Readonly<ShortsScope> {
   return scope;
 }
 
-export const shortsStorageScope = shortsRuntimeScope;
+export function shortsStorageScope(chain: Runtime): Readonly<ShortsScope> {
+  const current = shortsRuntimeScope(chain);
+  if (!chain.release.storage) return current;
+  const { network, contract } = storageRelease(chain.release as ShortsRelease);
+  return Object.freeze({ network, contract });
+}
 
 export function shortsStorageSourceHash(chain: Runtime): string {
   shortsRuntimeScope(chain);
-  return chain.state.sourceHash;
+  return chain.release.storage
+    ? storageRelease(chain.release as ShortsRelease).sourceHash
+    : chain.state.sourceHash;
 }

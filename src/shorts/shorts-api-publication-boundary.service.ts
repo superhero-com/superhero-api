@@ -18,8 +18,13 @@ export class ShortsApiPublicationBoundaryService extends ShortsPublicationBounda
   }
   async initialize(deployment: PublishingDeployment) {
     await this.journal.initialize(
-      deployment.scope,
-      deployment.sourceHash,
+      deployment.storage
+        ? {
+            network: deployment.scope.network,
+            contract: deployment.storage.contract,
+          }
+        : deployment.scope,
+      deployment.storage?.sourceHash ?? deployment.sourceHash,
       deployment.operator,
       deployment.policy,
     );

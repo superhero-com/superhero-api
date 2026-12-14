@@ -1,3 +1,4 @@
+import { SHORTS_ORIGINAL_HARD_LIMIT } from './shorts-media-file';
 import { ShortsDatabaseService } from './shorts-database.service';
 import {
   Inject,
@@ -137,7 +138,7 @@ export class ShortsPublicationsService {
       !/^[a-zA-Z0-9]{1,120}$/.test(record.cid) ||
       !Number.isSafeInteger(record.bytes) ||
       record.bytes < 1 ||
-      record.bytes > 100000000
+      record.bytes > SHORTS_ORIGINAL_HARD_LIMIT
     )
       throw new BadRequestException('Invalid publication content');
     return {

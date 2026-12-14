@@ -14,17 +14,17 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const MiB = 1048576;
 const scope = { network: 'ae_uat', contract: 'ct_fixture' };
 
-test('100000000-byte originals use bounded parts and retain their identity after admission limits change', async t => {
+test('300000000-byte originals use bounded parts and retain their identity after admission limits change', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'shorts-original-ceiling-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const block = Buffer.alloc(MiB, 37), bytes = 100000000, parts = [], expected = createHash('sha256');
+  const block = Buffer.alloc(MiB, 37), bytes = 300000000, parts = [], expected = createHash('sha256');
   for (let offset = 0; offset < bytes; offset += MiB) {
     const data = block.subarray(0, Math.min(MiB, bytes - offset)); expected.update(data);
     parts.push({ index: parts.length, object: { key: `part-${parts.length}-${'a'.repeat(350)}`, keyId: 'key1', bytes: data.length, sha256: hash(data) } });
   }
   const sha256 = expected.digest('hex');
   const encoded = Buffer.from(JSON.stringify({ version: 1, id: 'large', creator: 'ak_fixture', bytes, sha256, parts }));
-  assert.ok(encoded.length > 32768 && encoded.length < 98304);
+  assert.ok(encoded.length > 98304 && encoded.length < 294912);
   const manifest = { key: 'manifest', keyId: 'key1', bytes: encoded.length, sha256: hash(encoded) };
   let reads = 0, active = 0, peak = 0;
   const reader = new ShortsSourceReaderService({
@@ -39,12 +39,12 @@ test('100000000-byte originals use bounded parts and retain their identity after
   const job = { id: 'large', creator: 'ak_fixture', input: { objectKey: 'manifest', manifest, sha256, bytes, processingProfile: 'original-h264-v1', acceptedMaxBytes: bytes } };
   const path = join(directory, 'source');
   assert.deepEqual(await reader.readToFile(scope, job, path), { path, bytes, sha256 });
-  assert.equal(reads, 96); assert.equal(peak, 1);
+  assert.equal(reads, 287); assert.equal(peak, 1);
   assert.deepEqual(await hashMediaFile(path), { path, bytes, sha256 });
   await assert.rejects(reader.read(scope, job), /bounded file reader/);
   await assert.rejects(reader.manifestParts(scope, { ...job, input: { ...job.input, processingProfile: undefined } }), /accepted upload/);
   await assert.rejects(reader.manifestParts(scope, { ...job, input: { ...job.input, acceptedMaxBytes: bytes - 1 } }), /accepted upload/);
-  assert.equal(reads, 96, 'invalid saved policies never fetch media parts');
+  assert.equal(reads, 287, 'invalid saved policies never fetch media parts');
 });
 
 async function fixture(t, size = 2 * MiB + 137) {
@@ -140,7 +140,7 @@ test('CID calculation rejects truncation, excess bytes, corruption and cancellat
   for (const bytes of [value.subarray(1), Buffer.concat([value, value]), Buffer.alloc(value.length)])
     await assert.rejects(packages.originalStreamCid(input(bytes), identity));
   await assert.rejects(packages.originalStreamCid(input(), identity, AbortSignal.abort()));
-  await assert.rejects(packages.originalStreamCid(input(), { ...identity, bytes: 100000001 }));
+  await assert.rejects(packages.originalStreamCid(input(), { ...identity, bytes: 300000001 }));
   const collect = async stream => { for await (const _ of stream) void _; };
   await assert.rejects(collect(verifiedMediaBytes(input(), { ...identity, sha256: 'invalid' })));
 });
@@ -161,7 +161,7 @@ test('single-file CID matches offline Kubo at chunk and multi-block boundaries',
 });
 
 
-test('streamed original CIDs match Kubo across the file-tree boundary and contract ceiling',
+test('streamed original CIDs match Kubo across the file-tree boundary and upload service ceiling',
   { skip: !process.env.SHORTS_TEST_KUBO_API, timeout: 120000 }, async () => {
     const endpoint = new URL(process.env.SHORTS_TEST_KUBO_API);
     assert.equal(endpoint.protocol, 'http:');
@@ -174,7 +174,7 @@ test('streamed original CIDs match Kubo across the file-tree boundary and contra
         yield block;
       }
     }
-    for (const size of [174 * 262144, 175 * 262144, 100000000]) {
+    for (const size of [174 * 262144, 175 * 262144, 100000000, 300000000]) {
       const digest = createHash('sha256');
       for await (const block of bytes(size)) digest.update(block);
       const expected = await packages.originalStreamCid(bytes(size), { bytes: size, sha256: digest.digest('hex') });

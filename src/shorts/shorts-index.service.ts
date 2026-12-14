@@ -22,11 +22,17 @@ export class ShortsIndexService extends ShortsLedgerService {
   }
 
   contracts() {
-    return [this.chain.contract];
+    return this.chain.previousContract
+      ? [this.chain.contract, this.chain.previousContract]
+      : [this.chain.contract];
   }
 
   schema(contract: string): 1 | 2 {
-    if (contract !== this.chain.release.contract)
+    if (
+      contract !== this.chain.release.contract &&
+      (!this.chain.previousContract ||
+        contract !== this.chain.release.previousContract)
+    )
       throw new Error('Unbound Shorts accounting contract');
     return this.chain.release.schemaVersion;
   }

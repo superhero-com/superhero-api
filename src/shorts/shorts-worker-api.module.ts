@@ -19,7 +19,11 @@ import {
 import { IncomingMessage } from 'node:http';
 import { ShortsDatabaseModule } from './shorts-database.module';
 import { ShortsDatabaseService } from './shorts-database.service';
-import { loadShortsRelease, ShortsRelease } from './shorts-release';
+import {
+  storageRelease,
+  loadShortsRelease,
+  ShortsRelease,
+} from './shorts-release';
 import { ShortsServiceModule } from './shorts-service.module';
 import { ShortsServiceTransport } from './shorts-service-transport';
 import { ShortsAvailabilityService } from './shorts-availability.service';
@@ -63,7 +67,7 @@ export class ShortsApiCoordinator
     }
   }
   private async initialize() {
-    this.release = await loadShortsRelease();
+    this.release = storageRelease(await loadShortsRelease());
     const [{ result }] = await this.db.query(
       'SELECT shorts_api_coordinator($1,$2::jsonb) AS result',
       ['verify', JSON.stringify(this.scope())],

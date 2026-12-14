@@ -92,7 +92,7 @@ export function validateDescriptor(
     original.importProfile !== 'unixfs-file-v1-262144' ||
     !Number.isSafeInteger(value.bytes) ||
     value.bytes! < 1 ||
-    value.bytes! > 100000000 ||
+    value.bytes! > 300000000 ||
     delivery?.version !== 1 ||
     !cidPattern.test(delivery.cid) ||
     !cidPattern.test(delivery.assetsCid) ||

@@ -21,7 +21,7 @@ test('original admission is the default, bounded by both operator and active con
   assert.equal(enabled(50000000).describe(policy, true).maxBytes, 50000000);
   assert.equal(enabled().describe({ maxVideoBytes: 30000000 }, true).maxBytes, 30000000);
   assert.throws(() => enabled().accept({ ...input, bytes: 100000001 }, policy), { status: 400 });
-  for (const value of ['0', '100000001', '256000000', '1e8', '100000000.0', ' 123'])
+  for (const value of ['0', '300000001', '500000000', '1e8', '100000000.0', ' 123'])
     assert.throws(() => shortsUploadPolicyConfig({ SHORTS_ORIGINAL_UPLOAD_MAX_BYTES: value }));
 });
 
@@ -39,7 +39,7 @@ test('caller fields cannot enable a writer; accepted profile and limit survive l
   assert.equal(shortsSourceLimit(accepted), 70000000, 'readers do not consult current flags');
   const records = new ShortsUploadRecordsService({}, {});
   records.validateInput(accepted);
-  for (const changed of [{ bytes: 70000001 }, { processingProfile: undefined }, { acceptedMaxBytes: 100000001 }, { processingProfile: 'unknown' }])
+  for (const changed of [{ bytes: 70000001 }, { processingProfile: undefined }, { acceptedMaxBytes: 300000001 }, { processingProfile: 'unknown' }])
     assert.throws(() => records.validateInput({ ...accepted, ...changed }), { status: 400 });
 });
 
@@ -58,4 +58,14 @@ test('hosted creation and status share the server-selected capability and expose
   assert.equal(session.input, undefined);
   chain.policy = async () => { chain.state.contract = 'ct_changed'; return policy; };
   await assert.rejects(service.create('ak_owner', input));
+});
+
+test('service admission accepts exactly 300 MB, preserves the old limit and rejects one excess byte', () => {
+  const defaults = new ShortsUploadPolicyService(shortsUploadPolicyConfig({}));
+  const current = { maxVideoBytes: 300000000 };
+  const large = { ...input, bytes: 300000000 };
+  assert.equal(defaults.accept(large, current).acceptedMaxBytes, 300000000);
+  assert.throws(() => defaults.accept({ ...large, bytes: 300000001 }, current), { status: 400 });
+  assert.throws(() => defaults.accept(large, policy), { status: 400 });
+  assert.equal(enabled(150000000).describe(current).maxBytes, 150000000);
 });

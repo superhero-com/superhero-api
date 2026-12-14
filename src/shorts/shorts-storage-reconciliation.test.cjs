@@ -51,7 +51,7 @@ test('manifest-only expansion validates ownership and parts without fetching vid
     }
     data=original;const cancelled=new AbortController();cancelled.abort();const before=reads;
     await assert.rejects(reader.manifestParts(scope,job,cancelled.signal));assert.equal(reads,before);
-    await assert.rejects(reader.manifestParts(scope,{...job,input:{...job.input,manifest:{...manifest,bytes:98305}}}));assert.equal(reads,before);
+    await assert.rejects(reader.manifestParts(scope,{...job,input:{...job.input,manifest:{...manifest,bytes:294913}}}));assert.equal(reads,before);
   } finally {validate.onModuleDestroy();}
 });
 
