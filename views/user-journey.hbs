@@ -113,8 +113,31 @@
   .uj-summary { font-size: 0.85rem; color: #334155; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 0.375rem; padding: 0.5rem 0.75rem; margin: 0.25rem 0 0.75rem; }
   .uj-summary strong { color: #0f172a; }
   #uj-graph-card.loading .uj-graph-wrap, #uj-graph-card.loading .uj-paths, #uj-graph-card.loading .uj-summary { opacity: 0.5; }
+  .uj-split { display: flex; flex-direction: column; gap: 0.3rem; min-width: 210px; }
+  .uj-split-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #f1f5f9; }
+  .uj-split-bar i { display: block; height: 100%; }
+  .uj-split-list { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; font-size: 0.75rem; color: #334155; list-style: none; }
+  .uj-split-list b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .uj-legend { white-space: nowrap; }
+  .uj-key { display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 2px; margin-right: 0.3rem; vertical-align: 0; }
+  .k-bounced { background: #f87171; }
+  .k-engaged { background: #f59e0b; }
+  .k-external { background: #6366f1; }
+  .k-newtab { background: #14b8a6; }
+  .k-unknown { background: #cbd5e1; }
+  .uj-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; list-style: none; }
+  .uj-act-page { border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 0.75rem 0.85rem; }
+  .uj-act-page h3 { font-size: 0.9rem; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+  .uj-act-page .meta { font-size: 0.78rem; color: #64748b; margin: 0.15rem 0 0.5rem; }
+  .uj-act-list { list-style: none; display: flex; flex-direction: column; gap: 0.35rem; }
+  .uj-act { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 0.75rem; align-items: center; font-size: 0.82rem; }
+  .uj-act .name { color: #0f172a; }
+  .uj-act .name small { display: block; font-size: 0.7rem; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .uj-act .n { text-align: right; font-variant-numeric: tabular-nums; color: #334155; white-space: nowrap; }
+  .uj-act .uj-track { grid-column: 1 / -1; height: 6px; }
   @media (max-width: 900px) {
     .uj-drops { grid-template-columns: 1fr; }
+    .uj-actions { grid-template-columns: 1fr; }
     .uj-step { grid-template-columns: 1fr auto; grid-template-areas: "label nums" "track track"; row-gap: 0.35rem; }
     .uj-step .label { grid-area: label; }
     .uj-step .nums { grid-area: nums; }
@@ -219,7 +242,7 @@
     <p class="sub" id="uj-pages-sub"></p>
     <div class="uj-table-wrap">
       <table>
-        <caption class="sub" style="text-align:left;caption-side:top;">Sorted by exits. Exit = no next page within the visit window.</caption>
+        <caption class="sub" style="text-align:left;caption-side:top;">Sorted by exits. Exit = no next page within the visit window. How exits ended: <span class="uj-legend"><span class="uj-key k-bounced"></span>Bounced</span> (under 10 s, no scroll, no tap) &middot; <span class="uj-legend"><span class="uj-key k-engaged"></span>Engaged, left</span> &middot; <span class="uj-legend"><span class="uj-key k-external"></span>Other site</span> &middot; <span class="uj-legend"><span class="uj-key k-newtab"></span>New tab</span> (an app page opened in a new tab) &middot; <span class="uj-legend"><span class="uj-key k-unknown"></span>Not recorded</span> (app versions before engagement tracking).</caption>
         <thead>
           <tr>
             <th scope="col">Page</th>
@@ -227,12 +250,19 @@
             <th scope="col" class="num">Sessions</th>
             <th scope="col" class="num">Exits</th>
             <th scope="col" class="num">Exit rate</th>
+            <th scope="col">How exits ended</th>
             <th scope="col">Top next pages</th>
           </tr>
         </thead>
         <tbody id="uj-pages"></tbody>
       </table>
     </div>
+  </section>
+
+  <section class="uj-card" id="uj-actions-card" aria-labelledby="uj-actions-title" hidden>
+    <h2 id="uj-actions-title">What people did here</h2>
+    <p class="sub" id="uj-actions-sub">Clicks and opens recorded on each page, before the next page. % = share of that page's views where it happened at least once. Engaged = 10 s on the page, a scroll past half of it, or a tap.</p>
+    <ol class="uj-actions" id="uj-actions"></ol>
   </section>
 </div>
 
@@ -365,7 +395,7 @@
         list.appendChild(el('li', { class: 'uj-step' + (i === worst ? ' worst' : '') }, [
           el('span', { class: 'label' }, [
             document.createTextNode((i + 1) + '. ' + step.label),
-            el('span', { class: 'ev', text: step.event }),
+            el('span', { class: 'ev', text: (step.events && step.events.length ? step.events : [step.event]).join(' or ') }),
           ]),
           track,
           el('span', { class: 'nums' }, [
@@ -382,7 +412,7 @@
       document.getElementById('uj-pages-sub').textContent =
         'Page views in range, grouped by route pattern. A visit ends after ' + report.visitGapMinutes + ' minutes without another page view.';
       if (!report.pages.length) {
-        body.appendChild(el('tr', {}, [el('td', { colspan: '6', class: 'muted', text: 'No page views in this range.' })]));
+        body.appendChild(el('tr', {}, [el('td', { colspan: '7', class: 'muted', text: 'No page views in this range.' })]));
         return;
       }
       report.pages.forEach(function (p) {
@@ -395,7 +425,109 @@
           el('td', { class: 'num', text: nf.format(p.visitors) }),
           el('td', { class: 'num', text: nf.format(p.exits) }),
           el('td', { class: 'num', text: pct(p.exitRate) }),
+          el('td', {}, [exitSplit(p)]),
           el('td', {}, [next]),
+        ]));
+      });
+    }
+
+    var SPLIT = [
+      { key: 'bounced', cls: 'k-bounced', color: '#f87171', label: 'Bounced' },
+      { key: 'engaged', cls: 'k-engaged', color: '#f59e0b', label: 'Engaged, left' },
+      { key: 'external', cls: 'k-external', color: '#6366f1', label: 'Other site' },
+      { key: 'newTab', cls: 'k-newtab', color: '#14b8a6', label: 'New tab' },
+      { key: 'unknown', cls: 'k-unknown', color: '#cbd5e1', label: 'Not recorded' },
+    ];
+    function exitSplit(p) {
+      var s = p.exitSplit || {};
+      var box = el('div', { class: 'uj-split' });
+      if (!p.exits) { box.appendChild(el('span', { class: 'muted', text: 'no exits' })); return box; }
+      var bar = el('div', { class: 'uj-split-bar', role: 'img' });
+      var list = el('ul', { class: 'uj-split-list' });
+      var spoken = [];
+      SPLIT.forEach(function (k) {
+        var n = s[k.key] || 0;
+        var share = Math.round((n / p.exits) * 1000) / 10;
+        spoken.push(k.label + ' ' + nf.format(n) + ' (' + share + '%)');
+        if (!n) return;
+        var seg = el('i', {});
+        seg.style.width = share + '%';
+        seg.style.background = k.color;
+        bar.appendChild(seg);
+        list.appendChild(el('li', {}, [
+          el('span', { class: 'uj-key ' + k.cls, 'aria-hidden': 'true' }),
+          document.createTextNode(k.label + ' '),
+          el('b', { text: share + '%' }),
+        ]));
+      });
+      bar.setAttribute('aria-label', 'Exits from ' + pageName(p.page) + ': ' + spoken.join(', '));
+      box.appendChild(bar);
+      box.appendChild(list);
+      return box;
+    }
+
+    var ACTION_LABELS = {
+      page_engaged: 'Engaged',
+      outbound_click: 'Went to another site',
+      new_tab_open: 'Opened a page in a new tab',
+      token_tab_feed: 'Opened the Feed tab',
+      token_tab_trade: 'Opened the Trade tab',
+      token_tab_info: 'Opened the Info tab',
+      token_tab_transactions: 'Opened Transactions',
+      token_tab_holders: 'Opened Holders',
+      token_buy_open: 'Started a buy',
+      token_buy_done: 'Bought',
+      token_sell_done: 'Sold',
+      earn_ae_card_click: 'Earn AE: See how to earn',
+      token_share_click: 'Share',
+      post_open: 'Opened a post',
+      post_reply_open: 'Reply',
+      tip_open: 'Opened Tip',
+      tip_sent: 'Tipped',
+      reply_created: 'Replied',
+      post_created: 'Posted',
+      dao_vote_open: 'Opened a DAO vote',
+      governance_vote_done: 'Voted',
+      wallet_connect_open: 'Opened Connect wallet',
+      wallet_connected: 'Wallet connected',
+      profile_edit_open: 'Clicked Edit',
+      claim_account_open: 'Claim account',
+      x_connect_start: 'Connect X',
+    };
+    var TOKEN_PAGE = '/trends/tokens/:tokenName';
+    function renderActions(report) {
+      var list = document.getElementById('uj-actions');
+      list.textContent = '';
+      // Token page first, then the pages that lose the most visits.
+      var pages = report.pages.slice().sort(function (a, b) {
+        return (b.page === TOKEN_PAGE) - (a.page === TOKEN_PAGE) || b.exits - a.exits;
+      }).slice(0, 6);
+      if (!pages.length) {
+        list.appendChild(el('li', { class: 'muted', text: 'No page views in this range.' }));
+        return;
+      }
+      pages.forEach(function (p) {
+        var items = el('ul', { class: 'uj-act-list' });
+        if (!p.actions || !p.actions.length) items.appendChild(el('li', { class: 'muted', text: 'No clicks or opens recorded on this page.' }));
+        (p.actions || []).forEach(function (a) {
+          var bar = el('div', { class: 'uj-bar' });
+          bar.style.width = Math.max(0, Math.min(100, a.pctOfViews || 0)) + '%';
+          items.appendChild(el('li', { class: 'uj-act' }, [
+            el('span', { class: 'name' }, [
+              document.createTextNode(ACTION_LABELS[a.event] || a.event),
+              el('small', { text: a.event }),
+            ]),
+            el('span', { class: 'n', text: pct1(a.pctOfViews) + ' of views \u00b7 ' + nf.format(a.count) + '\u00d7' }),
+            el('div', {
+              class: 'uj-track', role: 'img',
+              'aria-label': (ACTION_LABELS[a.event] || a.event) + ': on ' + pct1(a.pctOfViews) + ' of views, ' + nf.format(a.count) + ' times',
+            }, [bar]),
+          ]));
+        });
+        list.appendChild(el('li', { class: 'uj-act-page' }, [
+          el('h3', { text: pageName(p.page) }),
+          el('p', { class: 'meta', text: nf.format(p.views) + ' views \u00b7 ' + pct(p.exitRate) + ' exits \u00b7 ' + pct1(p.views ? (p.engagedViews / p.views) * 100 : 0) + ' engaged' }),
+          items,
         ]));
       });
     }
@@ -631,13 +763,14 @@
         var funnel = res[0], pages = res[1];
         var empty = !funnel.eventsInRange;
         document.getElementById('uj-empty').hidden = !empty;
-        ['uj-graph-card', 'uj-drops-card', 'uj-funnel-card', 'uj-pages-card'].forEach(function (id) { document.getElementById(id).hidden = empty; });
+        ['uj-graph-card', 'uj-drops-card', 'uj-funnel-card', 'uj-pages-card', 'uj-actions-card'].forEach(function (id) { document.getElementById(id).hidden = empty; });
         setStatus(empty ? '' : nf.format(funnel.eventsInRange) + ' events, ' + funnel.range.start_date + ' to ' + funnel.range.end_date);
         if (empty) return;
         if (graphRange !== r.start + '|' + r.end) loadPaths();
         renderDrops(funnel);
         renderFunnel(funnel);
         renderPages(pages);
+        renderActions(pages);
       }).catch(function (err) {
         if (mine !== seq) return;
         setStatus(err && err.message ? err.message : 'Could not load journey data.', true);
