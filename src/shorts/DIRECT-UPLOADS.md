@@ -145,15 +145,15 @@ capacity or authorize a larger on-chain file limit.
 
 ## Mainnet release selection
 
-Keep the existing release selected until native import is complete. The API and
-publisher select the imported deployment with the same public address.
+Set `AE_NETWORK_ID=ae_mainnet` and use the same `SHORTS_MAINNET_CONTRACT`
+for each API and its own publisher.
 
-```dotenv
-AE_NETWORK_ID=ae_mainnet
-SHORTS_MAINNET_CONTRACT=ct_pR7WYw4aBF83JdQ7VPGXgsiqecbYkpQKSAhCJWoyqRaDyayzA
-```
+| Environment | Contract | Storage |
+| --- | --- | --- |
+| Production | `ct_2ceQCHq7pmwh2hN5Z3Ko6oc1t4qt5iS6DP5ZeYyJFXXBNbTVmm` | Fresh, scoped to this contract |
+| Development | `ct_pR7WYw4aBF83JdQ7VPGXgsiqecbYkpQKSAhCJWoyqRaDyayzA` | Retains the original namespace after import |
 
-Leave the deployment and artifact JSON overrides unset when selecting a bundled
-address. Omit the selector on testnet. The service credentials stay the same.
-The publisher keeps the original instance identity for storage and requires
-an empty pending journal before switching. Its historical records are retained.
+Use a separate service identity, secret and publisher journal per environment.
+Both can use one media origin with routing by signed key ID. Leave the deployment
+and artifact JSON overrides unset when selecting a bundled address. Omit the
+selector on testnet.

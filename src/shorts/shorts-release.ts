@@ -1,3 +1,4 @@
+import production from './releases/mainnet/production.json';
 import successor from './releases/mainnet/successor.json';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -113,6 +114,12 @@ export function shortsRelease(
     throw new Error('Invalid Shorts release manifest');
   const v = value as Record<string, any>;
   const migrated = v.contract === successor.contract;
+  if (v.contract === production.contract) {
+    for (const [key, expected] of Object.entries(production)) {
+      if (v[key] !== expected)
+        throw new Error('Invalid Shorts production identity');
+    }
+  }
   // A manifest cannot redirect storage to an unrelated deployment.
   if (migrated) {
     for (const [key, expected] of Object.entries(successor)) {
