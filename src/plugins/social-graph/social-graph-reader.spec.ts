@@ -22,6 +22,53 @@ const cursor = {
 
 describe('Social graph read boundaries', () => {
   afterEach(() => jest.restoreAllMocks());
+  it('rejects a missing follower only with a positive minimum at the same block', async () => {
+    const account = jest.fn();
+    const dry = jest.fn();
+    const reader = new SocialGraphReader(
+      {
+        getTopHeader: async () => ({ hash: top, height: 10 }),
+        getAccountByPubkeyAndHash: account,
+        protectedDryRunTxs: dry,
+      } as any,
+      identity,
+    );
+    const policy = jest.fn().mockResolvedValue({
+      decodedResult: [{ minimum_balance: 1n }, 3n, null],
+    });
+    (reader as any).contract = Promise.resolve({ get_policy: policy });
+    const check = (action = 'follow') =>
+      reader.precheck(action, 'ak_a', 'ak_b');
+    const missing = {
+      statusCode: 404,
+      response: { parsedBody: { reason: 'Account not found' } },
+    };
+    account.mockRejectedValue(missing);
+    await expect(check()).resolves.toMatchObject({
+      reason: 'LOW_BALANCE',
+      suggested_http_status: 409,
+      gas_used: null,
+    });
+    expect(account).toHaveBeenCalledWith('ak_a', top);
+    expect(policy).toHaveBeenCalledWith({ top, callStatic: true });
+    await expect(check('unfollow')).rejects.toMatchObject({ status: 503 });
+    account.mockRejectedValueOnce({
+      statusCode: 404,
+      message: 'v3/accounts/ak_a/hash/kh_abc error: Account not found',
+    });
+    await expect(check()).resolves.toMatchObject({ reason: 'LOW_BALANCE' });
+    account.mockRejectedValueOnce({
+      statusCode: 404,
+      response: { parsedBody: { reason: 'Block not found' } },
+    });
+    await expect(check()).rejects.toMatchObject({ status: 503 });
+    account.mockRejectedValueOnce({ ...missing, statusCode: 503 });
+    await expect(check()).rejects.toMatchObject({ status: 503 });
+    policy.mockResolvedValue({ decodedResult: [{ minimum_balance: 0n }, 4n] });
+    await expect(check()).rejects.toMatchObject({ status: 503 });
+    expect(dry).not.toHaveBeenCalled();
+  });
+
   it('refreshes adjustable policy while pinning every component to one block and keeping integers exact', async () => {
     const amount = 2n ** 100n;
     const config = {
