@@ -7,9 +7,20 @@ import {
   JOURNEY_LIMITS,
   JourneyFunnel,
   PAGE_VIEW_EVENTS,
+  PASSIVE_EVENTS,
   stepEvents,
 } from './journey.constants';
-import { JourneyRange } from './journey-range';
+import { JourneyRange, previousJourneyRange } from './journey-range';
+import {
+  buildInsights,
+  INSIGHT_PAGES_SQL,
+  InsightFunnel,
+  InsightInput,
+  InsightsReport,
+  toInsightPageRow,
+} from './journey-insights';
+import { LIVE_SQL, LiveReport, liveParams, toLiveReport } from './journey-live';
+import { JourneyEventRow } from './journey-payload';
 import {
   buildPathGraph,
   buildPathSql,
@@ -397,18 +408,14 @@ export class JourneyQueryService {
     return Number(rows?.[0]?.count ?? 0);
   }
 
-  async getFunnel(
+  private async funnelCounts(
     funnel: JourneyFunnel,
     range: JourneyRange,
-  ): Promise<FunnelReport> {
-    const [rows, eventsInRange] = await Promise.all([
-      this.dataSource.query(buildFunnelSql(funnel.steps.length), [
-        range.from,
-        range.to,
-        ...funnel.steps.map((step) => stepEvents(step)),
-      ]),
-      this.countEvents(range),
-    ]);
+  ): Promise<{ counts: number[]; medians: (number | null)[] }> {
+    const rows = await this.dataSource.query(
+      buildFunnelSql(funnel.steps.length),
+      [range.from, range.to, ...funnel.steps.map((step) => stepEvents(step))],
+    );
     const counts = funnel.steps.map(() => 0);
     const medians: (number | null)[] = funnel.steps.map(() => null);
     for (const row of rows as {
@@ -423,6 +430,17 @@ export class JourneyQueryService {
           ? null
           : Number(row.median_seconds);
     }
+    return { counts, medians };
+  }
+
+  async getFunnel(
+    funnel: JourneyFunnel,
+    range: JourneyRange,
+  ): Promise<FunnelReport> {
+    const [{ counts, medians }, eventsInRange] = await Promise.all([
+      this.funnelCounts(funnel, range),
+      this.countEvents(range),
+    ]);
     const { steps, topDropOffs } = buildFunnelSteps(funnel, counts, medians);
     return {
       funnel: { id: funnel.id, label: funnel.label },
@@ -485,6 +503,63 @@ export class JourneyQueryService {
       range: { start_date: range.start_date, end_date: range.end_date },
       visitGapMinutes: JOURNEY_LIMITS.VISIT_GAP_MINUTES,
       pages: (rows as any[]).map((row) => toPageFlowRow(row)),
+    };
+  }
+
+  /**
+   * "Right now": the last hour, stored rows plus the rows still waiting in the
+   * ingest buffer. Counts and route patterns only.
+   */
+  async getLive(
+    buffered: JourneyEventRow[],
+    now: Date = new Date(),
+  ): Promise<LiveReport> {
+    const [row] = await this.dataSource.query(
+      LIVE_SQL,
+      liveParams(now, buffered),
+    );
+    return toLiveReport(row, now);
+  }
+
+  private async insightInput(range: JourneyRange): Promise<InsightInput> {
+    // One funnel at a time: up to 180 days each, no need to hold six
+    // connections for one dashboard card.
+    const funnels: InsightFunnel[] = [];
+    for (const funnel of JOURNEY_FUNNELS) {
+      const { counts, medians } = await this.funnelCounts(funnel, range);
+      funnels.push({
+        id: funnel.id,
+        label: funnel.label,
+        steps: buildFunnelSteps(funnel, counts, medians).steps,
+      });
+    }
+    const rows = await this.dataSource.query(INSIGHT_PAGES_SQL, [
+      range.from,
+      range.to,
+      JOURNEY_LIMITS.VISIT_GAP_MINUTES,
+      PASSIVE_EVENTS,
+      JOURNEY_LIMITS.INSIGHT_MIN_SAMPLE,
+      PAGE_FLOW_LIMIT,
+    ]);
+    return { funnels, pages: (rows as any[]).map((r) => toInsightPageRow(r)) };
+  }
+
+  /** "What to fix": ranked findings, each against the previous period. */
+  async getInsights(range: JourneyRange): Promise<InsightsReport> {
+    const previous = previousJourneyRange(range);
+    const current = await this.insightInput(range);
+    const before = await this.insightInput(previous);
+    const days = Math.round(
+      (range.to.getTime() - range.from.getTime()) / 86400000,
+    );
+    return {
+      range: { start_date: range.start_date, end_date: range.end_date },
+      previous: {
+        start_date: previous.start_date,
+        end_date: previous.end_date,
+      },
+      minSample: JOURNEY_LIMITS.INSIGHT_MIN_SAMPLE,
+      ...buildInsights(current, before, days),
     };
   }
 }
