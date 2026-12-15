@@ -32,6 +32,21 @@ export function decimal(value: unknown): string {
   return text;
 }
 
+// The SDK formats node errors as "<path> error: <reason>". A 404 on this
+// endpoint can also mean the supplied block is missing.
+function missingGraphAccount(error: unknown): boolean {
+  const e = error as {
+    statusCode?: number;
+    response?: { parsedBody?: { reason?: string } };
+    details?: { reason?: string };
+    message?: string;
+  };
+  if (e?.statusCode !== 404) return false;
+  const reason = e.response?.parsedBody?.reason ?? e.details?.reason;
+  if (reason != null) return reason === 'Account not found';
+  return /(?:^|error: )Account not found(?: \(\d+\))?$/.test(e.message ?? '');
+}
+
 export function encodeGraphCursor(cursor: GraphCursor): string {
   return Buffer.from(JSON.stringify(cursor)).toString('base64url');
 }
@@ -230,7 +245,28 @@ export class SocialGraphReader {
     const policy = await c.get_policy({ top: block.hash, callStatic: true });
     // Do not use SDK $call here: it funds the caller during dry-run. A call request
     // retains the real caller balance and has no signer or broadcast path.
-    const account = await this.node.getAccountByPubkeyAndHash(from, block.hash);
+    let account: Awaited<ReturnType<Node['getAccountByPubkeyAndHash']>>;
+    try {
+      account = await this.node.getAccountByPubkeyAndHash(from, block.hash);
+    } catch (error) {
+      if (
+        action !== 'follow' ||
+        !missingGraphAccount(error) ||
+        BigInt(decimal(policy.decodedResult[0].minimum_balance)) === 0n
+      )
+        throw error;
+      return {
+        ...this.identity,
+        block_hash: block.hash,
+        height: decimal(block.height),
+        advisory: true,
+        simulation: 'rejected',
+        reason: 'LOW_BALANCE',
+        suggested_http_status: 409,
+        config_version: decimal(policy.decodedResult[1]),
+        gas_used: null,
+      };
+    }
     if (account.kind === 'generalized')
       throw new ServiceUnavailableException(
         'Generalized-account precheck requires wallet authentication context',
