@@ -466,6 +466,13 @@ describe('RoomStateService', () => {
 
   describe('an already-deleted community stays a no-op', () => {
     const cases: [string, (h: Harness) => void][] = [
+      [
+        'factory and management reads would succeed',
+        (h) => {
+          h.setManagement(MGMT);
+          h.setState(communityState());
+        },
+      ],
       ['factory returns nothing', (h) => h.setManagement(undefined)],
       ['factory has no entry', (h) => h.failFactory(noCommunity())],
       ['factory read fails', (h) => h.failFactory(nodeDown())],

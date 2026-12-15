@@ -8,6 +8,7 @@ import { Token } from '@/tokens/entities/token.entity';
 import { NotificationService } from '@/notifications/core/notification.service';
 import { DeviceService } from '@/notifications/services/device.service';
 import { RoomMembershipEvent } from '../entities/room-membership-event.entity';
+import { findConfirmedNotificationRoom } from '../notifications/notification-room';
 import { RoomMembershipNotification } from '../notifications/room-membership.notification';
 import { RoomPreferencesService } from '../services/room-preferences.service';
 import { ROOM_NOTIFY_QUEUE, type RoomNotifyJob } from './room-notify.types';
@@ -24,7 +25,7 @@ import { ROOM_NOTIFY_QUEUE, type RoomNotifyJob } from './room-notify.types';
  *      (`room_notification_preference.muted=true` for `(address, saleAddress)`) OR
  *      the type-level `room-membership` mute-all is off
  *      (`NotificationPreferencesService.isEnabled` via {@link RoomPreferencesService});
- *   3. resolves the room symbol (best-effort) for nicer copy;
+ *   3. verifies confirmation for grants and resolves the room symbol;
  *   4. dispatches via {@link NotificationService} (which re-applies its own
  *      type-level chokepoint independently).
  *
@@ -76,8 +77,19 @@ export class RoomNotifyProcessor {
       return;
     }
 
-    // (3) Best-effort room label for copy (re-queried, never trust a stale event).
-    const symbol = await this.resolveSymbol(saleAddress);
+    let symbol: string | undefined;
+    if (change === 'removed') {
+      symbol = await this.resolveSymbol(saleAddress);
+    } else {
+      const room = await findConfirmedNotificationRoom(
+        this.tokenRepo,
+        saleAddress,
+      );
+      if (!room) {
+        return;
+      }
+      symbol = room.symbol;
+    }
 
     // (4) Dispatch (NotificationService re-applies the type-level chokepoint).
     const outcome = await this.notifications.send(

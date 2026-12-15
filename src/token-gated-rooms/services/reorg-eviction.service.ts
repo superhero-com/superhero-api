@@ -8,6 +8,7 @@ import { Token } from '@/tokens/entities/token.entity';
 import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
 import tgrConfig from '../config/tgr.config';
 import { RoomMembership } from '../entities/room-membership.entity';
+import { removalNeedsNoPublish } from '../enums/nostr-room-state.enum';
 import { groupIdFor } from '../nostr/group-id';
 import { removeUser } from '../nostr/nip29';
 import { publishNip29JobOptions } from '../queues/publish-nip29.job-options';
@@ -22,6 +23,11 @@ import { RoomAdminsService } from './room-admins.service';
  * gate (`flushDueEvictions`) — req §6/§7.
  */
 const SYNC_STATE_ID = 'global';
+
+interface EvictionTarget {
+  groupId: string;
+  removalNeedsNoPublish: boolean;
+}
 
 /**
  * Reorg-gated membership eviction (Task 11, plan §6.5). Splits the eviction of a
@@ -207,9 +213,10 @@ export class ReorgEvictionService {
    * each due row:
    *   - if it is `eligible=true` again (a follow-up reorg restored it) → CANCEL:
    *     clear `held_until_height`, leave `relay_state` (`added`), publish nothing;
-   *   - else enqueue `9001` `removeUser` via `worker:publish-nip29`, flip the row
-   *     to `pending_remove`, and clear `held_until_height`. The ACK seam (Task 10
-   *     `onPublishAck`) then drives `pending_remove → removed`.
+   *   - else flip the row to `pending_remove`, clear `held_until_height`, and
+   *     enqueue `9001` `removeUser` via `worker:publish-nip29`. The ACK seam (Task
+   *     10 `onPublishAck`) then drives `pending_remove → removed`. A room that
+   *     {@link removalNeedsNoPublish} gets no `9001`.
    *
    * The depth gate is enforced by the `held_until_height <= currentHeight`
    * predicate: a removal whose hold has NOT passed is simply not selected (req §7).
@@ -236,7 +243,7 @@ export class ReorgEvictionService {
     let cursorId = 0;
     let published = 0;
     let cancelled = 0;
-    const groupIds = new Map<string, string>();
+    const rooms = new Map<string, EvictionTarget>();
 
     for (;;) {
       const due = await this.membershipRepo
@@ -294,20 +301,20 @@ export class ReorgEvictionService {
             continue;
           }
 
-          const groupId = await this.resolveGroupId(
-            fresh.sale_address,
-            groupIds,
-          );
-          await this.enqueueRemove(
-            groupId,
-            fresh.sale_address,
-            fresh.member_pubkey,
-          );
-          // Flip to pending_remove + clear the hold so it is not re-flushed; the
-          // Task 10 ACK seam drives pending_remove → removed on the relay ACK.
+          const room = await this.resolveRoom(fresh.sale_address, rooms);
+          // Before queueing: the publish worker drops a 9001 for a held row. If
+          // queueing fails, membership-sync's scan sends the pending_remove.
           await this.membershipRepo.update(
             { id: fresh.id },
             { relay_state: 'pending_remove', held_until_height: null },
+          );
+          if (room.removalNeedsNoPublish) {
+            continue; // membership-sync's scan records it as removed
+          }
+          await this.enqueueRemove(
+            room.groupId,
+            fresh.sale_address,
+            fresh.member_pubkey,
           );
           published += 1;
         } catch (error: any) {
@@ -334,11 +341,11 @@ export class ReorgEvictionService {
 
   // ── helpers ─────────────────────────────────────────────────────────────────
 
-  /** Resolve + memoize the NIP-29 group id for a sale (D3 verbatim). */
-  private async resolveGroupId(
+  /** Resolve + memoize a sale's NIP-29 group id (D3 verbatim) and room state. */
+  private async resolveRoom(
     saleAddress: string,
-    cache: Map<string, string>,
-  ): Promise<string> {
+    cache: Map<string, EvictionTarget>,
+  ): Promise<EvictionTarget> {
     const cached = cache.get(saleAddress);
     if (cached) {
       return cached;
@@ -346,12 +353,15 @@ export class ReorgEvictionService {
     const token = await this.tokenRepo.findOne({
       where: { sale_address: saleAddress },
     });
-    const groupId = groupIdFor({
-      sale_address: saleAddress,
-      nostr_group_id: token?.nostr_group_id,
-    });
-    cache.set(saleAddress, groupId);
-    return groupId;
+    const room = {
+      groupId: groupIdFor({
+        sale_address: saleAddress,
+        nostr_group_id: token?.nostr_group_id,
+      }),
+      removalNeedsNoPublish: removalNeedsNoPublish(token),
+    };
+    cache.set(saleAddress, room);
+    return room;
   }
 
   /** Enqueue one `9001` remove-user onto `worker:publish-nip29` (Task 07 path). */

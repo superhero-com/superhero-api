@@ -18,6 +18,8 @@ import {
   TGR_COMMUNITY_UPSERTED,
   TGR_ELIGIBILITY_CHANGED,
   TGR_LINK_CHANGED,
+  TGR_ROOM_CREATED,
+  TgrRoomCreatedPayload,
   TgrBalanceChangedPayload,
   TgrCommunityUpsertedPayload,
   TgrEligibilityChangedPayload,
@@ -151,6 +153,12 @@ export class EligibilityService {
         error,
       );
     }
+  }
+
+  @OnEvent(TGR_ROOM_CREATED, { async: true, promisify: true })
+  async onRoomCreated(payload: TgrRoomCreatedPayload): Promise<void> {
+    // The initial holder seed may have been interrupted while creation was pending.
+    if (payload?.reseed) await this.onCommunityUpserted(payload);
   }
 
   /**

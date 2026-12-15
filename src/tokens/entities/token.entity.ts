@@ -239,8 +239,9 @@ export class Token {
    * `nostr_room_state` machine (plan §4.7):
    *   none → pending → created; pending → failed; failed → pending (retry, capped
    *   backoff); pending stale >24h w/o ACK → re-publish (stays pending); relay
-   *   `"Group already exists"` → created; community deleted → deleted (TERMINAL,
-   *   relay blocks recreate of a 9008-deleted id).
+   *   `"Group already exists"` for our own group → created; a group that can never
+   *   be ours → blocked (until ops clears it); community deleted → deleted
+   *   (TERMINAL, relay blocks recreate of a 9008-deleted id).
    * Transition enforcement is Task 09 — see
    * `@/token-gated-rooms/enums/nostr-room-state.enum`.
    */
@@ -256,8 +257,8 @@ export class Token {
 
   /**
    * The NIP-29 group id (= `sale_address`) once the room is CONFIRMED created on
-   * the relay; NULL = no room yet. Source of truth for the provisioning cron
-   * (`room_id IS NULL` ⟺ not yet created). Set on the `9007` ok ACK
+   * the relay; NULL = no room yet, or a `blocked` one. The provisioning cron
+   * selects `room_id IS NULL` minus `blocked`. Set on the `9007` ok ACK
    * (`RoomBackfillService.onPublishAck`), the same place `has_nostr_room`/
    * `nostr_room_created_at` are stamped. Indexed (partial, `WHERE room_id IS NULL`)
    * for the roomless-token selection.

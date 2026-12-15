@@ -640,6 +640,27 @@ describe('EligibilityService.recomputeRoom (cursor batching, mocked QB)', () => 
 });
 
 describe('EligibilityService.recomputeRoomFromHolders (seed, batched reads)', () => {
+  it('retries an interrupted seed on verified provisioning retry only', async () => {
+    const service = new EligibilityService(
+      null,
+      null,
+      null,
+      null,
+      new EventEmitter2(),
+      {} as any,
+    );
+    const seed = jest
+      .spyOn(service, 'recomputeRoomFromHolders')
+      .mockRejectedValueOnce(new Error('seed interrupted'))
+      .mockResolvedValue(1);
+    const saleAddress = 'ct_sale';
+    await service.onCommunityUpserted({ saleAddress });
+    await service.onRoomCreated({ saleAddress });
+    expect(seed).toHaveBeenCalledTimes(1);
+    await service.onRoomCreated({ saleAddress, reseed: true });
+    expect(seed).toHaveBeenCalledTimes(2);
+  });
+
   it('seeds members from the holder ledger with NO per-member token_balance/membership reads', async () => {
     const room = makeRoom(); // threshold 1000
     const communityRoomRepo = { findOne: jest.fn().mockResolvedValue(room) };

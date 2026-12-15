@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { PublishRoomStore } from '../queues/publish-room.store';
 import { DataSource, Repository } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SchedulerRegistry } from '@nestjs/schedule';
@@ -119,6 +120,7 @@ d('MembershipSyncService (integration)', () => {
   }, 60_000);
 
   beforeEach(async () => {
+    await ds.getRepository(RoomMembershipEvent).clear();
     await membershipRepo.clear();
     await roomRepo.clear();
     await tokenRepo.clear();
@@ -148,7 +150,6 @@ d('MembershipSyncService (integration)', () => {
         reconcileIntervalSec: 600,
       } as any,
       { isHealthy: () => true } as any,
-      undefined, // groupMissing (optional)
       membershipAccess,
     );
   });
@@ -198,6 +199,90 @@ d('MembershipSyncService (integration)', () => {
       }),
     );
   }
+
+  it('guards removals from a retired key that is held or in use again', async () => {
+    await seedCreatedRoom();
+    const rooms = new PublishRoomStore(tokenRepo);
+    expect(await rooms.load(SALE, PUBKEY)).toMatchObject({
+      nostr_room_state: 'created',
+      sale_address: SALE,
+      deleted: false,
+    });
+    const row = await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        role: 'member',
+        eligible: false,
+        relay_state: 'pending_remove',
+        held_until_height: 123,
+      }),
+    );
+    expect(await rooms.load(SALE, PUBKEY)).toBeUndefined();
+    await membershipRepo.update(row.id, { held_until_height: null });
+    expect(await rooms.load(SALE, PUBKEY)).toBeDefined();
+    await membershipRepo.update(row.id, {
+      eligible: true,
+      relay_state: 'pending_add',
+    });
+    expect(await rooms.load(SALE, PUBKEY)).toBeUndefined();
+  });
+
+  it('never grants from a late add ACK after invalidation or recreation', async () => {
+    await seedCreatedRoom();
+    const row = await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        role: 'member',
+        eligible: true,
+        relay_state: 'pending_add',
+      }),
+    );
+    const createdAt = new Date('2026-12-01T00:00:00.000Z');
+    const ackFrom = (roomCreatedAt: Date) =>
+      service.onPublishAck({
+        saleAddress: SALE,
+        pubkey: PUBKEY,
+        kind: NIP29_KIND.PUT_USER,
+        ok: true,
+        roomCreatedAt,
+      });
+    const expectNoGrant = async () => {
+      expect(
+        await membershipRepo.findOneByOrFail({ id: row.id }),
+      ).toMatchObject({ relay_state: 'pending_add', access_state: 'none' });
+    };
+
+    // The ACK matches the room's creation time, but the room is not confirmed.
+    for (const nostr_room_state of ['pending', 'failed', 'blocked'] as const) {
+      await tokenRepo.update(
+        { sale_address: SALE },
+        { nostr_room_state, nostr_room_created_at: createdAt },
+      );
+      await ackFrom(createdAt);
+      await expectNoGrant();
+    }
+    // Confirmed again, but by a later creation than the ACK's.
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'created', nostr_room_created_at: createdAt },
+    );
+    await ackFrom(new Date(createdAt.getTime() - 60_000));
+    await expectNoGrant();
+    expect(
+      await ds
+        .getRepository(RoomMembershipEvent)
+        .countBy({ sale_address: SALE }),
+    ).toBe(0);
+
+    await ackFrom(createdAt);
+    expect(
+      (await membershipRepo.findOneByOrFail({ id: row.id })).access_state,
+    ).toBe('granted');
+  });
 
   it('eligibility flip → 9000 enqueued, ACK → relay_state=added + last_published_at + emits', async () => {
     await seedCreatedRoom();
@@ -353,6 +438,102 @@ d('MembershipSyncService (integration)', () => {
       .map((c) => c[0].template.kind)
       .sort();
     expect(kinds).toEqual([NIP29_KIND.PUT_USER, NIP29_KIND.REMOVE_USER].sort());
+  });
+
+  it('scan in a blocked room: removes without a 9001, revokes access once, holds adds', async () => {
+    await seedCreatedRoom();
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'blocked', has_nostr_room: false, room_id: null },
+    );
+    await membershipRepo.save([
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: 'ak_gone',
+        member_pubkey: 'c'.repeat(64),
+        role: 'member',
+        eligible: false,
+        relay_state: 'pending_remove',
+        access_state: 'granted',
+      }),
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: 'ak_new',
+        member_pubkey: 'b'.repeat(64),
+        role: 'member',
+        eligible: true,
+        relay_state: 'pending_add',
+      }),
+    ]);
+    const row = (member: string) =>
+      membershipRepo.findOneByOrFail({
+        sale_address: SALE,
+        member_address: member,
+      });
+
+    expect(await service.scanAndPublishPending()).toBe(0);
+    const removed = await row('ak_gone');
+    expect(removed.relay_state).toBe('removed');
+    expect(removed.pending_revoke_since).toBeInstanceOf(Date);
+    expect(removed.pending_revoke_reason).toBe('eligibility_lost');
+
+    expect(await service.scanAndPublishPending()).toBe(0);
+    expect((await row('ak_gone')).pending_revoke_since).toEqual(
+      removed.pending_revoke_since,
+    );
+    expect((await row('ak_new')).relay_state).toBe('pending_add');
+    expect(publishQueue.add).not.toHaveBeenCalled();
+
+    const finalizer = new MembershipAccessService(
+      membershipRepo,
+      ds.getRepository(RoomMembershipEvent),
+      emitter,
+      { accessRevokeGraceSec: 0 } as any,
+    );
+    expect(await finalizer.finalizeDueRevokes()).toEqual({
+      revoked: 1,
+      cancelled: 0,
+    });
+    const events = await ds
+      .getRepository(RoomMembershipEvent)
+      .findBy({ sale_address: SALE, member_address: 'ak_gone' });
+    expect(events.map((e) => e.event)).toEqual(['access_revoked']);
+  });
+
+  it('scan settles a sale in a never-created room, and holds one in a room that went missing', async () => {
+    await seedCreatedRoom();
+    await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        role: 'member',
+        eligible: false,
+        relay_state: 'pending_remove',
+      }),
+    );
+    const state = async () =>
+      (await membershipRepo.findOneByOrFail({ sale_address: SALE }))
+        .relay_state;
+
+    await tokenRepo.update(
+      { sale_address: SALE },
+      {
+        nostr_room_state: 'pending',
+        nostr_room_created_at: new Date(),
+        has_nostr_room: false,
+      },
+    );
+    expect(await service.scanAndPublishPending()).toBe(0);
+    expect(await state()).toBe('pending_remove');
+
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_created_at: null },
+    );
+    expect(await service.scanAndPublishPending()).toBe(0);
+    expect(await state()).toBe('removed');
+    expect(publishQueue.add).not.toHaveBeenCalled();
   });
 
   it('onRoomCreated drains all pending members of the now-created room', async () => {

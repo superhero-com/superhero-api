@@ -9,7 +9,8 @@ import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from '../entities/community-room.entity';
 import { RoomStateService } from './room-state.service';
 import { CommunityRoomBackfillService } from './community-room-backfill.service';
-import { TGR_COMMUNITY_UPSERTED } from '../events';
+import { TGR_COMMUNITY_UPSERTED, TGR_ROOM_RETRY_REQUESTED } from '../events';
+import { RoomBackfillService } from './room-backfill.service';
 
 /**
  * DB integration (Task 04; harness pattern mirrors Task 02 /
@@ -30,7 +31,8 @@ import { TGR_COMMUNITY_UPSERTED } from '../events';
  *  - re-running over synced rooms is idempotent (no events);
  *  - a simulated management change re-reads + updates the row and re-emits
  *    `tgr.community.upserted` with the diff;
- *  - raw thresholds round-trip through numeric without precision loss.
+ *  - raw thresholds round-trip through numeric without precision loss;
+ *  - the roomless-token provisioning cron skips `blocked` rooms.
  *
  * Requires the local Postgres (`DB_HOST`); auto-skips otherwise so unit-only runs
  * stay green.
@@ -98,6 +100,9 @@ d('Community-room state indexer (integration)', () => {
 
     tokenRepo = ds.getRepository(Token);
     roomRepo = ds.getRepository(CommunityRoom);
+  }, 60_000);
+
+  beforeEach(async () => {
     emitter = new EventEmitter2();
     roomState = new RoomStateService(
       roomRepo,
@@ -114,9 +119,6 @@ d('Community-room state indexer (integration)', () => {
       { backfillBatchSize: 1, roomProvisionBatchSize: 500 } as any, // tiny batches exercise resumability
       { isHealthy: () => true } as any,
     );
-  }, 60_000);
-
-  beforeEach(async () => {
     await roomRepo.clear();
     await tokenRepo.clear();
 
@@ -279,5 +281,108 @@ d('Community-room state indexer (integration)', () => {
     });
     expect(row.min_token_threshold).toBeInstanceOf(BigNumber);
     expect(row.min_token_threshold.toFixed()).toBe(huge);
+  });
+
+  it('provisions a lower-ranked room in batches of one and retries the unreadable creator until recovery', async () => {
+    await tokenRepo.update(SALE_COMMUNITY, {
+      market_cap: new BigNumber(1000),
+      holders_count: 2,
+    });
+    await tokenRepo.update(SALE_TG, {
+      market_cap: new BigNumber(100),
+      holders_count: 2,
+    });
+    const publish = jest.fn();
+    const rooms = new RoomBackfillService(
+      tokenRepo,
+      roomRepo,
+      null,
+      { add: publish } as any,
+      null,
+      emitter,
+      {
+        nostrRelayUrl: 'ws://relay',
+        nostrBotNsec: 'nsec1test',
+        publishMaxRetries: 0,
+      } as any,
+    );
+    const changed = jest.fn();
+    const retry = jest.fn();
+    emitter.on(TGR_COMMUNITY_UPSERTED, changed);
+    emitter.on(TGR_ROOM_RETRY_REQUESTED, retry);
+
+    const tick = async (saleAddress: string, ok: boolean) => {
+      changed.mockClear();
+      retry.mockClear();
+      publish.mockClear();
+      expect(await backfill.provisionRoomlessTokens(1)).toBe(1);
+      const events = [...changed.mock.calls, ...retry.mock.calls];
+      expect(events).toHaveLength(1);
+      expect(events[0][0].saleAddress).toBe(saleAddress);
+      await rooms.onCommunityUpserted(events[0][0]);
+      expect(publish).toHaveBeenCalledTimes(1);
+      await rooms.onPublishAck({ saleAddress, kind: 9007, ok });
+    };
+
+    await tick(SALE_COMMUNITY, false);
+    await tick(SALE_COMMUNITY, false);
+    expect(changed).not.toHaveBeenCalled();
+    await tick(SALE_TG, true);
+    expect(
+      (await tokenRepo.findOneByOrFail({ sale_address: SALE_TG })).room_id,
+    ).toBe(SALE_TG);
+    await tick(SALE_COMMUNITY, true);
+    expect(changed).not.toHaveBeenCalled();
+    expect(
+      (await tokenRepo.findOneByOrFail({ sale_address: SALE_COMMUNITY }))
+        .room_id,
+    ).toBe(SALE_COMMUNITY);
+    expect(await backfill.provisionRoomlessTokens(1)).toBe(0);
+  });
+
+  it('cycles through pending and failed rooms when all need retries', async () => {
+    await tokenRepo.update(SALE_COMMUNITY, {
+      market_cap: new BigNumber(1000),
+      holders_count: 2,
+      nostr_room_state: 'failed',
+    });
+    await tokenRepo.update(SALE_TG, {
+      market_cap: new BigNumber(100),
+      holders_count: 2,
+      nostr_room_state: 'pending',
+    });
+    await backfill.run();
+    const retries: string[] = [];
+    emitter.on(TGR_ROOM_RETRY_REQUESTED, ({ saleAddress }) =>
+      retries.push(saleAddress),
+    );
+    for (let i = 0; i < 3; i++) await backfill.provisionRoomlessTokens(1);
+    expect(retries).toEqual([SALE_COMMUNITY, SALE_TG, SALE_COMMUNITY]);
+  });
+
+  it('the provisioning cron skips a blocked room', async () => {
+    for (const sale of [SALE_COMMUNITY, SALE_TG]) {
+      await tokenRepo.update(
+        { sale_address: sale },
+        { market_cap: new BigNumber(1000), holders_count: 2 },
+      );
+    }
+    await tokenRepo.update(
+      { sale_address: SALE_TG },
+      { nostr_room_state: 'blocked' },
+    );
+    const upsert = jest.spyOn(roomState, 'readAndUpsertRoomState');
+
+    try {
+      expect(await backfill.provisionRoomlessTokens(500)).toBe(1);
+      expect(upsert.mock.calls.map(([t]) => t.sale_address)).toEqual([
+        SALE_COMMUNITY,
+      ]);
+      await roomRepo.update(SALE_COMMUNITY, { deleted: true });
+      expect(await backfill.provisionRoomlessTokens(500)).toBe(0);
+      expect(upsert).toHaveBeenCalledTimes(1);
+    } finally {
+      upsert.mockRestore();
+    }
   });
 });

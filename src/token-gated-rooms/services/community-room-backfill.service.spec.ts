@@ -1,10 +1,11 @@
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EVENT_LISTENER_METADATA, EventEmitter2 } from '@nestjs/event-emitter';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import {
   CommunityRoomBackfillService,
   ROOM_PROVISION_SCAN_JOB,
 } from './community-room-backfill.service';
-import { TGR_COMMUNITY_UPSERTED } from '../events';
+import { TGR_COMMUNITY_UPSERTED, TGR_ROOM_RETRY_REQUESTED } from '../events';
+import { RoomBackfillService } from './room-backfill.service';
 import type { Token } from '@/tokens/entities/token.entity';
 import type { RelayWriter } from '../nostr/relay-writer.contract';
 
@@ -55,6 +56,7 @@ describe('CommunityRoomBackfillService', () => {
       andWhere: jest.fn(() => qb),
       orderBy: jest.fn(() => qb),
       addOrderBy: jest.fn(() => qb),
+      setParameter: jest.fn(() => qb),
       limit: jest.fn(() => qb),
       getMany: jest.fn(async () => batches[call++] ?? []),
       getCount: jest.fn(async () => 0),
@@ -192,6 +194,19 @@ describe('CommunityRoomBackfillService', () => {
 
   // ── roomless-token provisioning cron (room_id source-of-truth) ──────────────
   describe('provisionRoomlessTokens', () => {
+    it('routes both retries and community changes to the relay room creator', () => {
+      const listeners = Reflect.getMetadata(
+        EVENT_LISTENER_METADATA,
+        RoomBackfillService.prototype.onCommunityUpserted,
+      );
+      expect(listeners).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ event: TGR_ROOM_RETRY_REQUESTED }),
+          expect.objectContaining({ event: TGR_COMMUNITY_UPSERTED }),
+        ]),
+      );
+    });
+
     it('does not lose a readiness event while an interrupted scan is unwinding', async () => {
       const h = makeHarness(undefined, { relayConfigured: true });
       h.relay.isHealthy.mockReturnValue(false);
@@ -257,6 +272,11 @@ describe('CommunityRoomBackfillService', () => {
       await h.service.onRelayReady();
       expect(h.upsert).toHaveBeenCalledTimes(2);
       expect(h.upsert).toHaveBeenLastCalledWith(second);
+      expect(h.qb.orderBy).toHaveBeenLastCalledWith(
+        expect.stringContaining('token.market_cap'),
+        'DESC',
+        'NULLS FIRST',
+      );
     });
 
     it('does not restart deferred provisioning after shutdown', async () => {
@@ -329,8 +349,34 @@ describe('CommunityRoomBackfillService', () => {
           'token.holders_count >= 2',
         ]),
       );
-      expect(h.qb.orderBy).toHaveBeenCalledWith('token.market_cap', 'DESC');
+      expect(h.qb.orderBy).toHaveBeenCalledWith(
+        expect.stringContaining('token.market_cap'),
+        'DESC',
+        'NULLS LAST',
+      );
       expect(h.qb.limit).toHaveBeenCalledWith(100);
+    });
+
+    it('rotates pending and failed rooms past a failed read without reseeding unchanged holders', async () => {
+      const h = makeHarness(async () => ({ emitted: false }));
+      h.upsert.mockRejectedValueOnce(new Error('get_state reverted'));
+      h.setBatches([
+        [{ ...makeToken('a'), nostr_room_state: 'failed' }],
+        [{ ...makeToken('b'), nostr_room_state: 'pending' }],
+      ]);
+
+      expect(await h.service.provisionRoomlessTokens(1)).toBe(0);
+      expect(await h.service.provisionRoomlessTokens(1)).toBe(1);
+
+      expect(h.qb.setParameter).toHaveBeenLastCalledWith('cursor', 'a');
+      expect(h.qb.orderBy).toHaveBeenLastCalledWith(
+        expect.stringContaining('token.market_cap'),
+        'DESC',
+        'NULLS FIRST',
+      );
+      expect(h.emitSpy.mock.calls).toEqual([
+        [TGR_ROOM_RETRY_REQUESTED, { saleAddress: 'b' }],
+      ]);
     });
 
     it('isolates a per-token failure (the batch continues; count excludes it)', async () => {
@@ -446,6 +492,46 @@ describe('CommunityRoomBackfillService', () => {
       );
       expect(upsertEmits).toHaveLength(0);
     });
+
+    it('only retries creation on a buy for an unchanged failed room', async () => {
+      const h = makeHarness(async () => ({ emitted: false }), {
+        relayConfigured: true,
+      });
+      h.tokenRepo.findOne.mockResolvedValue({
+        ...makeToken('sale_y'),
+        nostr_room_state: 'failed',
+      });
+      await h.service.onBalanceChanged({
+        tokenAddress: 'ct_sale_y',
+        holderAddress: 'ak_buyer',
+      });
+      expect(h.emitSpy.mock.calls).toEqual([
+        [TGR_ROOM_RETRY_REQUESTED, { saleAddress: 'sale_y' }],
+      ]);
+    });
+
+    it.each(['blocked', 'deleted'])(
+      'is a no-op for a %s token',
+      async (state) => {
+        const h = makeHarness(undefined, { relayConfigured: true });
+        h.tokenRepo.findOne.mockResolvedValue({
+          sale_address: 'sale_y',
+          address: 'ct_aex9_y',
+          room_id: null,
+          nostr_room_state: state,
+        } as unknown as Token);
+
+        await h.service.onBalanceChanged({
+          tokenAddress: 'ct_aex9_y',
+          holderAddress: 'ak_buyer',
+        });
+
+        expect(h.upsert).not.toHaveBeenCalled();
+        expect(
+          h.emitSpy.mock.calls.filter((c) => c[0] === TGR_COMMUNITY_UPSERTED),
+        ).toHaveLength(0);
+      },
+    );
 
     it('is a no-op when the relay is NOT configured (no room to create)', async () => {
       const h = makeHarness(undefined, { relayConfigured: false });

@@ -16,12 +16,25 @@ import {
   type TgrGroupMissingPayload,
   type TgrPublishAckPayload,
 } from '../events';
-import { NIP29_KIND } from '../nostr/nip29';
+import {
+  createGroup,
+  editMetadata,
+  matchesRoomMetadata,
+  NIP29_KIND,
+  ROOM_ABOUT,
+} from '../nostr/nip29';
+import { isConfiguredAdmin, parseRoomAdmins } from '../nostr/room-admins';
+import {
+  mayPublish,
+  type PublishRoom,
+  PublishRoomStore,
+} from './publish-room.store';
 import { RELAY_WRITER } from '../nostr/relay-writer.contract';
 import type { RelayWriter } from '../nostr/relay-writer.contract';
 import type { PublishNip29Job } from './publish-nip29.types';
 import {
   isAlreadyExists,
+  isDeletedGroupReject,
   isGroupNotFound,
   isRelayAdminReject,
   isTerminalReject,
@@ -29,6 +42,14 @@ import {
   TerminalPublishError,
 } from './publish-policy';
 import { TokenBucket } from './token-bucket';
+
+function roomMetadata(room: PublishRoom) {
+  return {
+    name: room.symbol,
+    about: ROOM_ABOUT,
+    isPrivate: room.is_private ?? null,
+  };
+}
 
 /** Resolved queue name (`worker:publish-nip29`) — registered worker-side. */
 export const PUBLISH_NIP29_QUEUE = prefixQueue('publish-nip29', 'worker');
@@ -50,8 +71,8 @@ export const PUBLISH_NIP29_CONCURRENCY = Number(
  * `tgr.publish.ack` exactly once per settled job. This is the SOLE owner of the
  * `tgr.publish.ack` emit; Tasks 10/11 consume that event — they never read ACKs.
  *
- * Idempotency is relay-owned (no process-local cache): a duplicate `9007`
- * resolves successfully via the already-exists predicate (§6.2). Retry/backoff
+ * Idempotency is relay-owned (no process-local cache): a duplicate `9007` of
+ * ours resolves successfully via the already-exists predicate (§6.2). Retry/backoff
  * is configured on the enqueued job (`attempts` + capped-exponential `backoff`);
  * terminal rejects fail fast without exhausting retries.
  */
@@ -61,6 +82,7 @@ export class PublishNip29Processor
 {
   private readonly logger = new Logger(PublishNip29Processor.name);
   private readonly bucket: TokenBucket;
+  private readonly admins: string[];
   private resumeTimer?: ReturnType<typeof setTimeout>;
   private stopped = false;
 
@@ -72,9 +94,11 @@ export class PublishNip29Processor
     private readonly config: ConfigType<typeof tgrConfig>,
     @InjectQueue(PUBLISH_NIP29_QUEUE)
     private readonly queue: Queue<PublishNip29Job>,
+    private readonly rooms: PublishRoomStore,
   ) {
     // One shared bucket per worker (across all concurrency slots), §4.
     this.bucket = new TokenBucket(this.config.publishRatePerSec);
+    this.admins = parseRoomAdmins(this.config.nostrRoomAdmins);
   }
 
   /**
@@ -107,7 +131,8 @@ export class PublishNip29Processor
 
   @Process({ concurrency: PUBLISH_NIP29_CONCURRENCY })
   async process(job: Job<PublishNip29Job>): Promise<{ id?: string }> {
-    const { template, groupId, meta } = job.data;
+    const { groupId, meta } = job.data;
+    let { template } = job.data;
     const saleAddress = meta?.saleAddress ?? groupId;
     const pubkey = pubkeyFromTags(template.tags);
 
@@ -122,23 +147,73 @@ export class PublishNip29Processor
     // Token-bucket rate limit, shared across the worker's concurrency slots.
     await this.bucket.take();
 
+    const removing = template.kind === NIP29_KIND.REMOVE_USER;
+    const room = await this.rooms.load(
+      saleAddress,
+      removing ? pubkey : undefined,
+      template.kind === NIP29_KIND.CREATE_GROUP ||
+        template.kind === NIP29_KIND.EDIT_METADATA,
+    );
+    if (!mayPublish(room, job.data)) return {};
+    if (
+      removing ||
+      template.kind === NIP29_KIND.PUT_USER ||
+      template.kind === NIP29_KIND.SET_ROLES
+    ) {
+      const members = template.tags.filter(([key]) => key === 'p');
+      if (!pubkey || members.length !== 1) return {};
+      const demoting =
+        template.kind === NIP29_KIND.SET_ROLES &&
+        !members[0].slice(2).includes('admin');
+      if (
+        (removing || demoting) &&
+        (pubkey === this.relay.pubkey || isConfiguredAdmin(pubkey, this.admins))
+      ) {
+        return {};
+      }
+    }
+
+    if (template.kind === NIP29_KIND.CREATE_GROUP) {
+      const recovery =
+        !!room.nostr_room_created_at ||
+        template.tags.some(([key]) => key === 'private');
+      template = createGroup(groupId, {
+        ...roomMetadata(room),
+        isPrivate: room.is_private ?? recovery,
+      });
+    } else if (template.kind === NIP29_KIND.EDIT_METADATA) {
+      template = editMetadata(groupId, roomMetadata(room));
+    }
+
     const result = await this.relay.publish(template);
 
-    if (result.ok) {
-      this.emitAck(saleAddress, template.kind, pubkey, true);
+    const success = () => {
+      this.emitAck(saleAddress, template.kind, pubkey, true, {
+        roomCreatedAt: room.nostr_room_created_at,
+        reseed: meta?.reseed,
+      });
       return { id: result.id };
-    }
+    };
+    if (result.ok) return success();
 
     const reason = result.reason ?? 'publish failed';
 
     // Reject classification ---------------------------------------------------
     if (isAlreadyExists(reason)) {
+      if (template.kind === NIP29_KIND.CREATE_GROUP) {
+        return this.settleExistingGroup(
+          job,
+          groupId,
+          saleAddress,
+          result.id,
+          room.nostr_room_created_at,
+        );
+      }
       // Resumable-backfill no-op (§6.2): treat as success, do not retry.
       this.logger.debug(
         `publish kind ${template.kind} for ${groupId}: already exists (no-op)`,
       );
-      this.emitAck(saleAddress, template.kind, pubkey, true);
-      return { id: result.id };
+      return success();
     }
 
     if (isTerminalReject(reason)) {
@@ -147,27 +222,31 @@ export class PublishNip29Processor
       if (isRelayAdminReject(reason)) {
         await this.pauseForOutage();
       }
-      // Permanent (D7 / 9008-deleted): fail fast, surface for alerting, ack false.
-      this.logger.error(
-        `terminal publish reject kind ${template.kind} for ${groupId}: ${reason}`,
-      );
+      const blocked =
+        template.kind === NIP29_KIND.CREATE_GROUP &&
+        isDeletedGroupReject(reason)
+          ? 'burned'
+          : undefined;
+      // Permanent (D7 / 9008-deleted): fail fast, ack false. The ACK consumer
+      // logs a blocked room, so it is not logged twice.
+      if (!blocked) {
+        this.logger.error(
+          `terminal publish reject kind ${template.kind} for ${groupId}: ${reason}`,
+        );
+      }
       // Bull retries any thrown error unless the job is discarded.
       job.discard();
-      this.emitAck(saleAddress, template.kind, pubkey, false);
+      this.emitAck(saleAddress, template.kind, pubkey, false, { blocked });
       throw new TerminalPublishError(reason);
     }
 
     if (isGroupNotFound(reason)) {
-      // The relay has no such group (DB↔relay desync — e.g. the relay was reset)
-      // while the DB still marks the room created. Retrying member ops is futile
-      // until the group is re-created, so do NOT retry-spam: `discard()` this job,
-      // and route by intent:
-      //   • 9001 remove / 9008 delete → the desired ABSENCE is already satisfied by
-      //     the group being gone → ack success (no re-create needed).
-      //   • 9000 add / 9002 metadata / 9006 role → ask the owner to re-create the
-      //     group (TGR_GROUP_MISSING → a queued 9007, debounced per group) and leave
-      //     the member `pending`; it is re-added once the group is back (the 9007
-      //     ok-ACK re-fires tgr.room.created → publishPendingForRoom).
+      // Even a successful removal establishes that the room lost its confirmation.
+      if (template.kind !== NIP29_KIND.DELETE_GROUP) {
+        await this.eventEmitter.emitAsync(TGR_GROUP_MISSING, {
+          saleAddress,
+        } satisfies TgrGroupMissingPayload);
+      }
       if (
         template.kind === NIP29_KIND.REMOVE_USER ||
         template.kind === NIP29_KIND.DELETE_GROUP
@@ -175,13 +254,9 @@ export class PublishNip29Processor
         this.logger.debug(
           `group ${groupId} not found for kind ${template.kind} — absence already satisfied`,
         );
-        this.emitAck(saleAddress, template.kind, pubkey, true);
-        return { id: result.id };
+        return success();
       }
       job.discard();
-      this.eventEmitter.emit(TGR_GROUP_MISSING, {
-        saleAddress,
-      } as TgrGroupMissingPayload);
       this.logger.debug(
         `group ${groupId} missing on relay → requested re-create; kind ${template.kind} deferred (member stays pending)`,
       );
@@ -195,16 +270,137 @@ export class PublishNip29Processor
       await this.pauseForOutage();
     }
 
-    // Retryable: throw so Bull re-attempts with its configured backoff. Emit a
-    // failure ack ONLY when retries are exhausted (this is the last attempt).
+    return this.failRetryable(
+      job,
+      template.kind,
+      groupId,
+      saleAddress,
+      reason,
+      pubkey,
+    );
+  }
+
+  /**
+   * The relay says "Group already exists" to any key, so the group is ours only
+   * when its stored `9007` is. Adopting another key's group would seat holders in
+   * a room that key administers.
+   */
+  private async settleExistingGroup(
+    job: Job<PublishNip29Job>,
+    groupId: string,
+    saleAddress: string,
+    id: string,
+    roomCreatedAt: Date,
+  ): Promise<{ id?: string }> {
+    const kind = NIP29_KIND.CREATE_GROUP;
+    let creators: Set<string>;
+    try {
+      creators = await this.relay.fetchGroupCreators(groupId);
+    } catch (e) {
+      return this.failRetryable(
+        job,
+        kind,
+        groupId,
+        saleAddress,
+        `group creator read failed: ${(e as Error)?.message ?? e}`,
+      );
+    }
+    if ([...creators].some((pk) => pk !== this.relay.pubkey)) {
+      job.discard();
+      this.emitAck(saleAddress, kind, undefined, false, {
+        blocked: 'squatted',
+      });
+      throw new TerminalPublishError(
+        `group ${groupId} was created by another key`,
+      );
+    }
+    if (creators.size > 0) {
+      try {
+        if (!(await this.reconcileMetadata(job, saleAddress, roomCreatedAt))) {
+          return {};
+        }
+      } catch (error) {
+        return this.failRetryable(
+          job,
+          kind,
+          groupId,
+          saleAddress,
+          `group metadata reconciliation failed: ${(error as Error)?.message ?? error}`,
+        );
+      }
+      this.emitAck(saleAddress, kind, undefined, true, {
+        roomCreatedAt,
+        reseed: job.data.meta?.reseed,
+      });
+      return { id };
+    }
+    // Anyone can delete a 9007 through the relay, ours included, so an empty read
+    // never blocks: the room fails and is requested again later.
+    return this.failRetryable(
+      job,
+      kind,
+      groupId,
+      saleAddress,
+      'group exists but its 9007 is not readable',
+    );
+  }
+
+  private async reconcileMetadata(
+    job: Job<PublishNip29Job>,
+    saleAddress: string,
+    roomCreatedAt: Date,
+  ): Promise<boolean> {
+    const { groupId } = job.data;
+    const current = await this.relay.fetchGroupMetadata(groupId);
+    const load = async () => {
+      const room = await this.rooms.load(saleAddress, undefined, true);
+      return mayPublish(room, job.data) &&
+        room.nostr_room_created_at?.getTime() === roomCreatedAt?.getTime()
+        ? room
+        : undefined;
+    };
+    let room = await load();
+    if (!room) return false;
+    if (matchesRoomMetadata(current, roomMetadata(room))) return true;
+
+    // A queued edit cannot carry proof of ownership across a recovery.
+    await this.bucket.take();
+    room = await load();
+    if (!room) return false;
+    const desired = roomMetadata(room);
+    if (matchesRoomMetadata(current, desired)) return true;
+    const result = await this.relay.publish(editMetadata(groupId, desired));
+    if (!result.ok && !isAlreadyExists(result.reason)) {
+      if (result.timedOut || isRelayAdminReject(result.reason)) {
+        await this.pauseForOutage();
+      }
+      throw new Error(result.reason ?? 'metadata edit rejected');
+    }
+    // Relay state can lag the ACK. Let Bull back off before another verification.
+    const served = await this.relay.fetchGroupMetadata(groupId);
+    if (!matchesRoomMetadata(served, desired)) {
+      throw new Error('39000 does not confirm the requested metadata');
+    }
+    return true;
+  }
+
+  /** Throw so Bull retries; ack the failure only once retries are exhausted. */
+  private failRetryable(
+    job: Job<PublishNip29Job>,
+    kind: number,
+    groupId: string,
+    saleAddress: string,
+    reason: string,
+    pubkey?: string,
+  ): never {
     if (this.isLastAttempt(job)) {
       this.logger.error(
-        `publish kind ${template.kind} for ${groupId} exhausted retries: ${reason}`,
+        `publish kind ${kind} for ${groupId} exhausted retries: ${reason}`,
       );
-      this.emitAck(saleAddress, template.kind, pubkey, false);
+      this.emitAck(saleAddress, kind, pubkey, false);
     } else {
       this.logger.warn(
-        `publish kind ${template.kind} for ${groupId} failed (will retry): ${reason}`,
+        `publish kind ${kind} for ${groupId} failed (will retry): ${reason}`,
       );
     }
     throw new Error(reason);
@@ -216,10 +412,20 @@ export class PublishNip29Processor
     kind: number,
     pubkey: string | undefined,
     ok: boolean,
+    {
+      blocked,
+      roomCreatedAt,
+      reseed,
+    }: Pick<TgrPublishAckPayload, 'blocked' | 'roomCreatedAt' | 'reseed'> = {},
   ): void {
     const payload: TgrPublishAckPayload = { saleAddress, kind, ok };
+    if (roomCreatedAt) payload.roomCreatedAt = roomCreatedAt;
+    if (reseed) payload.reseed = true;
     if (pubkey) {
       payload.pubkey = pubkey;
+    }
+    if (blocked) {
+      payload.blocked = blocked;
     }
     this.eventEmitter.emit(TGR_PUBLISH_ACK, payload);
   }

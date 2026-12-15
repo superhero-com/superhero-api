@@ -1,8 +1,16 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import 'dotenv/config';
-import { Relay, finalizeEvent, nip19 } from 'nostr-tools';
+import {
+  Relay,
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+  nip19,
+} from 'nostr-tools';
 import WebSocket from 'ws';
 import { waitForRelayState } from '@/test/harness/relay';
+import { TGR_PUBLISH_ACK } from '../../events';
+import { PublishNip29Processor } from '../../queues/publish-nip29.processor';
 import { RelayWriterService } from '../relay-writer.service';
 import { authenticateRelay } from '../relay-auth';
 import { createGroup, editMetadata, putUser, removeUser } from '../nip29';
@@ -91,10 +99,118 @@ async function read39000(url: string, groupId: string): Promise<boolean> {
   });
 }
 
+/** Publish a `9007` signed by another key, as a squatter would. */
+async function publishForeignCreate(
+  sk: Uint8Array,
+  tags: string[][],
+): Promise<void> {
+  const relay = await Relay.connect(RELAY_URL);
+  try {
+    await authenticateRelay(
+      relay,
+      async (event) => finalizeEvent(event, sk),
+      5000,
+    );
+    await relay.publish(
+      finalizeEvent(
+        {
+          kind: 9007,
+          created_at: Math.floor(Date.now() / 1000),
+          tags,
+          content: '',
+        },
+        sk,
+      ),
+    );
+  } finally {
+    relay.close();
+  }
+}
+
 const uniqueGid = (): string =>
   `ct_TgrWriterIT_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
 const memberPk = (n = 0): string =>
   (n.toString(16).padStart(2, '0') + 'a'.repeat(62)).slice(0, 64);
+
+async function processCreate(
+  writer: RelayWriterService,
+  groupId: string,
+  isPrivate: boolean | null,
+): Promise<number[]> {
+  const events = new EventEmitter2();
+  const ack = jest.fn();
+  events.on(TGR_PUBLISH_ACK, ack);
+  const processor = new PublishNip29Processor(
+    writer,
+    events,
+    makeConfig(RELAY_URL),
+    { isPaused: async () => true } as any,
+    {
+      load: async (saleAddress: string) => ({
+        sale_address: saleAddress,
+        nostr_room_state: 'pending',
+        nostr_group_id: saleAddress,
+        room_id: null,
+        nostr_room_created_at: null,
+        symbol: 'MY_SYMBOL',
+        is_private: isPrivate,
+        deleted: false,
+      }),
+    } as any,
+  );
+  const publish = jest.spyOn(writer, 'publish');
+  try {
+    const template = createGroup(groupId, { name: 'STALE', isPrivate: false });
+    const attempts = 3;
+    for (let attemptsMade = 0; ; attemptsMade++) {
+      try {
+        await processor.process({
+          data: { groupId, template, meta: { saleAddress: groupId } },
+          opts: { attempts },
+          attemptsMade,
+          discard: jest.fn(),
+        } as any);
+        break;
+      } catch (error) {
+        // Like Bull: the relay can serve the edited 39000 after its OK.
+        if (attemptsMade + 1 >= attempts) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledWith(
+      expect.objectContaining({ saleAddress: groupId, kind: 9007, ok: true }),
+    );
+    return publish.mock.calls.map(([event]) => event.kind);
+  } finally {
+    publish.mockRestore();
+    processor.onApplicationShutdown();
+  }
+}
+
+async function expectMetadata(
+  writer: RelayWriterService,
+  groupId: string,
+  visibility: 'private' | 'public',
+): Promise<void> {
+  const tags = await waitForRelayState(
+    () => writer.fetchGroupMetadata(groupId),
+    (current) => current?.some(([key]) => key === visibility),
+  );
+  expect(tags).toEqual(
+    expect.arrayContaining([
+      ['d', groupId],
+      ['name', 'MY_SYMBOL'],
+      ['about', 'Token-gated chat on Superhero.'],
+      [visibility],
+      ['closed'],
+    ]),
+  );
+  expect(tags).not.toContainEqual(['open']);
+  expect(tags).not.toContainEqual([
+    visibility === 'private' ? 'public' : 'private',
+  ]);
+}
 
 describe('RelayWriterService (integration)', () => {
   let available = false;
@@ -105,6 +221,13 @@ describe('RelayWriterService (integration)', () => {
   const makeWriter = (url = RELAY_URL) => {
     const writer = new RelayWriterService(makeConfig(url), new EventEmitter2());
     writers.push(writer);
+    return writer;
+  };
+  // onModuleInit connects in the background; the processor needs a healthy writer.
+  const healthyWriter = async () => {
+    const writer = makeWriter();
+    await writer.onModuleInit();
+    await waitForRelayState(async () => writer.isHealthy(), Boolean);
     return writer;
   };
 
@@ -128,6 +251,36 @@ describe('RelayWriterService (integration)', () => {
       },
       timeout,
     );
+
+  itRelay(
+    'fresh public and private rooms serve closed 39000 metadata after a single 9007',
+    async () => {
+      const writer = await healthyWriter();
+      for (const isPrivate of [false, true]) {
+        const gid = uniqueGid();
+        expect(await processCreate(writer, gid, isPrivate)).toEqual([9007]);
+        await expectMetadata(writer, gid, isPrivate ? 'private' : 'public');
+      }
+    },
+  );
+
+  itRelay(
+    'a verified duplicate repairs public 39000 metadata and preserves privacy without community data',
+    async () => {
+      const writer = await healthyWriter();
+      const gid = uniqueGid();
+      await processCreate(writer, gid, false);
+      await expectMetadata(writer, gid, 'public');
+
+      // Give the replacement 39000 a strictly newer Nostr timestamp.
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      const repair = await processCreate(writer, gid, true);
+      expect(repair.filter((kind) => kind === 9002)).toEqual([9002]);
+      await expectMetadata(writer, gid, 'private');
+      expect(await processCreate(writer, gid, null)).toEqual([9007]);
+      await expectMetadata(writer, gid, 'private');
+    },
+  );
 
   itRelay(
     'publishes 9007 + 9002 (closed) and the relay serves a 39000',
@@ -215,6 +368,56 @@ describe('RelayWriterService (integration)', () => {
       writer.onApplicationShutdown();
     },
   );
+
+  itRelay(
+    'reads back our own 9007 for a public and a private group',
+    async () => {
+      const writer = makeWriter();
+      await writer.onModuleInit();
+      for (const isPrivate of [false, true]) {
+        const gid = uniqueGid();
+        const created = await writer.publish(
+          createGroup(gid, { name: '$IT', about: 'creator read', isPrivate }),
+        );
+        expect(created.ok).toBe(true);
+        await expect(writer.fetchGroupCreators(gid)).resolves.toEqual(
+          new Set([writer.pubkey]),
+        );
+      }
+    },
+  );
+
+  itRelay('a group another key created first reads as theirs', async () => {
+    const writer = makeWriter();
+    await writer.onModuleInit();
+    const gid = uniqueGid();
+    const squatter = generateSecretKey();
+    await publishForeignCreate(squatter, [['h', gid]]);
+
+    const ours = await writer.publish(createGroup(gid));
+    expect(ours.ok).toBe(false);
+    expect(ours.reason.toLowerCase()).toContain('already exists');
+    await expect(writer.fetchGroupCreators(gid)).resolves.toEqual(
+      new Set([getPublicKey(squatter)]),
+    );
+  });
+
+  itRelay('ignores a 9007 the relay keyed to another group', async () => {
+    const writer = makeWriter();
+    await writer.onModuleInit();
+    const gid = uniqueGid();
+    const squatter = generateSecretKey();
+    await publishForeignCreate(squatter, [
+      ['h', uniqueGid()],
+      ['h', gid],
+    ]);
+
+    const ours = await writer.publish(createGroup(gid));
+    expect(ours.ok).toBe(true);
+    await expect(writer.fetchGroupCreators(gid)).resolves.toEqual(
+      new Set([writer.pubkey]),
+    );
+  });
 
   itRelay(
     'unreachable relay: publish reports failure and the writer is unhealthy (queue would pause)',

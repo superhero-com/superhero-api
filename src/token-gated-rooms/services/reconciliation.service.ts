@@ -13,6 +13,10 @@ import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { groupIdFor } from '../nostr/group-id';
 import { putUser, removeUser } from '../nostr/nip29';
 import { RELAY_WRITER, type RelayWriter } from '../nostr/relay-writer.contract';
+import {
+  reconciliationAgeQuery,
+  type ReconciliationAgeRow,
+} from '../observability/reconciliation-age';
 import { publishNip29JobOptions } from '../queues/publish-nip29.job-options';
 import { PUBLISH_NIP29_QUEUE } from '../queues/publish-nip29.processor';
 import type { PublishNip29Job } from '../queues/publish-nip29.types';
@@ -401,23 +405,11 @@ export class ReconciliationService {
     };
   }
 
-  /**
-   * Max staleness across active (created-room) memberships, in milliseconds — the
-   * age of the OLDEST `last_reconciled_at` (req §5). Task 15 alerts when this
-   * exceeds the SLA (e.g. > 24h ⇒ the rotation is starving). A `null`
-   * `last_reconciled_at` (never reconciled) is treated as maximally stale and
-   * returned as `Infinity`. Returns `0` when there are no rows.
-   */
+  /** Never-reconciled memberships count as infinitely stale unless blocked. */
   async maxStalenessMs(): Promise<number> {
-    const oldest = await this.membershipRepo
-      .createQueryBuilder('m')
-      .select('MIN(m.last_reconciled_at)', 'oldest')
-      .addSelect(
-        'COUNT(*) FILTER (WHERE m.last_reconciled_at IS NULL)',
-        'never',
-      )
-      .addSelect('COUNT(*)', 'total')
-      .getRawOne<{ oldest: Date | null; never: string; total: string }>();
+    const oldest = await reconciliationAgeQuery(
+      this.membershipRepo,
+    ).getRawOne<ReconciliationAgeRow>();
 
     const total = Number(oldest?.total ?? 0);
     if (total === 0) {

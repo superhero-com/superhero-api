@@ -33,22 +33,36 @@ export const NIP29_KIND = {
   DELETE_GROUP: 9008,
 } as const;
 
+export const ROOM_ABOUT = 'Token-gated chat on Superhero.';
+
 export interface EditMetadataOptions {
   name?: string;
   about?: string;
-  /** Private groups gate reads (require NIP-42 AUTH); public are world-readable. */
-  isPrivate?: boolean;
+  /** null preserves existing visibility when the community is unavailable. */
+  isPrivate?: boolean | null;
 }
 
 /**
- * kind 9007 — create the group. A fresh create makes the signer admin; over a
- * pre-existing managed group the relay returns `"Group already exists"` (benign
- * no-op) and over a pre-existing unmanaged `h` only the relay admin may create.
+ * The group a non-addressable event belongs to, decided like `groups_relay`
+ * (`extract_group_id`): the first `h` tag, even when a later one names another group.
  */
-export function createGroup(groupId: string): Nip29Template {
+export function firstHTag(event: { tags?: string[][] }): string | undefined {
+  const tag = (event?.tags ?? []).find((t) => t[0] === 'h');
+  return typeof tag?.[1] === 'string' && tag[1].length > 0 ? tag[1] : undefined;
+}
+
+/**
+ * kind 9007 — create the group; the signer becomes its admin. With `metadata`,
+ * the relay applies the tags at creation (`Group::from`); without, a new group
+ * is private and closed.
+ */
+export function createGroup(
+  groupId: string,
+  metadata?: EditMetadataOptions,
+): Nip29Template {
   return {
     kind: NIP29_KIND.CREATE_GROUP,
-    tags: [['h', groupId]],
+    tags: metadata ? metadataTags(groupId, metadata) : [['h', groupId]],
     content: '',
   };
 }
@@ -60,8 +74,19 @@ export function createGroup(groupId: string): Nip29Template {
  */
 export function editMetadata(
   groupId: string,
-  { name, about, isPrivate }: EditMetadataOptions = {},
+  options: EditMetadataOptions = {},
 ): Nip29Template {
+  return {
+    kind: NIP29_KIND.EDIT_METADATA,
+    tags: metadataTags(groupId, options),
+    content: '',
+  };
+}
+
+function metadataTags(
+  groupId: string,
+  { name, about, isPrivate }: EditMetadataOptions,
+): string[][] {
   const tags: string[][] = [['h', groupId]];
   if (name !== undefined) {
     tags.push(['name', name]);
@@ -69,9 +94,25 @@ export function editMetadata(
   if (about !== undefined) {
     tags.push(['about', about]);
   }
-  tags.push(isPrivate ? ['private'] : ['public']);
+  if (isPrivate !== null) tags.push(isPrivate ? ['private'] : ['public']);
   tags.push(['closed']);
-  return { kind: NIP29_KIND.EDIT_METADATA, tags, content: '' };
+  return tags;
+}
+
+export function matchesRoomMetadata(
+  tags: string[][] | null,
+  desired: EditMetadataOptions,
+): boolean {
+  if (!tags) return false;
+  const has = (name: string) => tags.some(([key]) => key === name);
+  return (
+    has('closed') &&
+    !has('open') &&
+    has('private') !== has('public') &&
+    (desired.isPrivate == null || has('private') === desired.isPrivate) &&
+    tags.some(([key, value]) => key === 'name' && value === desired.name) &&
+    tags.some(([key, value]) => key === 'about' && value === desired.about)
+  );
 }
 
 /**
