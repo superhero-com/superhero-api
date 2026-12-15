@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "network": "ae_mainnet",
+  "node": "https://mainnet.aeternity.io",
+  "middleware": "https://mainnet.aeternity.io/mdw",
+  "contract": "ct_2ceQCHq7pmwh2hN5Z3Ko6oc1t4qt5iS6DP5ZeYyJFXXBNbTVmm",
+  "previousContract": null,
+  "operator": "ak_2rW832ykEe33zu5aHNpGJnktZJ1vrLioFgBLTLAviHqfhVdgR5",
+  "treasury": "ak_2rW832ykEe33zu5aHNpGJnktZJ1vrLioFgBLTLAviHqfhVdgR5",
+  "compiler": "8.0.0",
+  "sourceHash": "ef7d61672375840c2273ee49c2ff527946ac5e0efa55aa987129710f6ac1a5e1",
+  "bytecodeHash": "bdde31aa0af05549e4614f4e641125f2548400ea49fd258a18bfa0b27b8b3646",
+  "aciHash": "f8c56cbeb0cd123dbb1dae922b3bf2fa4f688cbb7556689ac703a3915e52970b",
+  "likeFeeAetto": "0",
+  "treasuryBps": 0
+}

@@ -41,6 +41,7 @@ test('normal authenticated HTTP previews use media for private, published and wi
       return;
     }
     assert.equal(req.url, '/internal/media/review-previews/' + ticket);
+    verifyServiceRequest(serviceKeys(), 'media', 'GET', req.url, Buffer.alloc(0), req.headers);
     for (const header of ['authorization', 'cookie', 'origin', 'x-shorts-signature']) assert.equal(req.headers[header], undefined);
     if (mode === 'stall') { res.once('close', () => getClosed()); getStarted(); return; }
     if (mode === 'redirect') { res.writeHead(302, { Location: '/must-not-follow' }); res.end(); return; }

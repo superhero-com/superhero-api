@@ -60,3 +60,26 @@ test('mainnet switches only by exact bundled address and keeps the existing rele
     { SHORTS_DEPLOYMENT_JSON: JSON.stringify(manifest) }, { SHORTS_CONTRACT_ARTIFACT_JSON: '{}' }])
     await assert.rejects(loadShortsRelease({ ...selected, ...change }), /SHORTS_MAINNET_CONTRACT/);
 });
+
+test('fresh production selects the current interface with independent storage and no import', async () => {
+  const production = require('./releases/mainnet/production.json');
+  const selected = { ...env, SHORTS_MAINNET_CONTRACT: production.contract };
+  const fresh = await loadShortsRelease(selected);
+  assert.equal(fresh.contract, production.contract);
+  assert.notEqual(fresh.operator, release.operator);
+  assert.equal(fresh.previousContract, null);
+  assert.equal(storageRelease(fresh), fresh);
+  assert.equal((await loadShortsArtifact(fresh, selected)).bytecodeHash, release.bytecodeHash);
+  assert.doesNotThrow(() => assertActiveShortsContract({ ...status, import_started: false, reserved_source: undefined }, fresh));
+  assert.throws(() => assertActiveShortsContract(status, fresh));
+  for (const patch of [{ operator: release.operator }, { previousContract: release.contract }, { storage: release.storage }, { network: 'ae_uat' }])
+    assert.throws(() => shortsRelease({ ...production, ...patch }));
+  for (const patch of [{ AE_NETWORK_ID: 'ae_uat' }, { SHORTS_DEPLOYMENT_JSON: '{}' }, { SHORTS_CONTRACT_ARTIFACT_JSON: '{}' }])
+    await assert.rejects(loadShortsRelease({ ...selected, ...patch }), /SHORTS_MAINNET_CONTRACT/);
+  const { publishingDeployment } = require('./shorts-publisher.config');
+  const { shortsStorageScope, shortsStorageSourceHash } = require('./shorts-runtime-scope');
+  const chain = { release: fresh, state: { contract: fresh.contract, sourceHash: fresh.sourceHash } };
+  assert.equal(shortsStorageScope(chain).contract, fresh.contract);
+  assert.equal(shortsStorageSourceHash(chain), fresh.sourceHash);
+  assert.equal((await publishingDeployment(selected)).scope.contract, fresh.contract);
+});

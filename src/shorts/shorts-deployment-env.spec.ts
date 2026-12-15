@@ -1,3 +1,5 @@
+import production from './releases/mainnet/production.json';
+import { loadShortsRelease } from './shorts-release';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,6 +64,21 @@ function generate(secrets: Record<string, string>, network = 'ae_mainnet') {
 }
 
 describe('Shorts deployment environment', () => {
+  it('forwards the production contract and selects its fresh release', async () => {
+    const { status, values } = generate({
+      ...configured,
+      SHORTS_MAINNET_CONTRACT: production.contract,
+      SHORTS_SERVICE_ENVIRONMENT: 'mainnet-production',
+      SHORTS_SERVICE_KEY_ID: 'production-v1',
+    });
+    expect(status).toBe(0);
+    expect(values.SHORTS_MAINNET_CONTRACT).toBe(production.contract);
+    const release = await loadShortsRelease(values);
+    expect(release.contract).toBe(production.contract);
+    expect(release.previousContract).toBeNull();
+    expect(release.operator).toBe(production.operator);
+  });
+
   it.each(['ae_mainnet', 'ae_uat'])(
     'forwards credentials and raw JSON for %s without a proxy secret',
     (network) => {

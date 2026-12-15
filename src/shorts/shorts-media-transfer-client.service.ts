@@ -314,15 +314,17 @@ export class ShortsMediaTransferClientService {
       short,
       signal,
     );
-    const response = await fetch(
-      `${this.origin}/internal/media/review-previews/${receipt.ticket}`,
-      {
-        method: 'GET',
-        redirect: 'error',
-        signal,
-        headers: { Accept: 'video/mp4', 'Accept-Encoding': 'identity' },
+    const target = `/internal/media/review-previews/${receipt.ticket}`;
+    const response = await fetch(this.origin + target, {
+      method: 'GET',
+      redirect: 'error',
+      signal,
+      headers: {
+        ...serviceHeaders('media', 'GET', target),
+        Accept: 'video/mp4',
+        'Accept-Encoding': 'identity',
       },
-    );
+    });
     if (
       response.status !== 200 ||
       response.headers.get('content-type') !== 'video/mp4' ||
