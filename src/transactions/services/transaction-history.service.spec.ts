@@ -106,11 +106,13 @@ describe('TransactionHistoryService', () => {
       expect(dataSource.query).toHaveBeenCalledTimes(1);
       const [sql, params] = (dataSource.query as jest.Mock).mock.calls[0];
       expect(params).toEqual(['ct_sale', 3600, 'usd', 50, 25]);
-      expect(sql).toContain('t.buy_price->>$3');
-      expect(sql).toContain('t.market_cap->>$3');
+      expect(sql).toContain('CASE $3 WHEN');
       expect(sql).toContain('OFFSET $4');
       expect(sql).toContain('LIMIT $5');
-      expect(sql).not.toContain("'usd'");
+
+      // The currency only reaches the query as $3.
+      await fetchHistory({ convertTo: 'eur', page: 3, limit: 25 });
+      expect((dataSource.query as jest.Mock).mock.calls[1][0]).toBe(sql);
     });
 
     it('lowercases convertTo', async () => {
@@ -167,8 +169,9 @@ describe('TransactionHistoryService', () => {
     it('reads prices in the lowercased convertTo currency', async () => {
       const transaction = Object.assign(new Transaction(), {
         created_at: new Date('2026-01-01T00:30:00Z'),
-        buy_price: { ae: '1', usd: '2' },
-        market_cap: { ae: '10', usd: '20' },
+        buy_price_ae: '1',
+        market_cap_ae: '10',
+        rate_usd: '2',
       });
       (
         transactionsRepository.createQueryBuilder().getMany as jest.Mock
@@ -217,8 +220,8 @@ describe('TransactionHistoryService', () => {
       ).mockResolvedValueOnce(
         Object.assign(new Transaction(), {
           created_at: new Date('2025-12-31T23:00:00Z'),
-          buy_price: { ae: '1' },
-          market_cap: { ae: '10' },
+          buy_price_ae: '1',
+          market_cap_ae: '10',
         }),
       );
 

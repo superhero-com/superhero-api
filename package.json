@@ -19,6 +19,7 @@
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "test:debug": "node --inspect-brk --experimental-vm-modules -r tsconfig-paths/register -r ts-node/register node_modules/jest/bin/jest.js --runInBand",
     "test:e2e": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json",
+    "test:shorts": "npm run build && node -r ts-node/register/transpile-only -r tsconfig-paths/register --test --test-concurrency=1 \"src/shorts/**/*.test.cjs\"",
     "smoke:dex": "node scripts/smoke-dex-invariants.mjs",
     "smoke:dex:diff": "node scripts/smoke-dex-differential.mjs",
     "typeorm": "node -r ts-node/register -r tsconfig-paths/register ./node_modules/typeorm/cli.js",
@@ -28,11 +29,26 @@
     "migration:revert": "npm run typeorm -- migration:revert -d src/data-source.ts",
     "migration:generate": "npm run typeorm -- migration:generate -d src/data-source.ts",
     "migration:create": "npm run typeorm -- migration:create",
-    "postinstall": "node ./scripts/update-package-type.js && rm -rf ./node_modules/bctsl-sdk/.build && tsc -b ./node_modules/bctsl-sdk/tsconfig.cjs.json ./node_modules/bctsl-sdk/tsconfig.esm.json ./node_modules/bctsl-sdk/tsconfig.types.json"
+    "postinstall": "node ./scripts/update-package-type.js && rm -rf ./node_modules/bctsl-sdk/.build && tsc -b ./node_modules/bctsl-sdk/tsconfig.cjs.json ./node_modules/bctsl-sdk/tsconfig.esm.json ./node_modules/bctsl-sdk/tsconfig.types.json",
+    "start:shorts:testnet": "node --env-file=.env.shorts-testnet -r ts-node/register -r tsconfig-paths/register src/shorts/local-main.ts",
+    "shorts:review": "node --env-file=.env.shorts-testnet -r ts-node/register -r tsconfig-paths/register src/shorts/shorts-operator.client.ts",
+    "shorts:publisher:setup": "node dist/shorts/publisher-setup-main",
+    "shorts:retention": "node dist/shorts/retention-main",
+    "shorts:storage-inventory": "node dist/shorts/storage-inventory-main",
+    "shorts:private-input-cleanup": "node dist/shorts/private-input-cleanup-main",
+    "shorts:storage-reconciliation": "node dist/shorts/storage-reconciliation-main",
+    "shorts:hls-inventory": "node dist/shorts/hls-inventory-main",
+    "shorts:pin-inventory": "node dist/shorts/pin-inventory-main",
+    "start:shorts:like-sponsor": "node dist/shorts/like-sponsor-main",
+    "shorts:like-sponsor:setup": "node dist/shorts/like-sponsor-setup-main"
   },
   "dependencies": {
+    "@aeternity/aepp-calldata": "1.10.0",
     "@aeternity/aepp-sdk": "^15.0.1",
     "@as-integrations/express5": "^1.1.2",
+    "@aws-sdk/client-s3": "3.1187.0",
+    "@aws-sdk/s3-request-presigner": "3.1187.0",
+    "@azure/core-rest-pipeline": "1.25.0",
     "@bull-board/api": "^9.14.0",
     "@bull-board/express": "^9.14.0",
     "@nestjs/apollo": "^14.2.2",
@@ -67,6 +83,8 @@
     "hbs": "^4.4.0",
     "helmet": "^8.3.1",
     "ioredis": "^5.11.1",
+    "ipaddr.js": "^2.5.0",
+    "ipfs-unixfs-importer": "17.1.1",
     "keyv": "^5.6.0",
     "lru-cache": "^11.5.4",
     "moment": "^2.31.0",
@@ -76,6 +94,7 @@
     "proxy-addr": "^2.0.8",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
+    "sharp": "0.35.6",
     "socket.io": "^4.8.4",
     "typeorm": "^1.1.4",
     "uuid": "14.0.3",
@@ -115,6 +134,12 @@
     "js-yaml@^3.0.0": "3.15.3",
     "js-yaml@^4.0.0": "4.3.3",
     "js-yaml@^5.0.0": "5.5.1",
+    "@graphql-tools/utils": "12.1.0",
+    "handlebars": "4.7.10",
+    "engine.io": "6.6.13",
+    "brace-expansion@^1.0.0": "1.1.22",
+    "brace-expansion@^2.0.0": "2.1.8",
+    "brace-expansion@^5.0.0": "5.1.4",
     "qs": "6.17.1",
     "@typespec/ts-http-runtime": "0.3.9",
     "@aeternity/argon2": {
@@ -123,8 +148,7 @@
     "nestjs-typeorm-paginate": {
       "@nestjs/common": "$@nestjs/common",
       "typeorm": "$typeorm"
-    },
-    "@graphql-tools/utils": "12.1.0"
+    }
   },
   "jest": {
     "moduleFileExtensions": [

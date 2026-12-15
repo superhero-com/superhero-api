@@ -116,10 +116,10 @@ export interface RoomAdminDiff {
  * the relay-served `39001`, lowercased hex) for one group.
  *
  * - `toPromote` = configured − current  (admins to add/promote, role=admin).
- * - `toDemote`  = current − configured  (admins to demote/remove), **excluding**
- *   the bot key, which is the creator + relay admin (§10) and always remains
- *   admin — so the relay's last-admin guard (`group.rs` set_roles 846–851) is
- *   never hit in normal operation.
+ * - `toDemote`  = current − configured − keep (admins to demote/remove),
+ *   **excluding** the bot key, which is the creator + relay admin (§10) and
+ *   always remains admin — so the relay's last-admin guard (`group.rs`
+ *   set_roles 846–851) is never hit in normal operation.
  *
  * Equal sets (modulo the always-retained bot key) → both lists empty (no
  * publishes). Inputs are normalized defensively so a caller passing npub or
@@ -128,14 +128,17 @@ export interface RoomAdminDiff {
  * @param configured normalized configured admin hex (output of {@link parseRoomAdmins}).
  * @param current the relay's current admin pubkeys (hex/npub; normalized here).
  * @param botPubkey the bot/relay-admin pubkey (hex); never demoted. Optional.
+ * @param keep other admins that must not be demoted (the room's on-chain moderators).
  */
 export function diffRoomAdmins(
   configured: readonly string[],
   current: readonly string[],
   botPubkey?: string | null,
+  keep: readonly string[] = [],
 ): RoomAdminDiff {
   const configuredSet = toHexSet(configured);
   const currentSet = toHexSet(current);
+  const keepSet = toHexSet(keep);
   const botHex = normalizePubkey(botPubkey);
 
   const toPromote: string[] = [];
@@ -152,7 +155,7 @@ export function diffRoomAdmins(
     if (hex === botHex) {
       continue;
     }
-    if (!configuredSet.has(hex)) {
+    if (!configuredSet.has(hex) && !keepSet.has(hex)) {
       toDemote.push(hex);
     }
   }

@@ -83,6 +83,18 @@ export interface TgrLinkChangedPayload {
   address: string;
 }
 
+/**
+ * A room member's nostr key was replaced (relink/unlink) and recorded in
+ * `room_retired_pubkey`. Consumed by membership-sync, which removes the key and
+ * seats the member's current one.
+ */
+export const TGR_PUBKEY_RETIRED = 'tgr.pubkey.retired';
+export interface TgrPubkeyRetiredPayload {
+  saleAddress: string;
+  memberAddress: string;
+  pubkey: string;
+}
+
 /** A relay publish was ACKed/failed (Task 07 → consumed by 10/15). */
 export const TGR_PUBLISH_ACK = 'tgr.publish.ack';
 export interface TgrPublishAckPayload {

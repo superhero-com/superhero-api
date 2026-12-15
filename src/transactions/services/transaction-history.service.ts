@@ -8,6 +8,11 @@ import type { Moment } from 'moment';
 import { DataSource, Repository } from 'typeorm';
 import { HistoricalDataDto } from '../dto/historical-data.dto';
 import { Transaction } from '../entities/transaction.entity';
+import {
+  buildPriceDto,
+  priceInCurrencySql,
+  RATE_CODES,
+} from '../utils/transaction-prices';
 
 export interface IGetPaginatedHistoricalDataProps {
   token: Token;
@@ -62,6 +67,34 @@ function parseInterval(interval: unknown): number {
   return seconds;
 }
 
+// The candles read these prices in AE and one currency only; building every
+// currency of every price would cost more than the query on a 10k-row range.
+const CANDLE_COLUMNS = [
+  'tx_hash',
+  'tx_type',
+  'volume',
+  'total_supply',
+  'created_at',
+  'buy_price_ae',
+  'previous_buy_price_ae',
+  'market_cap_ae',
+  ...RATE_CODES.map((code) => `rate_${code}`),
+].map((column) => `transactions.${column}`);
+
+function attachCandlePrices(rows: Transaction[], convertTo: string): void {
+  for (const row of rows) {
+    const rates = Object.fromEntries(
+      RATE_CODES.map((code) => [
+        code,
+        code === convertTo ? row[`rate_${code}`] : null,
+      ]),
+    ) as Parameters<typeof buildPriceDto>[1];
+    row.buy_price = buildPriceDto(row.buy_price_ae, rates);
+    row.previous_buy_price = buildPriceDto(row.previous_buy_price_ae, rates);
+    row.market_cap = buildPriceDto(row.market_cap_ae, rates);
+  }
+}
+
 @Injectable()
 export class TransactionHistoryService {
   private readonly logger = new Logger(TransactionHistoryService.name);
@@ -101,16 +134,17 @@ export class TransactionHistoryService {
         WITH transactions_in_intervals AS (
           SELECT 
             t.created_at,
-            CAST(NULLIF(t.buy_price->>$3, 'NaN') AS decimal) as price,
+            NULLIF(${priceInCurrencySql('t', 'buy_price', '$3')}, 'NaN') as price,
             t.volume,
-            (t.market_cap->>$3) as market_cap,
+            -- Text, as the json held it: MAX below compares these as strings.
+            bignumber_text(${priceInCurrencySql('t', 'market_cap', '$3')}) as market_cap,
             t.total_supply,
             to_timestamp(
               floor(extract(epoch from t.created_at) / $2) * $2
             ) as interval_start
           FROM transactions t
           WHERE t.sale_address = $1
-            AND t.buy_price->>$3 != 'NaN'
+            AND ${priceInCurrencySql('t', 'buy_price', '$3')} <> 'NaN'
         ),
         grouped_intervals AS (
           SELECT DISTINCT interval_start
@@ -219,6 +253,7 @@ export class TransactionHistoryService {
 
     const data = await this.transactionsRepository
       .createQueryBuilder('transactions')
+      .select(CANDLE_COLUMNS)
       .where('transactions.sale_address = :sale_address', {
         sale_address: props.token.sale_address,
       })
@@ -242,6 +277,7 @@ export class TransactionHistoryService {
       props.mode === 'aggregated'
         ? await this.transactionsRepository
             .createQueryBuilder('transactions')
+            .select(CANDLE_COLUMNS)
             .where('transactions.sale_address = :sale_address', {
               sale_address: props.token.sale_address,
             })
@@ -253,6 +289,10 @@ export class TransactionHistoryService {
             .getOne()
         : undefined;
 
+    attachCandlePrices(
+      firstBefore ? [...data, firstBefore] : data,
+      props.convertTo,
+    );
     return this.processAggregatedHistoricalData(
       data,
       props,
@@ -497,11 +537,11 @@ export class TransactionHistoryService {
           SELECT
             ${bucketExpr} AS bucket,
             t.created_at,
-            CAST(t.buy_price->>'ae' AS FLOAT) AS price
+            t.buy_price_ae::float8 AS price
           FROM transactions t
           WHERE t.sale_address = $1
             AND t.created_at >= NOW() - INTERVAL '${timeframe}'
-            AND t.buy_price->>'ae' != 'NaN'
+            AND t.buy_price_ae <> 'NaN'
         ) sub
         ORDER BY bucket, created_at DESC
         `,
@@ -516,10 +556,10 @@ export class TransactionHistoryService {
           `
           SELECT
             t.created_at AS truncated_time,
-            CAST(t.buy_price->>'ae' AS FLOAT) AS last_price
+            t.buy_price_ae::float8 AS last_price
           FROM transactions t
           WHERE t.sale_address = $1
-            AND t.buy_price->>'ae' != 'NaN'
+            AND t.buy_price_ae <> 'NaN'
           ORDER BY t.created_at DESC
           LIMIT 4
           `,
@@ -584,18 +624,18 @@ export class TransactionHistoryService {
             ) AS bucket_secs
           FROM transactions
           WHERE sale_address = $1
-            AND buy_price->>'ae' != 'NaN'
+            AND buy_price_ae <> 'NaN'
         ),
         bucketed AS (
           SELECT
             t.created_at,
-            CAST(t.buy_price->>'ae' AS FLOAT) AS price,
+            t.buy_price_ae::float8 AS price,
             to_timestamp(
               FLOOR(EXTRACT(EPOCH FROM t.created_at) / s.bucket_secs) * s.bucket_secs
             ) AS bucket
           FROM transactions t, span s
           WHERE t.sale_address = $1
-            AND t.buy_price->>'ae' != 'NaN'
+            AND t.buy_price_ae <> 'NaN'
         )
         SELECT DISTINCT ON (bucket)
           bucket AS truncated_time,
@@ -614,10 +654,10 @@ export class TransactionHistoryService {
           `
           SELECT
             t.created_at AS truncated_time,
-            CAST(t.buy_price->>'ae' AS FLOAT) AS last_price
+            t.buy_price_ae::float8 AS last_price
           FROM transactions t
           WHERE t.sale_address = $1
-            AND t.buy_price->>'ae' != 'NaN'
+            AND t.buy_price_ae <> 'NaN'
           ORDER BY t.created_at DESC
           LIMIT 4
           `,

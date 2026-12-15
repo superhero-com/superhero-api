@@ -14,6 +14,7 @@ import { RoomNotificationPreference } from './room-notification-preference.entit
 import { RoomMessageSeen } from './room-message-seen.entity';
 import { TokenBalance } from './token-balance.entity';
 import { RoomBackfillState } from './room-backfill-state.entity';
+import { RoomRetiredPubkey } from './room-retired-pubkey.entity';
 
 /**
  * DB integration (Task 00): apply the ordered TGR migrations on a real Postgres and
@@ -52,6 +53,7 @@ d('TGR migrations (integration)', () => {
         RoomMessageSeen,
         TokenBalance,
         RoomBackfillState,
+        RoomRetiredPubkey,
       ],
       migrations: TGR_MIGRATIONS,
       seedSql: [MINIMAL_TOKEN_TABLE_SQL],
@@ -109,6 +111,7 @@ d('TGR migrations (integration)', () => {
       'room_message_seen',
       'token_balance',
       'room_backfill_state',
+      'room_retired_pubkey',
     ]) {
       expect(await tableExists(t)).toBe(true);
     }
@@ -223,6 +226,7 @@ d('TGR migrations (integration)', () => {
       'room_message_seen',
       'token_balance',
       'room_backfill_state',
+      'room_retired_pubkey',
     ]) {
       expect(await tableExists(t)).toBe(false);
     }

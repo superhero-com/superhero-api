@@ -166,8 +166,7 @@ export class CacheDailyPostAnalyticsService {
   }
 
   /**
-   * Compute a per-day series live (no caching) - used when filtering by sender_address
-   * for arbitrary ranges. Uses a single GROUP BY query.
+   * Compute a per-day series live (no caching).
    */
   async getDateRangeAnalyticsLive(
     startDate: Date,
@@ -210,42 +209,31 @@ export class CacheDailyPostAnalyticsService {
       return [];
     }
 
-    // cumulative totals: one query for the cumulative count up to each day's end
-    const dayKeys = rows.map((row) =>
-      moment(row.day).startOf('day').format('YYYY-MM-DD'),
+    // One count before the range plus a running sum, not a full count per day.
+    const baseParams: any[] = [startOfRange];
+    let baseSenderFilter = '';
+    if (senderAddress) {
+      baseParams.push(senderAddress);
+      baseSenderFilter = ' AND sender_address = $2';
+    }
+    const [base] = await this.postsRepository.query(
+      `SELECT COUNT(*)::int AS total
+       FROM posts
+       WHERE created_at < $1 AND is_hidden = false AND post_id IS NULL${baseSenderFilter}`,
+      baseParams,
     );
 
-    const cumulativeMap = new Map<string, number>();
-    for (const dayKey of dayKeys) {
-      const endOfThatDay = moment(dayKey).endOf('day').toDate();
-      const cumulativeWhere: string[] = [
-        'created_at < $1',
-        'is_hidden = false',
-        'post_id IS NULL',
-      ];
-      const cumulativeParams: any[] = [endOfThatDay];
-      if (senderAddress) {
-        cumulativeParams.push(senderAddress);
-        cumulativeWhere.push('sender_address = $2');
-      }
-      const [cumulative] = await this.postsRepository.query(
-        `SELECT COUNT(*)::int AS total
-         FROM posts
-         WHERE ${cumulativeWhere.join(' AND ')}`,
-        cumulativeParams,
-      );
-      cumulativeMap.set(dayKey, Number(cumulative?.total ?? 0));
-    }
-
+    let cumulativeTotalPosts = Number(base?.total ?? 0);
     return rows.map((row) => {
-      const dayKey = moment(row.day).startOf('day').format('YYYY-MM-DD');
+      const totalPosts = Number(row.total_posts ?? 0);
+      cumulativeTotalPosts += totalPosts;
       return {
-        date: dayKey,
-        total_posts: Number(row.total_posts ?? 0),
+        date: moment(row.day).startOf('day').format('YYYY-MM-DD'),
+        total_posts: totalPosts,
         total_comments: Number(row.total_comments ?? 0),
         total_all: Number(row.total_all ?? 0),
         total_unique_posters: Number(row.total_unique_posters ?? 0),
-        cumulative_total_posts: cumulativeMap.get(dayKey) ?? 0,
+        cumulative_total_posts: cumulativeTotalPosts,
         avg_comments_per_post: Number(row.avg_comments_per_post ?? 0),
       };
     });

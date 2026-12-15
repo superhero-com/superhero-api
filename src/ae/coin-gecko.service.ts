@@ -25,7 +25,6 @@ import { CoinHistoricalPriceService } from '@/ae-pricing/services/coin-historica
 
 const COIN_GECKO_API_URL = 'https://api.coingecko.com/api/v3';
 const DEFAULT_MARKET_DATA_MAX_AGE_MS = 3 * 60 * 1000;
-const FALLBACK_MARKET_DATA_CACHE_TTL_MS = 60 * 60 * 1000;
 const RATES_CACHE_KEY = 'coingecko:rates';
 
 export interface CoinGeckoMarketResponse {
@@ -109,7 +108,9 @@ export class CoinGeckoService {
           data: marketData,
           fetchedAt: Date.now(),
         };
-        await this.cacheManager.set(cacheKey, payload, 24 * 60 * 60 * 1000);
+        // No TTL: the store drops TTL'd writes, and the cron overwrites this
+        // every 10 min. Stale live data beats the bundled snapshot.
+        await this.cacheManager.set(cacheKey, payload);
         this.logger.debug('Synced market data from CoinGecko');
       }
     } catch (error) {
@@ -255,9 +256,9 @@ export class CoinGeckoService {
   }
 
   /**
-   * Returns market data from Redis cache only.
-   * Fresh data is kept populated by syncAllFromApi().
-   * Returns stale cached data if cache exists; throws 503 if cache is empty.
+   * Serves the cached market data however old; syncAllFromApi() keeps it fresh.
+   * An empty cache falls back to the bundled snapshot (aeternity/usd only, else
+   * 503), which is not cached so it can never replace a live sync.
    */
   async getCoinMarketData(
     coinId: string,
@@ -290,21 +291,6 @@ export class CoinGeckoService {
 
     const fallbackMarketData = this.getFallbackMarketData(coinId, currencyCode);
     if (fallbackMarketData) {
-      try {
-        await this.cacheManager.set(
-          cacheKey,
-          {
-            data: fallbackMarketData,
-            fetchedAt: Date.now(),
-          } satisfies CachedMarket,
-          FALLBACK_MARKET_DATA_CACHE_TTL_MS,
-        );
-      } catch (error) {
-        this.logger.warn(
-          `Failed to cache fallback market data (${cacheKey}):`,
-          error,
-        );
-      }
       return fallbackMarketData;
     }
 
@@ -603,9 +589,11 @@ export class CoinGeckoService {
       }
 
       if (marketData.length > 0) {
-        const result = camelcaseKeysDeep(
-          marketData[0],
-        ) as CoinGeckoMarketResponse;
+        const result: CoinGeckoMarketResponse = {
+          ...(camelcaseKeysDeep(marketData[0]) as CoinGeckoMarketResponse),
+          dataSource: 'coingecko',
+          isFallback: false,
+        };
         this.logger.debug(
           `Fetched CoinGecko market data for ${coinId} in ${currencyCode}`,
         );

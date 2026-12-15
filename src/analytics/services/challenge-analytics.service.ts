@@ -183,7 +183,7 @@ export class ChallengeAnalyticsService {
          COALESCE(SUM(
            CASE
              WHEN tx_type IN ('buy','sell','create_community')
-               THEN CAST(NULLIF(amount->>'ae','NaN') AS DECIMAL)
+               THEN NULLIF(amount_ae, 'NaN')
              ELSE 0
            END
          ), 0) AS total_volume_ae

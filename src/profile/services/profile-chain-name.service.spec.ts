@@ -1,3 +1,4 @@
+import { SponsorAccountBusyError } from './profile-spend-queue.service';
 jest.mock('../profile.constants', () => ({
   PROFILE_CHAIN_NAME_PRIVATE_KEY:
     '1111111111111111111111111111111111111111111111111111111111111111',
@@ -1045,6 +1046,26 @@ describe('ProfileChainNameService', () => {
       salt: '42',
       preclaim_height: 99,
     };
+
+    it.each(['pending', 'preclaimed', 'claimed'])(
+      'defers a busy shared sponsor without exhausting %s claims',
+      async (status) => {
+        const { tick, row, chain, name, profileSpendQueueService } = setupSends(
+          { ...preclaimed, status },
+        );
+        if (status === 'claimed') chain.owner = sponsorAddress;
+        profileSpendQueueService.enqueueSpend.mockRejectedValue(
+          new SponsorAccountBusyError(),
+        );
+        for (let n = 0; n < 12; n++) await tick();
+        expect(row.status).toBe(status);
+        expect(row.retry_count).toBe(0);
+        expect(row.next_retry_at.getTime()).toBeGreaterThan(Date.now());
+        expect(name.preclaim).not.toHaveBeenCalled();
+        expect(name.update).not.toHaveBeenCalled();
+        expect(sendTransaction).not.toHaveBeenCalled();
+      },
+    );
 
     it('preclaims through the sponsor spend queue and stores the salt', async () => {
       const { tick, row, name, service, profileSpendQueueService } = setupSends(

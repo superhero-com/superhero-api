@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Account } from '@/account/entities/account.entity';
 import { AccountService } from '@/account/services/account.service';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import { installTransactionPriceColumns } from '@/test/harness/transaction-prices';
 import { Token } from '@/tokens/entities/token.entity';
 import { TokenTradeEligibilityCounts } from '@/tokens/entities/token-trade-eligibility-counts.entity';
 import { Transaction } from '@/transactions/entities/transaction.entity';
@@ -67,6 +68,7 @@ d('BclPlugin.onReorg (integration)', () => {
       migrations: [],
     });
     await db.dataSource.synchronize();
+    await installTransactionPriceColumns(db.dataSource);
   }, 60_000);
 
   afterAll(async () => {

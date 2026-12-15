@@ -42,7 +42,7 @@ export const NIP29_ROLE_MEMBER = 'member';
  *  - {@link seedRoomAdmins}: idempotent seed (enqueue one `9000` role=admin per
  *    configured admin). Safe to call on create AND on backfill (Task 09) AND on
  *    reconcile — `9000` is relay-replaceable so a re-seed is a relay no-op.
- *  - {@link convergeRoomAdmins}: read-diff-publish for reconciliation (Task 11):
+ *  - {@link convergeRoomAdmins}: diff-publish for reconciliation (Task 11):
  *    promote configured-not-yet-admin, demote admin-no-longer-configured, never
  *    demoting the bot key (relay last-admin guard, §10).
  *  - {@link isConfiguredAdmin}: the balance-gating exemption predicate Task 10
@@ -135,42 +135,41 @@ export class RoomAdminsService {
    * Reconcile the relay's CURRENT admin set against the configured set for one
    * room (called by Task 11 every reconciliation pass):
    *  - promote configured-not-yet-admin → `9000` role=admin;
-   *  - demote admin-no-longer-configured → `9006` set-roles=member;
+   *  - demote an admin that is neither configured nor in `keep` → `9006`
+   *    set-roles=member;
    *  - NEVER demote the bot key (creator + relay admin, §10) — keeping it admin
    *    means the relay last-admin guard is not tripped. If a diff would target
    *    the bot key it is filtered out by {@link diffRoomAdmins}; we assert/log if
    *    the converge would otherwise empty the admin set.
    *
-   * `currentAdmins` is the relay-served `39001` admin list (hex). Task 11 reads
-   * it (it owns the `39001`/`39002` read-back scheduling) and passes it in; when
-   * omitted we conservatively fall back to the `39002` member set via the writer
-   * (a member present there but not configured is still only DEMOTED, never the
-   * bot). Idempotent: equal sets emit no publishes. Returns the enqueued count.
+   * `currentAdmins` must be the relay-served `39001` admin list (hex), never the
+   * `39002` member list: every member in it would be demoted. `keep` holds the
+   * room's on-chain moderators. Equal sets emit no publishes, but a demotion
+   * repeats every pass while `39001` is stale (see
+   * {@link RelayWriter.fetchGroupAdmins}), which re-applies it after a relay
+   * restart reloads roles from `39001`. Returns the enqueued count.
    */
   async convergeRoomAdmins(
     saleAddress: string,
-    currentAdmins?: readonly string[],
+    currentAdmins: readonly string[],
+    keep: readonly string[],
   ): Promise<number> {
     if (!saleAddress) {
       return 0;
     }
     const groupId = this.groupId(saleAddress);
 
-    // Default to a direct `39002` read via the writer when the caller does not
-    // supply the relay's `39001` admin set (Task 11 supplies the real admin list).
-    const current =
-      currentAdmins ?? Array.from(await this.relay.fetchGroupMembers(groupId));
-
     const { toPromote, toDemote } = diffRoomAdmins(
       this.configuredAdmins,
-      current,
+      currentAdmins,
       this.relay.pubkey,
+      keep,
     );
 
     // Safety: the bot key is always retained admin (§10); a converge that would
     // demote every admin should never happen. Log loudly if it would.
     if (toDemote.length > 0 && toPromote.length === 0) {
-      const remaining = new Set(current.map((c) => c.toLowerCase()));
+      const remaining = new Set(currentAdmins.map((c) => c.toLowerCase()));
       for (const hex of toDemote) {
         remaining.delete(hex);
       }

@@ -1,8 +1,6 @@
 import {
   BadRequestException,
   GoneException,
-  HttpException,
-  HttpStatus,
   Inject,
   Injectable,
   Logger,
@@ -11,7 +9,7 @@ import {
 import { ConfigType } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, LessThan, MoreThan, Repository } from 'typeorm';
+import { IsNull, LessThan, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { verifyAeAddressSignature } from '@/profile/services/profile-signature.util';
 import { DeviceChallenge } from '../entities/device-challenge.entity';
@@ -57,23 +55,8 @@ export class DeviceChallengeService {
    * be wrong for any intent that doesn't bind to the device-link message).
    */
   async issue(address: string): Promise<IssuedChallenge> {
-    // Per-address DoS guard: prune any expired/consumed-old rows opportunistically,
-    // then refuse if too many pending live ones remain.
-    await this.pruneAddress(address);
-    const pending = await this.challengeRepository.count({
-      where: {
-        address,
-        consumed_at: IsNull(),
-        expires_at: MoreThan(new Date()),
-      },
-    });
-    if (pending >= this.config.challengeMaxPendingPerAddress) {
-      throw new HttpException(
-        'Too many pending challenges for this address',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
+    // No per-address cap: the address is unproven, so a cap lets anyone lock its
+    // owner out. The per-IP RateLimitGuard and cleanupExpired bound the table.
     const nonce = randomBytes(16).toString('hex');
     const expiresAt = new Date(Date.now() + this.config.challengeTtlMs);
     await this.challengeRepository.save({
@@ -237,29 +220,8 @@ export class DeviceChallengeService {
   }
 
   /**
-   * Per-address opportunistic prune. Drops expired challenges and consumed
-   * challenges older than 1 hour for this address. Keeps `issue()` from being
-   * a slow accumulator on the same address.
-   */
-  private async pruneAddress(address: string): Promise<void> {
-    const now = new Date();
-    const consumedCutoff = new Date(Date.now() - 60 * 60 * 1000);
-    await this.challengeRepository
-      .createQueryBuilder()
-      .delete()
-      .where('address = :address', { address })
-      .andWhere(
-        '(expires_at < :now OR (consumed_at IS NOT NULL AND consumed_at < :consumedCutoff))',
-        { now, consumedCutoff },
-      )
-      .execute();
-  }
-
-  /**
-   * Sweep expired challenges every 10 minutes (was: daily). With per-address rate
-   * capping in `issue()` the table stays small, but a runaway client (or test)
-   * can still create thousands of rows in a single 10-minute window — keep this
-   * tick frequent enough that the table never grows large in production.
+   * Sweep expired challenges every 10 minutes. It is the only thing that deletes
+   * rows, so a long interval would let the table grow.
    *
    * Multi-replica safety: the lock+delete pair runs inside a single transaction
    * so both statements share the same Postgres connection, and we use

@@ -100,9 +100,9 @@ export class IdentityBackfillService implements OnApplicationBootstrap {
         const hex = normalizePubkey(links.get(address));
         if (hex) {
           this.identityService.setCacheEntry(address, hex);
-          await this.membershipRepo.update(
+          await this.identityService.setMemberPubkey(
             { member_address: address },
-            { member_pubkey: hex },
+            hex,
           );
           result.linked += 1;
         } else {
@@ -110,9 +110,9 @@ export class IdentityBackfillService implements OnApplicationBootstrap {
           // stays null. We never persist a malformed pubkey, and we do NOT touch
           // eligibility/relay_state (Task 06/10 own those).
           this.identityService.clearCacheEntry(address);
-          await this.membershipRepo.update(
+          await this.identityService.setMemberPubkey(
             { member_address: address },
-            { member_pubkey: null },
+            null,
           );
           result.unlinked += 1;
         }

@@ -3,8 +3,9 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Account } from '@/account/entities/account.entity';
 import { RoomMembership } from '../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { IdentityService } from './identity.service';
-import { TGR_LINK_CHANGED } from '../events';
+import { TGR_LINK_CHANGED, TGR_PUBKEY_RETIRED } from '../events';
 import tgrConfig from '../config/tgr.config';
 
 // nostr-tools/nip19 is mocked (real module pulls in @noble/* ESM, untransformable
@@ -32,7 +33,11 @@ describe('IdentityService (Task 05)', () => {
     find: jest.Mock;
     createQueryBuilder: jest.Mock;
   };
-  let membershipRepo: { update: jest.Mock };
+  let membershipRepo: {
+    query: jest.Mock;
+    metadata: { schema?: string; tableName: string };
+  };
+  let retiredRepo: { metadata: { schema?: string; tableName: string } };
   let eventEmitter: { emit: jest.Mock };
   let qb: {
     select: jest.Mock;
@@ -51,7 +56,11 @@ describe('IdentityService (Task 05)', () => {
       find: jest.fn().mockResolvedValue([]),
       createQueryBuilder: jest.fn().mockReturnValue(qb),
     };
-    membershipRepo = { update: jest.fn().mockResolvedValue(undefined) };
+    membershipRepo = {
+      query: jest.fn().mockResolvedValue([]),
+      metadata: { tableName: 'room_membership' },
+    };
+    retiredRepo = { metadata: { tableName: 'room_retired_pubkey' } };
     eventEmitter = { emit: jest.fn() };
 
     const moduleRef = await Test.createTestingModule({
@@ -63,6 +72,10 @@ describe('IdentityService (Task 05)', () => {
           useValue: membershipRepo,
         },
         {
+          provide: getRepositoryToken(RoomRetiredPubkey),
+          useValue: retiredRepo,
+        },
+        {
           provide: tgrConfig.KEY,
           useValue: { nostrLinkProvider: PROVIDER },
         },
@@ -72,6 +85,14 @@ describe('IdentityService (Task 05)', () => {
 
     service = moduleRef.get(IdentityService);
   });
+
+  /** Asserts the single `setMemberPubkey` statement wrote `pubkey` for `address`. */
+  function expectPubkeyWrite(address: string, pubkey: string | null): void {
+    expect(membershipRepo.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = membershipRepo.query.mock.calls[0];
+    expect(sql).toContain('WHERE member_address = $1');
+    expect(params).toEqual([address, pubkey]);
+  }
 
   describe('getPubkeyForAddress', () => {
     it('returns hex for a holder linked with a hex pubkey', async () => {
@@ -155,10 +176,7 @@ describe('IdentityService (Task 05)', () => {
       });
       await service.onLinkChanged({ address: ADDRESS });
 
-      expect(membershipRepo.update).toHaveBeenCalledWith(
-        { member_address: ADDRESS },
-        { member_pubkey: HEX },
-      );
+      expectPubkeyWrite(ADDRESS, HEX);
       // The originating event already reached Task 06; re-emitting would loop.
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -167,15 +185,12 @@ describe('IdentityService (Task 05)', () => {
       accountRepo.findOne.mockResolvedValue({ address: ADDRESS, links: {} });
       await service.onLinkChanged({ address: ADDRESS });
 
-      expect(membershipRepo.update).toHaveBeenCalledWith(
-        { member_address: ADDRESS },
-        { member_pubkey: null },
-      );
+      expectPubkeyWrite(ADDRESS, null);
     });
 
     it('ignores an empty payload', async () => {
       await service.onLinkChanged({ address: '' });
-      expect(membershipRepo.update).not.toHaveBeenCalled();
+      expect(membershipRepo.query).not.toHaveBeenCalled();
     });
   });
 
@@ -187,10 +202,7 @@ describe('IdentityService (Task 05)', () => {
       });
       await service.reresolveAddress(ADDRESS);
 
-      expect(membershipRepo.update).toHaveBeenCalledWith(
-        { member_address: ADDRESS },
-        { member_pubkey: HEX },
-      );
+      expectPubkeyWrite(ADDRESS, HEX);
       expect(eventEmitter.emit).toHaveBeenCalledWith(TGR_LINK_CHANGED, {
         address: ADDRESS,
       });
@@ -200,10 +212,7 @@ describe('IdentityService (Task 05)', () => {
       accountRepo.findOne.mockResolvedValue({ address: ADDRESS, links: {} });
       await service.reresolveAddress(ADDRESS);
 
-      expect(membershipRepo.update).toHaveBeenCalledWith(
-        { member_address: ADDRESS },
-        { member_pubkey: null },
-      );
+      expectPubkeyWrite(ADDRESS, null);
       expect(eventEmitter.emit).toHaveBeenCalledWith(TGR_LINK_CHANGED, {
         address: ADDRESS,
       });
@@ -220,13 +229,10 @@ describe('IdentityService (Task 05)', () => {
 
       // member_pubkey set to null (not the malformed value), eligibility/
       // relay_state untouched (this service writes neither).
-      expect(membershipRepo.update).toHaveBeenCalledWith(
-        { member_address: ADDRESS },
-        { member_pubkey: null },
-      );
-      const updateArg = membershipRepo.update.mock.calls[0][1];
-      expect(updateArg).not.toHaveProperty('eligible');
-      expect(updateArg).not.toHaveProperty('relay_state');
+      expectPubkeyWrite(ADDRESS, null);
+      const [sql] = membershipRepo.query.mock.calls[0];
+      expect(sql).not.toMatch(/eligible = \$/);
+      expect(sql).not.toMatch(/relay_state = \$/);
     });
   });
 
@@ -245,6 +251,104 @@ describe('IdentityService (Task 05)', () => {
       service.clearCacheEntry(ADDRESS);
       expect(service.cacheSize).toBe(0);
       expect((service as any).pubkeyToAddress.get(HEX)).toBeUndefined();
+    });
+  });
+
+  // The SQL itself runs against Postgres in identity.service.integration.spec.ts.
+  describe('setMemberPubkey', () => {
+    const OLD = 'c'.repeat(64);
+
+    it('returns the retired keys and emits tgr.pubkey.retired for each', async () => {
+      membershipRepo.query.mockResolvedValue([
+        {
+          sale_address: 'ct_a',
+          member_address: ADDRESS,
+          pubkey: OLD,
+          relay_state: 'added',
+        },
+        {
+          sale_address: 'ct_b',
+          member_address: ADDRESS,
+          pubkey: OLD,
+          relay_state: 'pending_add',
+        },
+      ]);
+
+      const retired = await service.setMemberPubkey(
+        { member_address: ADDRESS },
+        HEX,
+      );
+
+      expect(retired).toEqual([
+        {
+          saleAddress: 'ct_a',
+          memberAddress: ADDRESS,
+          pubkey: OLD,
+          relayState: 'added',
+        },
+        {
+          saleAddress: 'ct_b',
+          memberAddress: ADDRESS,
+          pubkey: OLD,
+          relayState: 'pending_add',
+        },
+      ]);
+      expect(eventEmitter.emit.mock.calls).toEqual([
+        [
+          TGR_PUBKEY_RETIRED,
+          { saleAddress: 'ct_a', memberAddress: ADDRESS, pubkey: OLD },
+        ],
+        [
+          TGR_PUBKEY_RETIRED,
+          { saleAddress: 'ct_b', memberAddress: ADDRESS, pubkey: OLD },
+        ],
+      ]);
+    });
+
+    it('records but does not emit for a row whose key was already removed', async () => {
+      membershipRepo.query.mockResolvedValue([
+        {
+          sale_address: 'ct_a',
+          member_address: ADDRESS,
+          pubkey: OLD,
+          relay_state: 'removed',
+        },
+      ]);
+
+      const retired = await service.setMemberPubkey(
+        { member_address: ADDRESS },
+        null,
+      );
+
+      expect(retired).toHaveLength(1);
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('writes the other row columns in the same statement, by id', async () => {
+      await service.setMemberPubkey({ id: 7 }, HEX, {
+        eligible: true,
+        role: 'admin',
+        relay_state: 'pending_add',
+      });
+
+      const [sql, params] = membershipRepo.query.mock.calls[0];
+      expect(sql).toContain('WHERE id = $1');
+      expect(sql).toContain('eligible = $3, role = $4, relay_state = $5');
+      expect(params).toEqual([7, HEX, true, 'admin', 'pending_add']);
+    });
+
+    it('qualifies both tables with the repository schema', async () => {
+      membershipRepo.metadata = { schema: 'tgr', tableName: 'room_membership' };
+      retiredRepo.metadata = {
+        schema: 'tgr',
+        tableName: 'room_retired_pubkey',
+      };
+
+      await service.setMemberPubkey({ member_address: ADDRESS }, HEX);
+
+      const [sql] = membershipRepo.query.mock.calls[0];
+      expect(sql).toContain('FROM "tgr"."room_membership"');
+      expect(sql).toContain('INSERT INTO "tgr"."room_retired_pubkey"');
     });
   });
 });

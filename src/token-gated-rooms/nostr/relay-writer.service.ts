@@ -50,7 +50,8 @@ const nowSec = (): number => Math.floor(Date.now() / 1000);
  */
 const RELAY_RECONNECT_MAX_MS = 10 * 60 * 1000;
 
-/** Relay-served `39002` member kind we read for `fetchGroupMembers`. */
+/** Relay-served `39001` admin and `39002` member kinds we read. */
+const KIND_GROUP_ADMINS = 39001;
 const KIND_GROUP_MEMBERS = 39002;
 
 /**
@@ -63,7 +64,8 @@ const KIND_GROUP_MEMBERS = 39002;
  *     queue while unhealthy rather than burning retries),
  *   - `publish(template)` finalize+sign+publish that waits for the relay ACK up
  *     to `publishAckTimeoutMs` and distinguishes ok / reject / timeout,
- *   - `fetchGroupMembers(groupId)` one-shot `39002` read (for Task 11).
+ *   - `fetchGroupMembers(groupId)` / `fetchGroupAdmins(groupId)` one-shot
+ *     `39002` / `39001` reads (for Task 11).
  *
  * It holds NO desired-state and NO membership cache — idempotency is relay-owned
  * (§6.3). The nsec is decoded once and NEVER logged (only the pubkey is).
@@ -255,14 +257,29 @@ export class RelayWriterService
 
   /**
    * One-shot read of a group's current members from the relay-signed `39002`
-   * (Task 07 §1.5). Issues a `REQ` for `kinds:[39002]` `#d:[groupId]`, collects
-   * the `["p", …]` pubkeys, awaits EOSE, then closes the sub. NOT a live
-   * subscription (the kind-9/11 message subscriber is Task 14). Task 11 calls
-   * this instead of opening its own connection.
+   * (Task 07 §1.5). NOT a live subscription (the kind-9/11 message subscriber is
+   * Task 14). Task 11 calls this instead of opening its own connection.
    */
   async fetchGroupMembers(groupId: string): Promise<Set<string>> {
+    return this.fetchGroupPubkeys(KIND_GROUP_MEMBERS, groupId, 'membership');
+  }
+
+  /**
+   * One-shot read of a group's admins from the relay-signed `39001`. A `9006`
+   * does not rebuild `39001`, so it can still list someone demoted that way.
+   */
+  async fetchGroupAdmins(groupId: string): Promise<Set<string>> {
+    return this.fetchGroupPubkeys(KIND_GROUP_ADMINS, groupId, 'admin');
+  }
+
+  /** `REQ` one kind for `#d:[groupId]`, collect its `p` pubkeys, close at EOSE. */
+  private async fetchGroupPubkeys(
+    kind: number,
+    groupId: string,
+    label: string,
+  ): Promise<Set<string>> {
     const relay = await this.ensureConnected();
-    const members = new Set<string>();
+    const pubkeys = new Set<string>();
 
     return await new Promise<Set<string>>((resolve, reject) => {
       let settled = false;
@@ -278,38 +295,34 @@ export class RelayWriterService
           // already closed
         }
         if (error) reject(error);
-        else resolve(members);
+        else resolve(pubkeys);
       };
 
       const timer = setTimeout(() => {
         // Same as a publish ACK timeout: the socket may be dead without ever
         // closing, and only a reconnect finds out.
         if (this.relay === relay) {
-          this.markUnhealthy('membership read timed out');
+          this.markUnhealthy(`${label} read timed out`);
           this.scheduleReconnect();
         }
-        finish(new Error('Relay membership read timed out'));
+        finish(new Error(`Relay ${label} read timed out`));
       }, this.config.publishAckTimeoutMs);
       timer.unref?.();
 
-      const sub = relay.subscribe(
-        [{ kinds: [KIND_GROUP_MEMBERS], '#d': [groupId] }],
-        {
-          // Our deadline must reject before nostr-tools synthesizes EOSE.
-          eoseTimeout: this.config.publishAckTimeoutMs + 1000,
-          onevent: (event: NostrEvent) => {
-            // 39002 carries one `p` tag per member; collect them all.
-            for (const tag of event.tags) {
-              if (tag[0] === 'p' && typeof tag[1] === 'string') {
-                members.add(tag[1]);
-              }
+      const sub = relay.subscribe([{ kinds: [kind], '#d': [groupId] }], {
+        // Our deadline must reject before nostr-tools synthesizes EOSE.
+        eoseTimeout: this.config.publishAckTimeoutMs + 1000,
+        onevent: (event: NostrEvent) => {
+          for (const tag of event.tags) {
+            if (tag[0] === 'p' && typeof tag[1] === 'string') {
+              pubkeys.add(tag[1]);
             }
-          },
-          oneose: () => finish(),
-          onclose: (reason) =>
-            finish(new Error(`Relay membership read failed: ${reason}`)),
+          }
         },
-      );
+        oneose: () => finish(),
+        onclose: (reason) =>
+          finish(new Error(`Relay ${label} read failed: ${reason}`)),
+      });
     });
   }
 

@@ -1,5 +1,5 @@
 import { AccountService } from '@/account/services/account.service';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
@@ -13,6 +13,8 @@ import { isSelfTip } from '@/tipping/utils/is-self-tip.util';
 import { SyncDirectionEnum } from '@/mdw-sync/types/sync-direction';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { TIP_RECEIVED_EVENT, TipReceivedEventPayload } from '../events';
+import type { ShortsTipsService } from '@/shorts/shorts-tips.service';
+import { parseShortTip } from '@/tipping/utils/short-tip.util';
 
 @Injectable()
 export class SocialTippingTransactionProcessorService {
@@ -28,6 +30,9 @@ export class SocialTippingTransactionProcessorService {
     private readonly postRepository: Repository<Post>,
     private readonly tokensService: TokensService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional()
+    @Inject('SHORTS_TIPS')
+    private readonly shortsTips?: ShortsTipsService,
   ) {}
 
   /**
@@ -45,6 +50,15 @@ export class SocialTippingTransactionProcessorService {
     if (!tipType) {
       return null;
     }
+    const short = parseShortTip(tipType);
+    if (
+      short &&
+      (!this.shortsTips ||
+        tx.block_height <= 0 ||
+        !/^[1-9]\d*$/.test(String(tx.raw?.amount)) ||
+        !(await this.shortsTips.accepts(tipType, tx.recipient_id)))
+    )
+      return null;
 
     // Wrap persistence in a transaction, then recalculate after commit.
     // A failure propagates so the batch processor parks the tx for retry.
@@ -124,13 +138,14 @@ export class SocialTippingTransactionProcessorService {
   /**
    * Validate transaction and determine tip type
    */
-  private validateTransaction(tx: Tx): false | 'TIP_PROFILE' | 'TIP_POST' {
+  private validateTransaction(tx: Tx): false | string {
     if (!tx || tx.type !== 'SpendTx' || !tx.raw?.payload) {
       return false;
     }
 
     try {
       const payloadData = decode(tx.raw.payload).toString();
+      if (parseShortTip(payloadData)) return payloadData;
       const supportedPayloads = ['TIP_PROFILE', 'TIP_POST'];
       if (
         !supportedPayloads.some((payload) => payloadData.startsWith(payload))
@@ -150,7 +165,7 @@ export class SocialTippingTransactionProcessorService {
    */
   private async saveTipFromTransaction(
     tx: Tx,
-    tipType: 'TIP_PROFILE' | 'TIP_POST',
+    tipType: string,
     manager: EntityManager,
   ): Promise<{ tip: Tip; post: Post | null } | null> {
     const tipRepository = manager.getRepository(Tip);
@@ -202,6 +217,7 @@ export class SocialTippingTransactionProcessorService {
         amount,
         type: tipType, // Save full tip type string to match TipService behavior
         post,
+        ...(parseShortTip(tipType) ? { indexed_tx: { hash: tx.hash } } : {}),
       },
       {
         conflictPaths: ['tx_hash'],

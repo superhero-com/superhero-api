@@ -13,6 +13,7 @@ import { RoomNotificationPreference } from '@/token-gated-rooms/entities/room-no
 import { RoomMessageSeen } from '@/token-gated-rooms/entities/room-message-seen.entity';
 import { TokenBalance } from '@/token-gated-rooms/entities/token-balance.entity';
 import { RoomBackfillState } from '@/token-gated-rooms/entities/room-backfill-state.entity';
+import { RoomRetiredPubkey } from '@/token-gated-rooms/entities/room-retired-pubkey.entity';
 import { IdentityService } from '@/token-gated-rooms/services/identity.service';
 import { EligibilityService } from '@/token-gated-rooms/services/eligibility.service';
 import { RoomsQueryService } from './rooms-query.service';
@@ -93,6 +94,7 @@ d('EligibilityService (integration)', () => {
         RoomMessageSeen,
         TokenBalance,
         RoomBackfillState,
+        RoomRetiredPubkey,
       ],
     });
     await ds.initialize();
@@ -108,6 +110,7 @@ d('EligibilityService (integration)', () => {
             Account,
             CommunityRoom,
             RoomMembership,
+            RoomRetiredPubkey,
             TokenBalance,
             Token,
           ],
@@ -116,6 +119,7 @@ d('EligibilityService (integration)', () => {
           Account,
           CommunityRoom,
           RoomMembership,
+          RoomRetiredPubkey,
           TokenBalance,
         ]),
       ],

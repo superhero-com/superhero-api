@@ -14,6 +14,14 @@ import { TGR_ELIGIBILITY_CHANGED } from '../events';
 
 const HEX = 'a'.repeat(64);
 
+/** The row write recomputeMember made through `identity.setMemberPubkey`. */
+function writtenRow(identity: {
+  setMemberPubkey: jest.MockInstance<any, any>;
+}): any {
+  const [, member_pubkey, values] = identity.setMemberPubkey.mock.calls[0];
+  return { ...values, member_pubkey };
+}
+
 function makeRoom(over: Partial<CommunityRoom> = {}): CommunityRoom {
   return {
     sale_address: 'ct_sale',
@@ -213,7 +221,9 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
     Pick<Repository<RoomMembership>, 'findOne' | 'update' | 'insert'>
   >;
   let tokenBalanceRepo: jest.Mocked<Pick<Repository<TokenBalance>, 'findOne'>>;
-  let identity: jest.Mocked<Pick<IdentityService, 'getPubkeyForAddress'>>;
+  let identity: jest.Mocked<
+    Pick<IdentityService, 'getPubkeyForAddress' | 'setMemberPubkey'>
+  >;
   let emitter: EventEmitter2;
   let emitSpy: jest.SpyInstance;
   let service: EligibilityService;
@@ -226,7 +236,10 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
       insert: jest.fn().mockResolvedValue(undefined),
     } as any;
     tokenBalanceRepo = { findOne: jest.fn() } as any;
-    identity = { getPubkeyForAddress: jest.fn().mockResolvedValue(HEX) } as any;
+    identity = {
+      getPubkeyForAddress: jest.fn().mockResolvedValue(HEX),
+      setMemberPubkey: jest.fn().mockResolvedValue([]),
+    } as any;
     emitter = new EventEmitter2();
     emitSpy = jest.spyOn(emitter, 'emit');
     service = new EligibilityService(
@@ -334,8 +347,8 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
     );
 
     expect(flipped).toBe(true);
-    expect(membershipRepo.update).toHaveBeenCalledWith(
-      { id: 1 },
+    expect(identity.setMemberPubkey.mock.calls[0][0]).toEqual({ id: 1 });
+    expect(writtenRow(identity)).toEqual(
       expect.objectContaining({
         eligible: false,
         relay_state: 'pending_remove',
@@ -382,7 +395,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
     );
 
     expect(flipped).toBe(true);
-    const update = membershipRepo.update.mock.calls[0][1] as any;
+    const update = writtenRow(identity);
     expect(update.eligible).toBe(false);
     expect(update.relay_state).toBe('pending_remove');
     expect(emitSpy).toHaveBeenCalledWith(TGR_ELIGIBILITY_CHANGED, {
@@ -426,7 +439,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
 
     // eligible flag did not flip (still eligible) but relay_state pulled back.
     expect(flipped).toBe(false);
-    const update = membershipRepo.update.mock.calls[0][1] as any;
+    const update = writtenRow(identity);
     expect(update.eligible).toBe(true);
     expect(update.relay_state).toBe('pending_add');
   });
@@ -451,7 +464,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
     );
 
     expect(flipped).toBe(true); // eligible flipped to false
-    const update = membershipRepo.update.mock.calls[0][1] as any;
+    const update = writtenRow(identity);
     expect(update.eligible).toBe(false);
     expect(update.role).toBe('admin');
     expect(update.relay_state).toBe('added'); // NOT pending_remove
@@ -473,7 +486,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
     const flipped = await service.recomputeMember(makeRoom(), 'ak_member');
 
     expect(flipped).toBe(false);
-    expect(membershipRepo.update).not.toHaveBeenCalled();
+    expect(identity.setMemberPubkey).not.toHaveBeenCalled();
     expect(membershipRepo.insert).not.toHaveBeenCalled();
     expect(emitSpy).not.toHaveBeenCalled();
   });
@@ -498,7 +511,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
 
     expect(flipped).toBe(true);
     expect(tokenBalanceRepo.findOne).not.toHaveBeenCalled(); // short-circuit
-    const update = membershipRepo.update.mock.calls[0][1] as any;
+    const update = writtenRow(identity);
     expect(update.eligible).toBe(false);
     expect(update.relay_state).toBe('pending_remove');
   });
@@ -530,7 +543,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
       memberAddress: 'ak_member',
       eligible: true,
     });
-    const update = membershipRepo.update.mock.calls[0][1] as any;
+    const update = writtenRow(identity);
     expect(update.member_pubkey).toBe(HEX);
     expect(update.relay_state).toBe('pending_add');
   });
@@ -553,7 +566,7 @@ describe('EligibilityService.recomputeMember (mocked repos)', () => {
     const flipped = await service.recomputeMember(makeRoom(), 'ak_member');
 
     expect(flipped).toBe(false);
-    expect(membershipRepo.update).not.toHaveBeenCalled();
+    expect(identity.setMemberPubkey).not.toHaveBeenCalled();
     expect(emitSpy).not.toHaveBeenCalled();
   });
 });
@@ -600,6 +613,7 @@ describe('EligibilityService.recomputeRoom (cursor batching, mocked QB)', () => 
       getPubkeysForAddresses: jest.fn((addresses: string[]) =>
         Promise.resolve(new Map(addresses.map((address) => [address, HEX]))),
       ),
+      setMemberPubkey: jest.fn().mockResolvedValue([]),
     };
     const emitter = new EventEmitter2();
     const emitSpy = jest.spyOn(emitter, 'emit');
@@ -617,7 +631,7 @@ describe('EligibilityService.recomputeRoom (cursor batching, mocked QB)', () => 
 
     expect(getMany).toHaveBeenCalledTimes(2);
     expect(flips).toBe(3);
-    expect(membershipRepo.update).toHaveBeenCalledTimes(3);
+    expect(identity.setMemberPubkey).toHaveBeenCalledTimes(3);
     expect(emitSpy).toHaveBeenCalledTimes(3);
     // Batched: one getPubkeysForAddresses call per page, zero per-member reads.
     expect(identity.getPubkeysForAddresses).toHaveBeenCalledTimes(2);
@@ -648,6 +662,7 @@ describe('EligibilityService.recomputeRoomFromHolders (seed, batched reads)', ()
       getPubkeysForAddresses: jest.fn((addresses: string[]) =>
         Promise.resolve(new Map(addresses.map((address) => [address, HEX]))),
       ),
+      setMemberPubkey: jest.fn().mockResolvedValue([]),
     };
     const emitter = new EventEmitter2();
     const service = new EligibilityService(

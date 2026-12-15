@@ -52,7 +52,10 @@ import {
 } from '../profile.constants';
 import { ProfileChainNameIpLimiter } from './profile-chain-name-ip-limiter';
 import { verifyAeAddressSignature } from './profile-signature.util';
-import { ProfileSpendQueueService } from './profile-spend-queue.service';
+import {
+  ProfileSpendQueueService,
+  SponsorAccountBusyError,
+} from './profile-spend-queue.service';
 import { mapWithConcurrency } from '@/utils/concurrency.util';
 
 const RETRYABLE_STATUSES: ChainNameClaimStatus[] = [
@@ -476,6 +479,19 @@ export class ProfileChainNameService {
         },
       );
     } catch (error) {
+      if (error instanceof SponsorAccountBusyError) {
+        await this.withLockedClaim(address, async (repo, entry) => {
+          if (
+            !entry ||
+            entry.status === 'completed' ||
+            entry.status === 'failed'
+          )
+            return;
+          entry.next_retry_at = new Date(Date.now() + 15000);
+          await repo.save(entry);
+        });
+        return;
+      }
       await this.markRetry(
         address,
         error instanceof Error ? error.message : String(error),
@@ -579,6 +595,19 @@ export class ProfileChainNameService {
         },
       );
     } catch (error) {
+      if (error instanceof SponsorAccountBusyError) {
+        await this.withLockedClaim(address, async (repo, entry) => {
+          if (
+            !entry ||
+            entry.status === 'completed' ||
+            entry.status === 'failed'
+          )
+            return;
+          entry.next_retry_at = new Date(Date.now() + 15000);
+          await repo.save(entry);
+        });
+        return;
+      }
       await this.markRetry(
         address,
         error instanceof Error ? error.message : String(error),
@@ -635,6 +664,19 @@ export class ProfileChainNameService {
         },
       );
     } catch (error) {
+      if (error instanceof SponsorAccountBusyError) {
+        await this.withLockedClaim(address, async (repo, entry) => {
+          if (
+            !entry ||
+            entry.status === 'completed' ||
+            entry.status === 'failed'
+          )
+            return;
+          entry.next_retry_at = new Date(Date.now() + 15000);
+          await repo.save(entry);
+        });
+        return;
+      }
       await this.markRetry(
         address,
         error instanceof Error ? error.message : String(error),

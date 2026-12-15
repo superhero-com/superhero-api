@@ -1,5 +1,7 @@
 import 'dotenv/config';
+import moment from 'moment';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import { installTransactionPriceColumns } from '@/test/harness/transaction-prices';
 import { Token } from '@/tokens/entities/token.entity';
 import { Transaction } from '../entities/transaction.entity';
 import { TransactionHistoryService } from './transaction-history.service';
@@ -72,6 +74,7 @@ d('TransactionHistoryService.getPaginatedHistoricalData (integration)', () => {
       migrations: [],
     });
     await db.dataSource.synchronize();
+    await installTransactionPriceColumns(db.dataSource);
     service = new TransactionHistoryService(
       db.dataSource.getRepository(Transaction),
       {} as any,
@@ -124,6 +127,48 @@ d('TransactionHistoryService.getPaginatedHistoricalData (integration)', () => {
       { convertedTo: 'usd', low: '7', high: '9', market_cap: '900' },
       { convertedTo: 'usd', low: '8', high: '8', market_cap: '800' },
     ]);
+  });
+
+  it('returns fiat prices in the text the json held', async () => {
+    // 0.2 AE at 0.05 USD/AE: a bare numeric product reads 0.010.
+    await insert('th_fiat', 'ct_fiat', '2026-01-01 00:10:00', '0.2', '0.01', 1);
+    const candles = await fetchHistory({
+      token: Object.assign(new Token(), {
+        sale_address: 'ct_fiat',
+        symbol: 'TKN',
+      }),
+      convertTo: 'usd',
+    });
+
+    expect(
+      quotes(candles).map(({ open, high, low, close }) => [
+        open,
+        high,
+        low,
+        close,
+      ]),
+    ).toEqual([['0.01', '0.01', '0.01', '0.01']]);
+  });
+
+  it('builds entity-loaded candles in the requested currency', async () => {
+    // One day-wide candle, so the machine's time zone can't split the trades.
+    const candles = await service.getHistoricalData({
+      token,
+      interval: 86_400,
+      convertTo: 'usd',
+      mode: 'normal',
+      startDate: moment.utc('2025-12-31T00:00:00Z'),
+      endDate: moment.utc('2026-01-02T00:00:00Z'),
+    } as any);
+
+    expect(
+      candles.map(({ quote }) => [
+        quote.low,
+        quote.high,
+        quote.close,
+        String(quote.market_cap),
+      ]),
+    ).toEqual([['7', '9', '8', '800']]);
   });
 
   it('closes each candle one interval after it opens', async () => {

@@ -1945,7 +1945,7 @@ export class TokensService {
               SUM(
                 CASE
                   WHEN t.tx_type IN ('buy', 'sell', 'create_community')
-                    THEN CAST(NULLIF(t.amount->>'ae', 'NaN') AS DECIMAL)
+                    THEN NULLIF(t.amount_ae, 'NaN')
                   ELSE 0
                 END
               ),

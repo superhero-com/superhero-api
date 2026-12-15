@@ -224,7 +224,7 @@ export class AccountService {
           COUNT(*) FILTER (WHERE tx_type = $2)::int        AS total_buy_tx_count,
           COUNT(*) FILTER (WHERE tx_type = $3)::int        AS total_sell_tx_count,
           COUNT(*) FILTER (WHERE tx_type = $4)::int        AS total_created_tokens,
-          COALESCE(SUM(CAST(NULLIF(amount->>'ae','NaN') AS DECIMAL)), 0) AS total_volume
+          COALESCE(SUM(NULLIF(amount_ae, 'NaN')), 0) AS total_volume
         FROM transactions
         WHERE address = $1
         GROUP BY address`,
@@ -343,7 +343,7 @@ export class AccountService {
           COUNT(*) FILTER (WHERE tx_type = $1)::int        AS total_buy_tx_count,
           COUNT(*) FILTER (WHERE tx_type = $2)::int        AS total_sell_tx_count,
           COUNT(*) FILTER (WHERE tx_type = $3)::int        AS total_created_tokens,
-          COALESCE(SUM(CAST(NULLIF(amount->>'ae','NaN') AS DECIMAL)), 0) AS total_volume
+          COALESCE(SUM(NULLIF(amount_ae, 'NaN')), 0) AS total_volume
         FROM transactions
         GROUP BY address`,
           [TX_FUNCTIONS.buy, TX_FUNCTIONS.sell, TX_FUNCTIONS.create_community],

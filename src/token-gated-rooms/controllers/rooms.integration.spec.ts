@@ -42,7 +42,6 @@ const tgrConfigStub = {
 
 const challengeConfig = {
   challengeTtlMs: 300_000,
-  challengeMaxPendingPerAddress: 5,
 } as any;
 
 d('Client room API (integration)', () => {

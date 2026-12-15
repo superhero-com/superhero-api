@@ -6,6 +6,8 @@ import {
   JOURNEY_FUNNELS,
   JOURNEY_LIMITS,
   JourneyFunnel,
+  PAGE_VIEW_EVENTS,
+  stepEvents,
 } from './journey.constants';
 import { JourneyRange } from './journey-range';
 import {
@@ -22,6 +24,8 @@ export type FunnelStepReport = {
   index: number;
   label: string;
   event: string;
+  /** Every event that completes the step (more than one for an either-or step). */
+  events: string[];
   count: number;
   /** Share of the people who did step 1, 0-100. */
   pctOfStart: number;
@@ -55,6 +59,30 @@ export type FunnelReport = {
   topDropOffs: FunnelDropOff[];
 };
 
+/** How the exits of a page ended. The five counts add up to `exits`. */
+export type ExitSplit = {
+  /** From app versions that did not record engagement yet: can't be split. */
+  unknown: number;
+  /** Nothing seen after the page view: no 10 s on the page, no scroll, no tap. */
+  bounced: number;
+  /** Engaged (time, scroll or a tap), then left without another page view. */
+  engaged: number;
+  /** Clicked a link to another site (explorer, X, a wallet app...). */
+  external: number;
+  /** Opened a page of the app in a new tab, which starts its own visit. */
+  newTab: number;
+};
+
+export type PageAction = {
+  event: string;
+  /** Times it happened. */
+  count: number;
+  /** Page views where it happened at least once. */
+  views: number;
+  /** views / page views, 0-100. */
+  pctOfViews: number;
+};
+
 export type PageFlowRow = {
   page: string;
   views: number;
@@ -62,7 +90,12 @@ export type PageFlowRow = {
   exits: number;
   /** exits / views, 0-100. */
   exitRate: number;
+  exitSplit: ExitSplit;
+  /** Page views with page_engaged. */
+  engagedViews: number;
   nextPages: { page: string; count: number }[];
+  /** What people did on this page, most page views first. */
+  actions: PageAction[];
 };
 
 export type PageFlowReport = {
@@ -112,6 +145,7 @@ export function buildFunnelSteps(
         index,
         label: step.label,
         event: step.event,
+        events: stepEvents(step),
         count,
         pctOfStart: start > 0 ? 100 : 0,
         pctKeptFromPrevious: null,
@@ -127,6 +161,7 @@ export function buildFunnelSteps(
       index,
       label: step.label,
       event: step.event,
+      events: stepEvents(step),
       count,
       pctOfStart: pct(count, start),
       pctKeptFromPrevious: previous > 0 ? pct(count, previous) : null,
@@ -175,7 +210,7 @@ export function buildFunnelSql(stepCount: number): string {
     `s1 AS (
       SELECT anon_id, MIN(occurred_at) AS t
       FROM journey_events
-      WHERE event = $3 AND occurred_at >= $1 AND occurred_at < $2
+      WHERE event = ANY($3::varchar[]) AND occurred_at >= $1 AND occurred_at < $2
       GROUP BY anon_id
     )`,
   ];
@@ -185,7 +220,7 @@ export function buildFunnelSql(stepCount: number): string {
       FROM s${i - 1} p
       JOIN journey_events e
         ON e.anon_id = p.anon_id
-       AND e.event = $${i + 2}
+       AND e.event = ANY($${i + 2}::varchar[])
        AND e.occurred_at >= p.t
        AND e.occurred_at >= $1
        AND e.occurred_at < $2
@@ -206,54 +241,149 @@ export function buildFunnelSql(stepCount: number): string {
 }
 
 /**
- * Page flow from `page_view` rows: the next page view of the same id is
- * the "next page", unless it comes more than 30 minutes later (or never), in
- * which case this view ended the visit and counts as an exit. A view whose
- * next view falls after the end of the range also counts as an exit.
+ * Page flow. Every event in range is tied to the page view it followed: per
+ * id, ordered by time, `seq` counts the page views so far, so an event with
+ * seq N happened on page view N (before the next one). A page view whose next
+ * page view comes more than 30 minutes later (or never, or after the range)
+ * ended the visit and counts as an exit. Each exit is then split by what
+ * happened on that view, first match wins: a link to another site, a page of
+ * the app opened in a new tab, engaged, or nothing at all (a bounce). Views
+ * before the first engaged view in range come from app versions that did not
+ * record engagement, so their exits are `unknown` rather than bounces. Per page
+ * also: the top 3 next pages and the actions taken there, counted per view.
+ *
+ * $1/$2 range, $3 visit gap minutes, $4 page limit, $5 events left out of
+ * the actions (sent with every view), $6 actions per page.
  */
 export const PAGE_FLOW_SQL = `
-  WITH pv AS (
-    SELECT anon_id, page, occurred_at,
+  WITH ev AS MATERIALIZED (
+    SELECT id, anon_id, event, page, occurred_at,
+      COUNT(*) FILTER (WHERE event = 'page_view') OVER (
+        PARTITION BY anon_id ORDER BY occurred_at, id
+        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+      ) AS seq
+    FROM journey_events
+    WHERE occurred_at >= $1 AND occurred_at < $2
+  ),
+  pv AS (
+    SELECT anon_id, seq, page, occurred_at,
       LEAD(page) OVER w AS next_page,
       LEAD(occurred_at) OVER w AS next_at
-    FROM journey_events
-    WHERE event = 'page_view' AND occurred_at >= $1 AND occurred_at < $2
+    FROM ev
+    WHERE event = 'page_view'
     WINDOW w AS (PARTITION BY anon_id ORDER BY occurred_at, id)
   ),
-  flagged AS (
-    SELECT anon_id, page,
+  acts AS (
+    SELECT anon_id, seq,
+      bool_or(event = 'page_engaged') AS engaged,
+      bool_or(event = 'outbound_click') AS external,
+      bool_or(event = 'new_tab_open') AS new_tab
+    FROM ev
+    WHERE seq > 0 AND event IN ('page_engaged', 'outbound_click', 'new_tab_open')
+    GROUP BY anon_id, seq
+  ),
+  -- Engagement is only recorded from the app release that sends it. Exits
+  -- of views before the first page_engaged in range can't be split.
+  since AS (
+    SELECT MIN(pv.occurred_at) AS t
+    FROM pv JOIN acts a ON a.anon_id = pv.anon_id AND a.seq = pv.seq
+    WHERE a.engaged
+  ),
+  flagged AS MATERIALIZED (
+    SELECT pv.anon_id, pv.seq, pv.page,
+      COALESCE(pv.occurred_at >= (SELECT t FROM since), false) AS known,
       CASE WHEN next_at IS NOT NULL AND next_at - occurred_at <= make_interval(mins => $3)
-        THEN next_page END AS next_in_visit
+        THEN next_page END AS next_in_visit,
+      COALESCE(a.engaged, false) AS engaged,
+      COALESCE(a.external, false) AS external,
+      COALESCE(a.new_tab, false) AS new_tab
     FROM pv
+    LEFT JOIN acts a ON a.anon_id = pv.anon_id AND a.seq = pv.seq
   ),
   per_page AS (
     SELECT page,
       COUNT(*)::int AS views,
       COUNT(DISTINCT anon_id)::int AS visitors,
-      COUNT(*) FILTER (WHERE next_in_visit IS NULL)::int AS exits
+      COUNT(*) FILTER (WHERE next_in_visit IS NULL)::int AS exits,
+      COUNT(*) FILTER (WHERE next_in_visit IS NULL AND NOT known)::int AS exits_unknown,
+      COUNT(*) FILTER (WHERE next_in_visit IS NULL AND known AND external)::int AS exits_external,
+      COUNT(*) FILTER (WHERE next_in_visit IS NULL AND known AND NOT external AND new_tab)::int AS exits_new_tab,
+      COUNT(*) FILTER (WHERE next_in_visit IS NULL AND known AND NOT external AND NOT new_tab AND engaged)::int AS exits_engaged,
+      COUNT(*) FILTER (WHERE next_in_visit IS NULL AND known AND NOT external AND NOT new_tab AND NOT engaged)::int AS exits_bounced,
+      COUNT(*) FILTER (WHERE engaged)::int AS engaged_views
     FROM flagged
     GROUP BY page
     ORDER BY exits DESC, views DESC, page
     LIMIT $4
   ),
-  -- MATERIALIZED: inlined, the per-page subquery below would rescan every
-  -- page view in the range once per page.
   next_ranked AS MATERIALIZED (
     SELECT page, next_in_visit AS next_page, COUNT(*)::int AS count,
       ROW_NUMBER() OVER (PARTITION BY page ORDER BY COUNT(*) DESC, next_in_visit) AS rn
     FROM flagged
     WHERE next_in_visit IS NOT NULL AND page IN (SELECT page FROM per_page)
     GROUP BY page, next_in_visit
+  ),
+  action_ranked AS MATERIALIZED (
+    SELECT f.page, e.event, COUNT(*)::int AS count,
+      COUNT(DISTINCT (e.anon_id, e.seq))::int AS views,
+      ROW_NUMBER() OVER (
+        PARTITION BY f.page ORDER BY COUNT(DISTINCT (e.anon_id, e.seq)) DESC, COUNT(*) DESC, e.event
+      ) AS rn
+    FROM ev e
+    JOIN flagged f ON f.anon_id = e.anon_id AND f.seq = e.seq
+    WHERE e.seq > 0 AND e.event <> ALL($5::varchar[])
+      AND f.page IN (SELECT page FROM per_page)
+    GROUP BY f.page, e.event
   )
-  SELECT p.page, p.views, p.visitors, p.exits,
+  SELECT p.*,
     COALESCE(
       (SELECT json_agg(json_build_object('page', n.next_page, 'count', n.count) ORDER BY n.rn)
        FROM next_ranked n WHERE n.page = p.page AND n.rn <= 3),
       '[]'::json
-    ) AS next_pages
+    ) AS next_pages,
+    COALESCE(
+      (SELECT json_agg(json_build_object('event', a.event, 'count', a.count, 'views', a.views) ORDER BY a.rn)
+       FROM action_ranked a WHERE a.page = p.page AND a.rn <= $6),
+      '[]'::json
+    ) AS actions
   FROM per_page p
   ORDER BY p.exits DESC, p.views DESC, p.page
 `;
+
+/** Shape one page-flow row. Pure, so the arithmetic is tested without a database. */
+export function toPageFlowRow(row: Record<string, any>): PageFlowRow {
+  const views = Number(row.views);
+  const exits = Number(row.exits);
+  return {
+    page: row.page,
+    views,
+    visitors: Number(row.visitors),
+    exits,
+    exitRate: pct(exits, views),
+    exitSplit: {
+      unknown: Number(row.exits_unknown ?? 0),
+      bounced: Number(row.exits_bounced ?? 0),
+      engaged: Number(row.exits_engaged ?? 0),
+      external: Number(row.exits_external ?? 0),
+      newTab: Number(row.exits_new_tab ?? 0),
+    },
+    engagedViews: Number(row.engaged_views ?? 0),
+    nextPages: jsonRows(row.next_pages).map(
+      (n: { page: string; count: number }) => ({
+        page: n.page,
+        count: Number(n.count),
+      }),
+    ),
+    actions: jsonRows(row.actions).map(
+      (a: { event: string; count: number; views: number }) => ({
+        event: a.event,
+        count: Number(a.count),
+        views: Number(a.views),
+        pctOfViews: pct(Number(a.views), views),
+      }),
+    ),
+  };
+}
 
 @Injectable()
 export class JourneyQueryService {
@@ -275,7 +405,7 @@ export class JourneyQueryService {
       this.dataSource.query(buildFunnelSql(funnel.steps.length), [
         range.from,
         range.to,
-        ...funnel.steps.map((step) => step.event),
+        ...funnel.steps.map((step) => stepEvents(step)),
       ]),
       this.countEvents(range),
     ]);
@@ -348,26 +478,13 @@ export class JourneyQueryService {
       range.to,
       JOURNEY_LIMITS.VISIT_GAP_MINUTES,
       PAGE_FLOW_LIMIT,
+      PAGE_VIEW_EVENTS,
+      JOURNEY_LIMITS.ACTIONS_PER_PAGE,
     ]);
     return {
       range: { start_date: range.start_date, end_date: range.end_date },
       visitGapMinutes: JOURNEY_LIMITS.VISIT_GAP_MINUTES,
-      pages: (rows as any[]).map((row) => {
-        const views = Number(row.views);
-        const exits = Number(row.exits);
-        const next = jsonRows(row.next_pages);
-        return {
-          page: row.page,
-          views,
-          visitors: Number(row.visitors),
-          exits,
-          exitRate: pct(exits, views),
-          nextPages: next.map((n: { page: string; count: number }) => ({
-            page: n.page,
-            count: Number(n.count),
-          })),
-        };
-      }),
+      pages: (rows as any[]).map((row) => toPageFlowRow(row)),
     };
   }
 }

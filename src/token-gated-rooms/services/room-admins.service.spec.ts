@@ -34,24 +34,11 @@ function makeQueue(): jest.Mocked<Pick<Queue, 'add'>> {
   return { add: jest.fn().mockResolvedValue({ id: 'job1' }) } as any;
 }
 
-function makeRelay(
-  members: string[] = [],
-): jest.Mocked<Pick<RelayWriter, 'pubkey' | 'fetchGroupMembers'>> {
-  return {
-    pubkey: BOT,
-    fetchGroupMembers: jest.fn().mockResolvedValue(new Set(members)),
-  } as any;
-}
-
-function build(
-  admins: string[],
-  queue = makeQueue(),
-  relay = makeRelay(),
-): RoomAdminsService {
+function build(admins: string[], queue = makeQueue()): RoomAdminsService {
   return new RoomAdminsService(
     makeConfig(admins),
     queue as unknown as Queue,
-    relay as unknown as RelayWriter,
+    { pubkey: BOT } as RelayWriter,
   );
 }
 
@@ -142,7 +129,7 @@ describe('RoomAdminsService', () => {
       const queue = makeQueue();
       const svc = build([hex(1), hex(2)], queue);
 
-      const n = await svc.convergeRoomAdmins(SALE, [hex(1), BOT]);
+      const n = await svc.convergeRoomAdmins(SALE, [hex(1), BOT], []);
 
       expect(n).toBe(1);
       const [job] = addCall(queue);
@@ -154,7 +141,7 @@ describe('RoomAdminsService', () => {
       const queue = makeQueue();
       const svc = build([hex(1)], queue);
 
-      const n = await svc.convergeRoomAdmins(SALE, [hex(1), hex(2), BOT]);
+      const n = await svc.convergeRoomAdmins(SALE, [hex(1), hex(2), BOT], []);
 
       expect(n).toBe(1);
       const [job] = addCall(queue);
@@ -165,7 +152,7 @@ describe('RoomAdminsService', () => {
     it('equal sets → no publishes', async () => {
       const queue = makeQueue();
       const svc = build([hex(1)], queue);
-      const n = await svc.convergeRoomAdmins(SALE, [hex(1), BOT]);
+      const n = await svc.convergeRoomAdmins(SALE, [hex(1), BOT], []);
       expect(n).toBe(0);
       expect(queue.add).not.toHaveBeenCalled();
     });
@@ -174,20 +161,25 @@ describe('RoomAdminsService', () => {
       const queue = makeQueue();
       // No configured admins; bot is the sole current admin.
       const svc = build([], queue);
-      const n = await svc.convergeRoomAdmins(SALE, [BOT]);
+      const n = await svc.convergeRoomAdmins(SALE, [BOT], []);
       expect(n).toBe(0);
       expect(queue.add).not.toHaveBeenCalled();
     });
 
-    it('falls back to fetchGroupMembers when no current set is supplied', async () => {
+    it('demotes no kept admin (a room moderator)', async () => {
       const queue = makeQueue();
-      const relay = makeRelay([hex(1), BOT]);
-      const svc = build([hex(1), hex(2)], queue, relay);
+      const svc = build([hex(1)], queue);
 
-      const n = await svc.convergeRoomAdmins(SALE);
+      const n = await svc.convergeRoomAdmins(
+        SALE,
+        [hex(1), hex(2), hex(3), BOT],
+        [hex(2)],
+      );
 
-      expect(relay.fetchGroupMembers).toHaveBeenCalledWith(SALE);
-      expect(n).toBe(1); // promote hex(2)
+      expect(n).toBe(1);
+      const [job] = addCall(queue);
+      expect(job.template.kind).toBe(9006);
+      expect(job.template.tags[1]).toEqual(['p', hex(3), NIP29_ROLE_MEMBER]);
     });
   });
 });

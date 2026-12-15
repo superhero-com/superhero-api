@@ -113,10 +113,39 @@ describe('journey payload parsing', () => {
     expect(rows[0].anon_id).toBe(ANON);
   });
 
+  it('accepts the page detail events and keeps only name, page and time', () => {
+    const names = [
+      'page_engaged',
+      'outbound_click',
+      'new_tab_open',
+      'token_tab_feed',
+      'token_tab_trade',
+      'token_tab_info',
+      'token_tab_transactions',
+      'token_tab_holders',
+      'token_buy_open',
+      'earn_ae_card_click',
+      'token_share_click',
+      'post_open',
+      'post_reply_open',
+      'tip_open',
+      'dao_vote_open',
+    ];
+    const rows = parseJourneyPayload(
+      body(names.map((n) => ({ n, p: '/trends/tokens/:tokenName', t: NOW }))),
+      NOW,
+    );
+    expect(rows.map((r) => r.event)).toEqual(names);
+    expect(Object.keys(rows[0]).sort()).toEqual(
+      ['anon_id', 'event', 'occurred_at', 'page'].sort(),
+    );
+  });
+
   it('exports every funnel step from the allowlist', () => {
     for (const funnel of JOURNEY_FUNNELS) {
       for (const step of funnel.steps) {
         expect(JOURNEY_EVENTS).toContain(step.event);
+        (step.anyOf ?? []).forEach((e) => expect(JOURNEY_EVENTS).toContain(e));
       }
     }
   });

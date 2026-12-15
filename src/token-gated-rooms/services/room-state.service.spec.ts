@@ -1,4 +1,5 @@
 import { BigNumber } from 'bignumber.js';
+import { NodeInvocationError } from '@aeternity/aepp-sdk';
 import { RoomStateService } from './room-state.service';
 import { TGR_COMMUNITY_UPSERTED, TgrCommunityUpsertedPayload } from '../events';
 import type { Token } from '@/tokens/entities/token.entity';
@@ -10,7 +11,8 @@ import type { CommunityRoom } from '../entities/community-room.entity';
  * The SDK + cached `getContract` are fully mocked: `resolveManagement` and
  * `readManagementState` are stubbed per test by replacing the contract instances
  * the cache returns. We assert the raw mapping (no decimal shift), the
- * moderator/muted set-diffs, `[TG]` defaults, deletion, and emission gating.
+ * moderator/muted set-diffs, `[TG]` defaults, that a read never deletes a room,
+ * and emission gating.
  */
 describe('RoomStateService', () => {
   const SALE = 'ct_sale_1';
@@ -34,6 +36,8 @@ describe('RoomStateService', () => {
     emit: jest.Mock;
     setManagement: (addr: string | undefined) => void;
     setState: (state: any) => void;
+    failFactory: (error: Error) => void;
+    failState: (error: Error) => void;
   };
 
   const makeHarness = (existing: CommunityRoom | null = null): Harness => {
@@ -55,18 +59,26 @@ describe('RoomStateService', () => {
 
     let managementAddr: string | undefined;
     let stateResult: any;
+    let factoryError: Error | undefined;
+    let stateError: Error | undefined;
 
     // Stub the private getContract so resolveManagement / readManagementState
     // hit our fakes without touching the SDK.
     (service as any).getContract = jest.fn(async (address: string) => {
       if (address === MGMT) {
-        return { get_state: async () => ({ decodedResult: stateResult }) };
+        return {
+          get_state: async () => {
+            if (stateError) throw stateError;
+            return { decodedResult: stateResult };
+          },
+        };
       }
       // Factory contract: get_community_management(sale)
       return {
-        get_community_management: async () => ({
-          decodedResult: managementAddr,
-        }),
+        get_community_management: async () => {
+          if (factoryError) throw factoryError;
+          return { decodedResult: managementAddr };
+        },
       };
     });
 
@@ -79,6 +91,12 @@ describe('RoomStateService', () => {
       },
       setState: (state) => {
         stateResult = state;
+      },
+      failFactory: (error) => {
+        factoryError = error;
+      },
+      failState: (error) => {
+        stateError = error;
       },
     };
   };
@@ -95,6 +113,28 @@ describe('RoomStateService', () => {
 
   const lastPayload = (emit: jest.Mock) =>
     emit.mock.calls.find((c) => c[0] === TGR_COMMUNITY_UPSERTED)?.[1];
+
+  // What mainnet answers for a sale the factory has no community for.
+  const noCommunity = () => new NodeInvocationError('Maps: Key does not exist');
+  // Stands in for a transport failure (the SDK raises a RestError).
+  const nodeDown = () => new TypeError('fetch failed');
+
+  const knownCommunity = (overrides: Partial<CommunityRoom> = {}) =>
+    ({
+      sale_address: SALE,
+      token_address: TOKEN_ADDR,
+      symbol: 'COMMUNITY',
+      owner_address: 'ak_dao_owner',
+      is_private: false,
+      min_token_threshold: new BigNumber('1000'),
+      moderators: ['ak_mod_a'],
+      muted: [],
+      is_community: true,
+      state_synced_at: new Date(0),
+      created_height: 1,
+      deleted: false,
+      ...overrides,
+    }) as CommunityRoom;
 
   it('maps get_state() onto community_room (Set→array, threshold raw)', async () => {
     const h = makeHarness(null);
@@ -347,96 +387,106 @@ describe('RoomStateService', () => {
     expect(row.owner_address).toBe('ak_fallback');
   });
 
-  it('marks an existing community deleted when management becomes None (row retained)', async () => {
-    const existing: CommunityRoom = {
-      sale_address: SALE,
-      token_address: TOKEN_ADDR,
-      symbol: 'COMMUNITY',
-      owner_address: 'ak_dao_owner',
-      is_private: false,
-      min_token_threshold: new BigNumber('1000'),
-      moderators: ['ak_mod_a'],
-      muted: [],
-      is_community: true,
-      state_synced_at: new Date(0),
-      created_height: 1,
-      deleted: false,
-    } as CommunityRoom;
-
-    const h = makeHarness(existing);
-    h.setManagement(undefined); // None now → community gone
+  it('applies [TG] defaults when the factory has no community for the sale', async () => {
+    const h = makeHarness(null);
+    h.failFactory(noCommunity());
 
     const result = await h.service.readAndUpsertRoomState(makeToken());
 
-    expect(result.deleted).toBe(true);
+    expect(result.isCommunity).toBe(false);
     const [row] = h.repo.upsert.mock.calls[0];
-    expect(row.deleted).toBe(true);
-    expect(row.is_community).toBe(true); // retained, not downgraded
-    // upsert (not delete) — the row is never destroyed.
-    expect(h.repo.upsert).toHaveBeenCalledTimes(1);
-    const payload = lastPayload(h.emit);
-    expect(payload.deleted).toBe(true);
+    expect(row.is_community).toBe(false);
+    expect(row.min_token_threshold.toFixed()).toBe('0');
+    expect(lastPayload(h.emit)).toMatchObject({ is_community: false });
   });
 
-  it('marks deleted when get_state reverts for a known community', async () => {
-    const existing: CommunityRoom = {
-      sale_address: SALE,
-      token_address: TOKEN_ADDR,
-      symbol: 'COMMUNITY',
-      owner_address: 'ak_dao_owner',
-      is_private: false,
-      min_token_threshold: new BigNumber('1000'),
-      moderators: [],
-      muted: [],
-      is_community: true,
-      state_synced_at: new Date(0),
-      created_height: 1,
-      deleted: false,
-    } as CommunityRoom;
+  // A timeout must not turn a gated community into a public room for good.
+  it.each<[string, CommunityRoom | null]>([
+    ['a new token', null],
+    ['a [TG] row', knownCommunity({ is_community: false })],
+  ])(
+    'writes nothing for %s when the factory read fails',
+    async (_name, existing) => {
+      const h = makeHarness(existing);
+      h.failFactory(nodeDown());
 
-    const h = makeHarness(existing);
-    h.setManagement(MGMT);
-    // get_state throws (DAO gone)
-    (h.service as any).getContract = jest.fn(async (address: string) => {
-      if (address === MGMT) {
-        return {
-          get_state: async () => {
-            throw new Error('reverted');
-          },
-        };
-      }
-      return {
-        get_community_management: async () => ({ decodedResult: MGMT }),
-      };
+      await expect(
+        h.service.readAndUpsertRoomState(makeToken()),
+      ).rejects.toThrow('fetch failed');
+      expect(h.repo.upsert).not.toHaveBeenCalled();
+      expect(h.emit).not.toHaveBeenCalled();
+    },
+  );
+
+  describe('never deletes a known community on a read', () => {
+    const cases: [string, (h: Harness) => void, string][] = [
+      [
+        'factory has no entry (reorg or wrong factory)',
+        (h) => h.failFactory(noCommunity()),
+        'room left unchanged',
+      ],
+      [
+        'factory returns nothing',
+        (h) => h.setManagement(undefined),
+        'room left unchanged',
+      ],
+      ['factory read fails', (h) => h.failFactory(nodeDown()), 'fetch failed'],
+      [
+        'get_state fails',
+        (h) => {
+          h.setManagement(MGMT);
+          h.failState(nodeDown());
+        },
+        'fetch failed',
+      ],
+      [
+        'get_state reverts',
+        (h) => {
+          h.setManagement(MGMT);
+          h.failState(new NodeInvocationError('Out of gas'));
+        },
+        'Out of gas',
+      ],
+    ];
+
+    it.each(cases)(
+      '%s: throws and writes nothing',
+      async (_name, arrange, message) => {
+        const h = makeHarness(knownCommunity());
+        arrange(h);
+
+        await expect(
+          h.service.readAndUpsertRoomState(makeToken()),
+        ).rejects.toThrow(message);
+        expect(h.repo.upsert).not.toHaveBeenCalled();
+        expect(h.emit).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('an already-deleted community stays a no-op', () => {
+    const cases: [string, (h: Harness) => void][] = [
+      ['factory returns nothing', (h) => h.setManagement(undefined)],
+      ['factory has no entry', (h) => h.failFactory(noCommunity())],
+      ['factory read fails', (h) => h.failFactory(nodeDown())],
+      [
+        'get_state fails',
+        (h) => {
+          h.setManagement(MGMT);
+          h.failState(nodeDown());
+        },
+      ],
+    ];
+
+    it.each(cases)('%s', async (_name, arrange) => {
+      const h = makeHarness(knownCommunity({ deleted: true }));
+      arrange(h);
+
+      const result = await h.service.readAndUpsertRoomState(makeToken());
+
+      expect(result).toMatchObject({ emitted: false, deleted: true });
+      expect(h.repo.upsert).not.toHaveBeenCalled();
+      expect(h.emit).not.toHaveBeenCalled();
     });
-
-    const result = await h.service.readAndUpsertRoomState(makeToken());
-    expect(result.deleted).toBe(true);
-    const payload = lastPayload(h.emit);
-    expect(payload.deleted).toBe(true);
-  });
-
-  it('does not re-emit deleted once already flagged', async () => {
-    const existing: CommunityRoom = {
-      sale_address: SALE,
-      token_address: TOKEN_ADDR,
-      symbol: 'COMMUNITY',
-      owner_address: 'ak_dao_owner',
-      is_private: false,
-      min_token_threshold: new BigNumber('1000'),
-      moderators: [],
-      muted: [],
-      is_community: true,
-      state_synced_at: new Date(0),
-      created_height: 1,
-      deleted: true, // already deleted
-    } as CommunityRoom;
-
-    const h = makeHarness(existing);
-    h.setManagement(undefined);
-
-    const result = await h.service.readAndUpsertRoomState(makeToken());
-    expect(result.emitted).toBe(false);
-    expect(h.emit).not.toHaveBeenCalled();
   });
 });
