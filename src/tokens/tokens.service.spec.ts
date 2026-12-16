@@ -2220,7 +2220,12 @@ describe('TokensService', () => {
 
       expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
         { saleAddress: 'ct_sale', shadowCompare: true },
-        { jobId: 'pullTokenInfo-ct_sale', lifo: true, removeOnComplete: true },
+        {
+          jobId: 'pullTokenInfo-ct_sale',
+          lifo: true,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
       );
     });
 
@@ -2229,7 +2234,12 @@ describe('TokensService', () => {
 
       expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
         { saleAddress: 'ct_sale' },
-        { jobId: 'pullTokenInfo-ct_sale', lifo: false, removeOnComplete: true },
+        {
+          jobId: 'pullTokenInfo-ct_sale',
+          lifo: false,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
       );
     });
   });

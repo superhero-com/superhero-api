@@ -1258,6 +1258,9 @@ export class TokensService {
       jobId: `pullTokenInfo-${saleAddress}`,
       lifo,
       removeOnComplete: true,
+      // A kept failed job holds its id, so Bull would drop every later pull of
+      // this token, the daily refresh included. Stalled jobs end up failed too.
+      removeOnFail: true,
     });
   }
 

@@ -455,6 +455,8 @@ export class FastPullTokensService {
             opts: {
               jobId: `pullTokenInfo-${saleAddress}`,
               removeOnComplete: true,
+              // See TokensService.queueTokenInfoPull.
+              removeOnFail: true,
             },
           })),
       );
@@ -471,6 +473,15 @@ export class FastPullTokensService {
           // empty() drops the delayed set but keeps those jobs' data, so
           // their job ids stay taken and later adds with them do nothing.
           await queue.clean(0, 'delayed');
+          // Failed jobs hold their ids the same way, and empty() leaves them.
+          // Best effort, so a failed cleanup never stops the refresh.
+          try {
+            await queue.clean(0, 'failed');
+          } catch (error: any) {
+            this.logger.warn(
+              `FastPullTokensService: failed to clean the failed jobs of ${queue.name}: ${error?.message}`,
+            );
+          }
           await queue.empty();
         },
       ),
