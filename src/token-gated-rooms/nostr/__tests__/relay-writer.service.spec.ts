@@ -445,7 +445,9 @@ describe('RelayWriterService against a NIP-42 relay', () => {
     }, 15_000);
 
     it('reconnects after a read times out, like after a publish timeout', async () => {
-      await start({ onReq: () => undefined });
+      // The reconnect's AUTH shares this deadline. At 1 s, a stalled CI worker
+      // misses it and the retry opens a third socket.
+      await start({ onReq: () => undefined }, 3000);
       await healthy();
 
       await expect(writer.fetchGroupMembers('ct_room')).rejects.toThrow(
