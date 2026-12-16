@@ -74,12 +74,14 @@ export class PullTokenInfoQueue {
       }
       const clearMarkVersion = cleanRead ? markVersion : null;
       // Zero supply means every balance is zero. The stored supply must agree
-      // because a failed total_supply() read also comes back as 0.
+      // because a failed total_supply() read also comes back as 0. Stored
+      // holders still need the sync to prune them, even with holders_count at 0.
       if (
         token &&
         !token.holders_count &&
         isZeroAmount(storedSupply) &&
-        isZeroAmount(live?.data.total_supply)
+        isZeroAmount(live?.data.total_supply) &&
+        !(await this.tokenService.hasStoredHolders(token))
       ) {
         if (clearMarkVersion) {
           await this.tokenRefreshState.clearMark(

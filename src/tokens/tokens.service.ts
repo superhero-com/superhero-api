@@ -1,7 +1,15 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
-import { In, IsNull, Not, Raw, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+  In,
+  IsNull,
+  MoreThan,
+  Not,
+  Raw,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
 import { AeSdkService } from '@/ae/ae-sdk.service';
@@ -1449,6 +1457,20 @@ export class TokensService {
     }
   }
 
+  /**
+   * Whether a row with a balance is stored for the token, whatever
+   * holders_count says. Sells leave rows at 0, which nothing lists.
+   */
+  async hasStoredHolders(token: Token): Promise<boolean> {
+    if (!token.address) {
+      return false;
+    }
+    return this.tokenHoldersRepository.existsBy({
+      aex9_address: token.address,
+      balance: MoreThan(0),
+    });
+  }
+
   // Returns the authoritative holder set it persisted (`null` on any skip) so a
   // caller can seed a second projection — the `token_balance` ledger — from the
   // same pull rather than re-reading the chain. Existing callers ignore it.
@@ -1480,10 +1502,11 @@ export class TokensService {
       return null;
     }
 
-    const { holders: totalHolders, truncated } = await this._loadHoldersData(
-      token,
-      aex9Address,
-    );
+    const {
+      holders: totalHolders,
+      truncated,
+      contractRead,
+    } = await this._loadHoldersData(token, aex9Address);
 
     if (truncated) {
       this.logger.warn(
@@ -1499,83 +1522,102 @@ export class TokensService {
       new Map(totalHolders.map((holder) => [holder.id, holder])).values(),
     ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-    if (uniqueHolders.length > 0) {
-      const context = {
-        saleAddress,
-        aex9Address,
-        holderCount: uniqueHolders.length,
-      };
-      const holderIds = uniqueHolders.map((holder) => holder.id);
-
-      // Upsert-then-prune in one transaction, rather than deleting every row
-      // for the token and re-inserting it. The old shape rewrote the whole
-      // holder set on every sync even when nothing had changed (4.9M inserts
-      // against 4.9M deletes on mainnet), and because the two statements were
-      // not atomic, readers between them saw the token with zero holders.
-      // Upserting first also means the set is never smaller than it should be.
-      const wrote = await this.tokenHoldersRepository.manager.transaction(
-        async (manager) => {
-          // Non-blocking by design. Overlapping syncs of one token take holder
-          // row locks in an order that shifts between reads, so their writes can
-          // cycle; the try- variant never waits, so it can neither tie up a pool
-          // connection nor become an edge in a lock cycle. The xact scope
-          // releases it on commit and on rollback alike, and being server-side
-          // it also covers the window where the queue's Redis lock has expired
-          // or been released early while this sync is still running.
-          const [lock] = await manager.query(
-            'SELECT pg_try_advisory_xact_lock($1::int4, hashtext($2)) AS locked',
-            [TokensService.HOLDER_SYNC_LOCK_NS, aex9Address],
-          );
-          if (!lock?.locked) {
-            return false;
-          }
-
-          for (
-            let start = 0;
-            start < uniqueHolders.length;
-            start += this.holderUpsertChunkRows
-          ) {
-            const chunk = uniqueHolders.slice(
-              start,
-              start + this.holderUpsertChunkRows,
-            );
-            await runWithDatabaseIssueLogging({
-              logger: this.logger,
-              stage: 'token holders upsert',
-              context,
-              operation: () =>
-                manager.getRepository(TokenHolder).upsert(chunk, {
-                  conflictPaths: ['id'],
-                  skipUpdateIfNoValuesChanged: true,
-                }),
-            });
-          }
-          await runWithDatabaseIssueLogging({
-            logger: this.logger,
-            stage: 'token holders prune',
-            context,
-            // `<> ALL($2::text[])` rather than `NOT IN (:...ids)`: a popular
-            // token's holder set would otherwise become thousands of bind params.
-            operation: () =>
-              manager.query(
-                `DELETE FROM token_holder WHERE aex9_address = $1 AND id <> ALL($2::text[])`,
-                [aex9Address, holderIds],
-              ),
-          });
-
-          return true;
-        },
-      );
-
-      // Nothing was persisted, so leave holders_count alone rather than
-      // writing a total that does not match the rows on disk. The sync that
-      // holds the lock is writing the same token and will set it.
-      if (!wrote) {
-        this.logger.warn(
-          `SyncTokenHoldersQueue: another sync holds the write lock for ${aex9Address}, skipping holder write`,
+    // Deleting every row needs three sources to agree: the contract read, mdw
+    // (the set is only empty when mdw was too) and the stored supply. A failed
+    // read stores a supply of 0, and a lagging node can read a token empty.
+    if (!uniqueHolders.length) {
+      const supply = new BigNumber(token.total_supply);
+      const doubt = !contractRead
+        ? 'the contract could not be read'
+        : !supply.isZero()
+          ? `its supply is ${supply.toFixed()}`
+          : null;
+      if (doubt) {
+        // Debug, because it repeats: FixHoldersService re-syncs a token with
+        // supply every 5 min, and each pull re-syncs one with stored holders.
+        this.logger.debug(
+          `SyncTokenHoldersQueue: no holders found for ${aex9Address} but ${doubt}, keeping the stored holders`,
         );
         return null;
       }
+    }
+
+    const context = {
+      saleAddress,
+      aex9Address,
+      holderCount: uniqueHolders.length,
+    };
+    const holderIds = uniqueHolders.map((holder) => holder.id);
+
+    // Upsert-then-prune in one transaction, rather than deleting every row
+    // for the token and re-inserting it. The old shape rewrote the whole
+    // holder set on every sync even when nothing had changed (4.9M inserts
+    // against 4.9M deletes on mainnet), and because the two statements were
+    // not atomic, readers between them saw the token with zero holders.
+    // Upserting first also means the set is never smaller than it should be.
+    const wrote = await this.tokenHoldersRepository.manager.transaction(
+      async (manager) => {
+        // Non-blocking by design. Overlapping syncs of one token take holder
+        // row locks in an order that shifts between reads, so their writes can
+        // cycle; the try- variant never waits, so it can neither tie up a pool
+        // connection nor become an edge in a lock cycle. The xact scope
+        // releases it on commit and on rollback alike, and being server-side
+        // it also covers the window where the queue's Redis lock has expired
+        // or been released early while this sync is still running.
+        const [lock] = await manager.query(
+          'SELECT pg_try_advisory_xact_lock($1::int4, hashtext($2)) AS locked',
+          [TokensService.HOLDER_SYNC_LOCK_NS, aex9Address],
+        );
+        if (!lock?.locked) {
+          return false;
+        }
+
+        for (
+          let start = 0;
+          start < uniqueHolders.length;
+          start += this.holderUpsertChunkRows
+        ) {
+          const chunk = uniqueHolders.slice(
+            start,
+            start + this.holderUpsertChunkRows,
+          );
+          await runWithDatabaseIssueLogging({
+            logger: this.logger,
+            stage: 'token holders upsert',
+            context,
+            operation: () =>
+              manager.getRepository(TokenHolder).upsert(chunk, {
+                conflictPaths: ['id'],
+                skipUpdateIfNoValuesChanged: true,
+              }),
+          });
+        }
+        await runWithDatabaseIssueLogging({
+          logger: this.logger,
+          stage: 'token holders prune',
+          context,
+          // `<> ALL($2::text[])` rather than `NOT IN (:...ids)`: a popular
+          // token's holder set would otherwise become thousands of bind params.
+          // An empty set removes every row, as it must once no holder is left.
+          operation: () =>
+            manager.query(
+              `DELETE FROM token_holder WHERE aex9_address = $1 AND id <> ALL($2::text[])`,
+              [aex9Address, holderIds],
+            ),
+        });
+
+        return true;
+      },
+    );
+
+    // Nothing was persisted, so leave holders_count alone rather than
+    // writing a total that does not match the rows on disk. The sync that
+    // holds the lock is writing the same token and will set it.
+    if (!wrote) {
+      this.logger.warn(
+        `SyncTokenHoldersQueue: another sync holds the write lock for ${aex9Address}, skipping holder write`,
+      );
+      return null;
     }
     await runWithDatabaseIssueLogging({
       logger: this.logger,
@@ -1614,19 +1656,27 @@ export class TokensService {
       balance: BigNumber;
     }>;
     truncated: boolean;
+    // Whether balances() was read, even when it found no holders.
+    contractRead: boolean;
   }> {
-    const _holders = await this._loadHoldersFromContract(token, aex9Address);
-    if (_holders.length > 0) {
-      return { holders: _holders, truncated: false };
+    const contractHolders = await this._loadHoldersFromContract(
+      token,
+      aex9Address,
+    );
+    if (contractHolders?.length) {
+      return { holders: contractHolders, truncated: false, contractRead: true };
     }
     this.logger.warn(
       `SyncTokenHoldersQueue: falling back to middleware balances for ${aex9Address}`,
     );
-    return this.loadData(
+    const mdwHolders = await this.loadData(
       token,
       aex9Address,
       `${ACTIVE_NETWORK.middlewareUrl}/v3/aex9/${aex9Address}/balances?by=amount&limit=100`,
     );
+    // Not `!== null`: without strictNullChecks a stray `return;` would compile
+    // and count as a read, which can let the sync delete every row.
+    return { ...mdwHolders, contractRead: Array.isArray(contractHolders) };
   }
 
   async loadData(
@@ -1701,6 +1751,8 @@ export class TokensService {
     return { holders: totalHolders, truncated: false };
   }
 
+  // null when balances() could not be read, so an empty array always means a
+  // read that found no holders.
   async _loadHoldersFromContract(token: Token, aex9Address: string) {
     const contractNotReadyMaxAttempts = this.contractNotPresentMaxAttempts;
     const totalRetryAttempts = Math.max(
@@ -1719,7 +1771,7 @@ export class TokensService {
           this.logger.warn(
             `SyncTokenHoldersQueue->_loadHoldersFromContract: contract instance unavailable for ${aex9Address}, switching to middleware`,
           );
-          return [];
+          return null;
         }
 
         const holderBalances = await this.withTimeout(
@@ -1737,7 +1789,7 @@ export class TokensService {
           .filter((item) => item.balance.gt(0))
           .sort((a, b) => b.balance.minus(a.balance).toNumber());
 
-        return holders || [];
+        return holders;
       } catch (error: any) {
         const isOutOfGasError = this.isOutOfGasError(error);
         const isContractNotReadyError = this.isContractNotReadyError(error);
@@ -1747,7 +1799,7 @@ export class TokensService {
           this.logger.warn(
             `SyncTokenHoldersQueue->_loadHoldersFromContract: out of gas for ${aex9Address}, switching to middleware`,
           );
-          return [];
+          return null;
         }
 
         if (isContractNotReadyError) {
@@ -1782,11 +1834,11 @@ export class TokensService {
           error,
           error.stack,
         );
-        return [];
+        return null;
       }
     }
 
-    return [];
+    return null;
   }
 
   private isContractNotReadyError(error: unknown): boolean {
