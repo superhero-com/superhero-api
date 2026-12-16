@@ -9,9 +9,6 @@ import { AePricingService } from '@/ae-pricing/ae-pricing.service';
 import { Encoded } from '@aeternity/aepp-sdk';
 import BigNumber from 'bignumber.js';
 import moment from 'moment';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
-import { PULL_TOKEN_INFO_QUEUE } from '@/tokens/queues/constants';
 
 type PriceRefresh = {
   current: Promise<void>;
@@ -29,8 +26,6 @@ export class TokenService {
     private readonly tokensService: TokensService,
     private readonly communityFactoryService: CommunityFactoryService,
     private readonly aePricingService: AePricingService,
-    @InjectQueue(PULL_TOKEN_INFO_QUEUE)
-    private readonly pullTokenInfoQueue: Queue,
   ) {}
 
   /**
@@ -127,7 +122,6 @@ export class TokenService {
     };
 
     let token: Token;
-    let isNewToken = false;
     // TODO: should only update if the data is different
     if (tokenExists?.sale_address) {
       await repository.update(tokenExists.sale_address, tokenData);
@@ -140,21 +134,6 @@ export class TokenService {
         conflictPaths: ['sale_address'],
       });
       token = await this.findByAddress(saleAddress, manager);
-      isNewToken = true;
-    }
-
-    // Queue job outside transaction
-    if (!manager) {
-      await this.pullTokenInfoQueue.add(
-        {
-          saleAddress: token.sale_address,
-        },
-        {
-          jobId: `pullTokenInfo-${token.sale_address}`,
-          lifo: isNewToken,
-          removeOnComplete: true,
-        },
-      );
     }
 
     return token;

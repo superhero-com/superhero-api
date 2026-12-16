@@ -24,7 +24,6 @@ describe('TokenService (bcl plugin)', () => {
       tokensService as any,
       {} as any,
       {} as any,
-      {} as any,
     );
     return { service, tokensRepository, tokensService, queryBuilder };
   };

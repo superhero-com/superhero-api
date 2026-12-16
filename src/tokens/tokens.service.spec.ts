@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import BigNumber from 'bignumber.js';
 import {
   TOKEN_LIST_ELIGIBILITY_CONFIG,
   TRENDING_SCORE_CONFIG,
@@ -665,8 +666,25 @@ describe('TokensService', () => {
       'ct_aex9',
     );
 
-    expect(holders).toEqual([]);
+    expect(holders).toBeNull();
     expect(service.getTokenContractsBySaleAddress).toHaveBeenCalledTimes(1);
+  });
+
+  // An empty array, not null: the read succeeded, so it may prune.
+  it('reads a balances map holding only zero entries as no holders', async () => {
+    const balances = jest
+      .fn()
+      .mockResolvedValue({ decodedResult: new Map([['ak_sold', 0n]]) });
+    jest
+      .spyOn(service, 'getTokenContractsBySaleAddress')
+      .mockResolvedValue({ tokenContractInstance: { balances } } as any);
+
+    await expect(
+      service._loadHoldersFromContract(
+        { sale_address: 'ct_sold' } as any,
+        'ct_aex9',
+      ),
+    ).resolves.toEqual([]);
   });
 
   it('reuses configured contract-not-present retry settings for holder sync retries', async () => {
@@ -708,7 +726,7 @@ describe('TokensService', () => {
         } as any,
         'ct_aex9',
       ),
-    ).resolves.toEqual([]);
+    ).resolves.toBeNull();
 
     expect(service.getTokenContractsBySaleAddress).toHaveBeenCalledTimes(3);
     expect((service as any).sleep).toHaveBeenNthCalledWith(1, 500);
@@ -729,9 +747,30 @@ describe('TokensService', () => {
     );
     await jest.advanceTimersByTimeAsync(50);
 
-    await expect(holders).resolves.toEqual([]);
+    await expect(holders).resolves.toBeNull();
     expect(balances).toHaveBeenCalledTimes(1);
     jest.useRealTimers();
+  });
+
+  // Null, not []: the read saw no balances, so it must not prune.
+  it('falls back to the middleware without retrying when balances() runs out of gas', async () => {
+    const balances = jest.fn().mockRejectedValue(new Error('Out of gas'));
+    jest
+      .spyOn(service, 'getTokenContractsBySaleAddress')
+      .mockResolvedValue({ tokenContractInstance: { balances } } as any);
+    const sleep = jest
+      .spyOn(service as any, 'sleep')
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service._loadHoldersFromContract(
+        { sale_address: 'ct_big' } as any,
+        'ct_aex9',
+      ),
+    ).resolves.toBeNull();
+
+    expect(balances).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   // The holder write opens with a per-token advisory try-lock, so the prune is
@@ -813,7 +852,43 @@ describe('TokensService', () => {
     });
   });
 
-  it('stores an empty holder set as zero holders and reports it stored', async () => {
+  it('prunes every stored row when a token with no supply has no holders', async () => {
+    const upsertRepository = { upsert: jest.fn() };
+    const manager = {
+      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      query: holderSyncQuery(),
+    };
+    const holdersRepository = {
+      manager: { transaction: jest.fn(async (cb: any) => cb(manager)) },
+      delete: jest.fn(),
+    };
+    (service as any).tokenHoldersRepository = holdersRepository;
+    jest.spyOn(service, 'getToken').mockResolvedValue({
+      address: 'ct_aex9',
+      sale_address: 'ct_sale',
+      total_supply: new BigNumber(0),
+    } as any);
+    jest.spyOn(service, '_loadHoldersData').mockResolvedValue({
+      holders: [],
+      truncated: false,
+      contractRead: true,
+    });
+
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toEqual({ aex9Address: 'ct_aex9', holders: [] });
+
+    // Rows left from the last holders would otherwise stay listed for good.
+    expect(upsertRepository.upsert).not.toHaveBeenCalled();
+    const pruneIndex = pruneIndexOf(manager.query);
+    expect(pruneIndex).toBeGreaterThan(0);
+    expect(manager.query.mock.calls[pruneIndex][1]).toEqual(['ct_aex9', []]);
+    expect(tokensRepository.update.mock.calls[0][1]).toEqual({
+      holders_count: 0,
+    });
+  });
+
+  it('keeps the stored holders when a token with supply reads no holders', async () => {
     const holdersRepository = {
       manager: { transaction: jest.fn() },
       delete: jest.fn(),
@@ -822,20 +897,49 @@ describe('TokensService', () => {
     jest.spyOn(service, 'getToken').mockResolvedValue({
       address: 'ct_aex9',
       sale_address: 'ct_sale',
+      total_supply: new BigNumber(5),
     } as any);
     jest.spyOn(service, '_loadHoldersData').mockResolvedValue({
       holders: [],
       truncated: false,
+      contractRead: true,
+    });
+
+    // null keeps the refresh mark, so the token is read again.
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toBeNull();
+
+    expect(holdersRepository.manager.transaction).not.toHaveBeenCalled();
+    expect(tokensRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stored holders when the contract cannot be read and mdw lists none', async () => {
+    const holdersRepository = {
+      manager: { transaction: jest.fn() },
+      delete: jest.fn(),
+    };
+    (service as any).tokenHoldersRepository = holdersRepository;
+    jest.spyOn(service, 'getToken').mockResolvedValue({
+      address: 'ct_aex9',
+      sale_address: 'ct_sale',
+      // What a failed total_supply() read stores.
+      total_supply: new BigNumber(0),
     } as any);
+    jest
+      .spyOn(service, 'getTokenContractsBySaleAddress')
+      .mockResolvedValue(undefined);
+    (fetchJson as jest.Mock).mockResolvedValueOnce({ data: [], next: null });
 
     await expect(
       service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
-    ).resolves.toEqual({ aex9Address: 'ct_aex9', holders: [] });
+    ).resolves.toBeNull();
 
+    expect(fetchJson).toHaveBeenCalledWith(
+      expect.stringContaining('/v3/aex9/ct_aex9/balances'),
+    );
     expect(holdersRepository.manager.transaction).not.toHaveBeenCalled();
-    expect(tokensRepository.update.mock.calls[0][1]).toEqual({
-      holders_count: 0,
-    });
+    expect(tokensRepository.update).not.toHaveBeenCalled();
   });
 
   it('skips the holder swap entirely when the middleware response was truncated', async () => {
@@ -1022,6 +1126,23 @@ describe('TokensService', () => {
     expect(tokensRepository.update).not.toHaveBeenCalled();
   });
 
+  // The DataSource ignores a null where value (database.ts), so the lookup
+  // would match any token's rows and every pull of a new token would queue a
+  // holders sync.
+  it('reports no stored holders for a token without an aex9 address, without querying', async () => {
+    const existsBy = jest.fn().mockResolvedValue(true);
+    (service as any).tokenHoldersRepository = { existsBy };
+
+    await expect(
+      service.hasStoredHolders({
+        sale_address: 'ct_sale',
+        address: null,
+      } as any),
+    ).resolves.toBe(false);
+
+    expect(existsBy).not.toHaveBeenCalled();
+  });
+
   it('marks middleware holder loading as truncated when the response is missing data before any holders are loaded', async () => {
     jest.spyOn(service, '_loadHoldersFromContract').mockResolvedValue([]);
     (fetchJson as jest.Mock).mockResolvedValueOnce({ data: null, next: null });
@@ -1031,8 +1152,35 @@ describe('TokensService', () => {
       'ct_aex9',
     );
 
-    expect(result).toEqual({ holders: [], truncated: true });
+    expect(result).toEqual({
+      holders: [],
+      truncated: true,
+      contractRead: true,
+    });
   });
+
+  // contractRead lets an empty read delete every row, so anything but an array
+  // from the contract must not count as a read.
+  it.each([null, undefined])(
+    'does not count a contract result of %s as a read',
+    async (contractHolders) => {
+      jest
+        .spyOn(service, '_loadHoldersFromContract')
+        .mockResolvedValue(contractHolders);
+      (fetchJson as jest.Mock).mockResolvedValueOnce({ data: [], next: null });
+
+      const result = await service._loadHoldersData(
+        { sale_address: 'ct_sale' } as any,
+        'ct_aex9',
+      );
+
+      expect(result).toEqual({
+        holders: [],
+        truncated: false,
+        contractRead: false,
+      });
+    },
+  );
 
   it('marks middleware holder loading as truncated when cursor validation fails', async () => {
     jest.spyOn(service, '_loadHoldersFromContract').mockResolvedValue([]);
@@ -2220,7 +2368,12 @@ describe('TokensService', () => {
 
       expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
         { saleAddress: 'ct_sale', shadowCompare: true },
-        { jobId: 'pullTokenInfo-ct_sale', lifo: true, removeOnComplete: true },
+        {
+          jobId: 'pullTokenInfo-ct_sale',
+          lifo: true,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
       );
     });
 
@@ -2229,7 +2382,12 @@ describe('TokensService', () => {
 
       expect(pullTokenInfoQueue.add).toHaveBeenCalledWith(
         { saleAddress: 'ct_sale' },
-        { jobId: 'pullTokenInfo-ct_sale', lifo: false, removeOnComplete: true },
+        {
+          jobId: 'pullTokenInfo-ct_sale',
+          lifo: false,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
       );
     });
   });

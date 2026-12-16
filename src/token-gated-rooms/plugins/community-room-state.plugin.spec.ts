@@ -142,7 +142,10 @@ describe('CommunityRoomStatePlugin', () => {
   it('onLiveTx (community-created) → resolves the token by create_tx_hash and upserts', async () => {
     const { plugin, roomState, tokenRepo } = makePlugin();
     plugin.refreshAllowlist = jest.fn().mockResolvedValue(undefined);
-    tokenRepo.findOne.mockResolvedValue({ sale_address: SALE } as Token);
+    tokenRepo.findOne.mockResolvedValue({
+      sale_address: SALE,
+      address: 'ct_aex9',
+    } as Token);
 
     await plugin.onLiveTx({
       hash: 'th_create_1',
@@ -155,6 +158,33 @@ describe('CommunityRoomStatePlugin', () => {
       where: { create_tx_hash: 'th_create_1' },
     });
     expect(roomState.readAndUpsertRoomState).toHaveBeenCalledTimes(1);
+    expect(plugin.refreshAllowlist).toHaveBeenCalledWith(true);
+  });
+
+  it.each([
+    ['no token row yet', null],
+    [
+      'a token without its aex9 address yet',
+      { sale_address: SALE, address: null },
+    ],
+  ])('onLiveTx (community-created) defers %s', async (_case, token) => {
+    const { plugin, roomState, tokenRepo } = makePlugin();
+    plugin.refreshAllowlist = jest.fn().mockResolvedValue(undefined);
+    tokenRepo.findOne.mockResolvedValue(token as unknown as Token);
+    const errorLog = jest
+      .spyOn((plugin as any).logger, 'error')
+      .mockImplementation(() => undefined);
+
+    await plugin.onLiveTx({
+      hash: 'th_create_2',
+      type: 'ContractCallTx',
+      function: BCL_FUNCTIONS.create_community,
+      contract_id: FACTORY,
+    } as any);
+
+    expect(roomState.readAndUpsertRoomState).not.toHaveBeenCalled();
+    expect(plugin.refreshAllowlist).not.toHaveBeenCalledWith(true);
+    expect(errorLog).not.toHaveBeenCalled();
   });
 
   it('onLiveTx (management-changed, MuteUserId) → re-reads room state', async () => {
