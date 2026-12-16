@@ -159,6 +159,7 @@ d('EligibilityService (integration)', () => {
   }, 90_000);
 
   async function cleanup(): Promise<void> {
+    await ds.getRepository(Token).delete({ sale_address: SALE });
     await membershipRepo.delete({ sale_address: SALE });
     await balanceRepo.delete({ token_address: TOKEN });
     await roomRepo.delete({ sale_address: SALE });
@@ -297,6 +298,17 @@ d('EligibilityService (integration)', () => {
     });
     // Represents the existing relay-ACK boundary; this spec does not run a relay.
     await membershipRepo.update(membership, { relay_state: 'added' });
+    expect(
+      (await query.listEligibleRooms(member, 1, 10)).items[0].readable,
+    ).toBe(false);
+    await ds.getRepository(Token).insert({
+      sale_address: SALE,
+      address: TOKEN,
+      name: 'Test room',
+      symbol: 'TGR',
+      nostr_room_state: 'none',
+      room_id: SALE,
+    });
     expect(
       (await query.listEligibleRooms(member, 1, 10)).items[0].readable,
     ).toBe(true);

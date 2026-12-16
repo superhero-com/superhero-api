@@ -13,6 +13,7 @@ import { TokenBalance } from '../../entities/token-balance.entity';
 import { RoomBackfillState } from '../../entities/room-backfill-state.entity';
 import { RoomRetiredPubkey } from '../../entities/room-retired-pubkey.entity';
 import { NIP29_KIND } from '../../nostr/nip29';
+import { PublishRoomStore } from '../../queues/publish-room.store';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { IdentityService } from '../identity.service';
 import {
@@ -368,9 +369,16 @@ d('Task 11 reconciliation + reorg (integration)', () => {
 
     await reorg.bufferEvictions([SALE]);
     await setHeight(1000 + DEPTH); // hold passed
+    // What the publish worker would load for this 9001 once it is queued.
+    let loaded: unknown;
+    publishQueue.add.mockImplementation(async () => {
+      loaded = await new PublishRoomStore(tokenRepo).load(SALE, PUBKEY);
+      return { id: 'p' };
+    });
 
     const { published } = await reorg.flushDueEvictions();
     expect(published).toBe(1);
+    expect(loaded).toMatchObject({ sale_address: SALE });
     expect(publishQueue.add).toHaveBeenCalledTimes(1);
     expect(publishQueue.add.mock.calls[0][0].template.kind).toBe(
       NIP29_KIND.REMOVE_USER,
@@ -406,6 +414,92 @@ d('Task 11 reconciliation + reorg (integration)', () => {
     expect(publishQueue.add).not.toHaveBeenCalled();
     const row = await membershipRepo.findOneByOrFail({ sale_address: SALE });
     expect(row.relay_state).toBe('added');
+  });
+
+  it('reorg flush in a blocked room sends no 9001 and leaves the row pending_remove', async () => {
+    await seedRoom();
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'blocked', has_nostr_room: false },
+    );
+    await setHeight(1000);
+    await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        eligible: false,
+        relay_state: 'added',
+      }),
+    );
+
+    await reorg.bufferEvictions([SALE]);
+    await setHeight(1000 + DEPTH);
+    const { published } = await reorg.flushDueEvictions();
+
+    expect(published).toBe(0);
+    expect(publishQueue.add).not.toHaveBeenCalled();
+    const row = await membershipRepo.findOneByOrFail({ sale_address: SALE });
+    expect(row.held_until_height).toBeNull();
+    expect(row.relay_state).toBe('pending_remove');
+  });
+
+  it('ignores blocked memberships when measuring the oldest reconciliation', async () => {
+    await seedRoom();
+    await membershipRepo.save({ sale_address: SALE, member_address: MEMBER });
+    expect(await reconciliation.maxStalenessMs()).toBe(Infinity);
+    await tokenRepo.update(SALE, {
+      nostr_room_state: 'blocked',
+      has_nostr_room: false,
+    });
+    expect(await reconciliation.maxStalenessMs()).toBe(0);
+
+    await tokenRepo.save({
+      sale_address: 'ct_healthy',
+      name: 'Active',
+      symbol: 'ACT',
+      nostr_room_state: 'created',
+    });
+    const reconciledAt = new Date(Date.now() - 120_000);
+    await membershipRepo.save({
+      sale_address: 'ct_healthy',
+      member_address: MEMBER,
+      last_reconciled_at: reconciledAt,
+    });
+    const maxAge = await reconciliation.maxStalenessMs();
+    expect(maxAge).toBeGreaterThanOrEqual(120_000);
+    expect(maxAge).toBeLessThanOrEqual(Date.now() - reconciledAt.getTime());
+  });
+
+  it('reconciliation never publishes into a blocked room', async () => {
+    await seedRoom();
+    await tokenRepo.update(
+      { sale_address: SALE },
+      { nostr_room_state: 'blocked', has_nostr_room: false },
+    );
+    await membershipRepo.save([
+      // Eligible + linked but missing from 39002: would be a 9000 in a created room.
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        eligible: true,
+        relay_state: 'added',
+      }),
+      // Ineligible but listed in 39002: would be a 9001 in a created room.
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: 'ak_tgr11_gone',
+        member_pubkey: 'b'.repeat(64),
+        eligible: false,
+        relay_state: 'added',
+      }),
+    ]);
+    relayMembers = new Set(['b'.repeat(64)]);
+
+    await reconciliation.reconcileBatch();
+
+    expect(publishQueue.add).not.toHaveBeenCalled();
   });
 
   // ── §A.8 buffer vs reconcile interaction ──────────────────────────────────────

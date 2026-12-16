@@ -101,6 +101,8 @@ d('RoomNotifyProcessor (integration)', () => {
         name: 'TGR12',
         symbol: 'TGR',
         owner_address: 'ak_owner',
+        nostr_room_state: 'created',
+        room_id: SALE,
       } as Partial<Token>),
     );
 

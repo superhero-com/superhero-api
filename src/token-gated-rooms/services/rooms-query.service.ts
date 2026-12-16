@@ -3,6 +3,11 @@ import { ConfigType } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { Pagination, paginate, paginateRaw } from 'nestjs-typeorm-paginate';
+import { Token } from '@/tokens/entities/token.entity';
+import {
+  isConfirmedRoom,
+  type NostrRoomState,
+} from '../enums/nostr-room-state.enum';
 import tgrConfig from '../config/tgr.config';
 import { CommunityRoom } from '../entities/community-room.entity';
 import {
@@ -49,7 +54,8 @@ export class RoomsQueryService {
 
   /**
    * Paginated rooms `address` is eligible for. Joins `room_membership` (the
-   * caller's own row, `eligible=true`) to `community_room` (`deleted=false`).
+   * caller's own row, `eligible=true`) to `community_room` (`deleted=false`),
+   * leaving out rooms whose relay group is another key's (`blocked`).
    * Deterministic order: newest room first, then `sale_address` as a tiebreak so
    * pagination is stable across pages.
    */
@@ -61,15 +67,21 @@ export class RoomsQueryService {
     const qb: SelectQueryBuilder<RoomMembership> = this.membershipRepo
       .createQueryBuilder('rm')
       .innerJoin(CommunityRoom, 'cr', 'cr.sale_address = rm.sale_address')
+      .leftJoin(Token, 't', 't.sale_address = rm.sale_address')
       .where('rm.member_address = :address', { address })
       .andWhere('rm.eligible = true')
       .andWhere('cr.deleted = false')
+      .andWhere('t.nostr_room_state IS DISTINCT FROM :blocked', {
+        blocked: 'blocked',
+      })
       .select([
         'rm.id AS rm_id',
         'rm.sale_address AS sale_address',
         'rm.role AS role',
         'rm.relay_state AS relay_state',
         'rm.member_pubkey AS member_pubkey',
+        't.nostr_room_state AS nostr_room_state',
+        't.room_id AS room_id',
         'cr.token_address AS token_address',
         'cr.symbol AS symbol',
         'cr.is_private AS is_private',
@@ -172,6 +184,8 @@ export class RoomsQueryService {
 }
 
 interface RawEligibleRoomRow {
+  nostr_room_state: NostrRoomState;
+  room_id: string | null;
   sale_address: string;
   token_address: string;
   symbol: string;
@@ -198,7 +212,10 @@ function toRoomViewDto(row: RawEligibleRoomRow): RoomViewDto {
     role: row.role,
     relay_state: row.relay_state,
     member_pubkey: memberPubkey,
-    readable: row.relay_state === 'added' && memberPubkey !== null,
+    readable:
+      isConfirmedRoom(row) &&
+      row.relay_state === 'added' &&
+      memberPubkey !== null,
   };
 }
 

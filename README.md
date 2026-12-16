@@ -237,6 +237,9 @@ AE_NETWORK_ID=ae_mainnet  # or ae_uat for testnet
 APP_PORT=3000
 ```
 
+Before enabling `TG_RELAY_URL` and `TG_BOT_NSEC` on any deployment, follow the
+[room ownership rollout](docs/tgr-ownership-rollout.md).
+
 ## 📊 Available Scripts
 
 ```bash

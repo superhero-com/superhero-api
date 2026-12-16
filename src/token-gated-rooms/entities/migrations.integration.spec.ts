@@ -7,6 +7,8 @@ import {
   MINIMAL_TOKEN_TABLE_SQL,
   TGR_MIGRATIONS,
 } from '@/test/harness/db';
+import { TgrTokenRoomBlocked1718900000050 } from '@/migrations/1718900000050-TgrTokenRoomBlocked';
+import { TgrRequeueUnconfirmedRooms1718900000051 } from '@/migrations/1718900000051-TgrRequeueUnconfirmedRooms';
 import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from './community-room.entity';
 import { RoomMembership } from './room-membership.entity';
@@ -204,6 +206,85 @@ d('TGR migrations (integration)', () => {
       token_address: 'ct_integration_test_token',
       holder_address: 'ak_integration_test_holder',
     });
+  });
+
+  it('the blocked state migrates down to deleted and back up', async () => {
+    const states = async (): Promise<string[]> =>
+      (
+        await ds.query(
+          `SELECT unnest(enum_range(NULL::token_nostr_room_state_enum))::text AS v`,
+        )
+      ).map((r: { v: string }) => r.v);
+    const stateOf = async (address: string): Promise<string> =>
+      (
+        await ds.query(
+          `SELECT nostr_room_state FROM token WHERE address = $1`,
+          [address],
+        )
+      )[0].nostr_room_state;
+
+    expect(await states()).toContain('blocked');
+    await ds.query(
+      `INSERT INTO token (address, nostr_room_state) VALUES ('ct_blocked', 'blocked'), ('ct_created', 'created')`,
+    );
+
+    // Run directly: undoLastMigration reverts the latest migration, not this one.
+    const migration = new TgrTokenRoomBlocked1718900000050();
+    const runner = ds.createQueryRunner();
+    try {
+      await migration.down(runner);
+
+      expect(await stateOf('ct_blocked')).toBe('deleted');
+      expect(await stateOf('ct_created')).toBe('created');
+      expect(await states()).toContain('blocked');
+
+      await migration.up(runner);
+      expect(await states()).toContain('blocked');
+      expect(await stateOf('ct_blocked')).toBe('deleted');
+    } finally {
+      await runner.release();
+      await ds.query(
+        `DELETE FROM token WHERE address IN ('ct_blocked', 'ct_created')`,
+      );
+    }
+  });
+
+  it('clears the room id of pending and failed rooms so they are requested again', async () => {
+    const rows = [
+      ['ct_pending', 'pending', true],
+      ['ct_failed', 'failed', true],
+      ['ct_created', 'created', false],
+      ['ct_legacy', 'none', false],
+      ['ct_blocked', 'blocked', false],
+    ] as const;
+    for (const [address, state] of rows) {
+      await ds.query(
+        `INSERT INTO token (address, nostr_room_state, room_id, has_nostr_room)
+         VALUES ($1, $2, $1, true)`,
+        [address, state],
+      );
+    }
+    const runner = ds.createQueryRunner();
+    try {
+      await new TgrRequeueUnconfirmedRooms1718900000051().up(runner);
+
+      for (const [address, , requeued] of rows) {
+        const [token] = await ds.query(
+          `SELECT room_id, has_nostr_room FROM token WHERE address = $1`,
+          [address],
+        );
+        expect(token).toEqual(
+          requeued
+            ? { room_id: null, has_nostr_room: false }
+            : { room_id: address, has_nostr_room: true },
+        );
+      }
+    } finally {
+      await runner.release();
+      await ds.query(`DELETE FROM token WHERE address = ANY($1)`, [
+        rows.map(([address]) => address),
+      ]);
+    }
   });
 
   it('reverting every migration removes the tables, Token columns and enum types', async () => {

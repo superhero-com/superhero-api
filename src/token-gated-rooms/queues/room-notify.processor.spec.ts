@@ -25,7 +25,13 @@ describe('RoomNotifyProcessor', () => {
     }) as Job<RoomNotifyJob>;
 
   beforeEach(() => {
-    tokenRepo = { findOne: jest.fn().mockResolvedValue({ symbol: 'FOO' }) };
+    tokenRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        nostr_room_state: 'created',
+        room_id: SALE,
+        symbol: 'FOO',
+      }),
+    };
     eventRepo = {
       findOne: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue(undefined),
@@ -81,14 +87,42 @@ describe('RoomNotifyProcessor', () => {
     expect(notification.toExpo().body).toContain('FOO');
   });
 
-  it('still dispatches with generic copy when the symbol lookup fails', async () => {
+  it('still dispatches revocation with generic copy when the symbol lookup fails', async () => {
     tokenRepo.findOne.mockRejectedValue(new Error('db'));
-    await processor.process(job());
+    await processor.process(job({ change: 'removed' }));
     expect(notifications.send).toHaveBeenCalledTimes(1);
     expect(notifications.send.mock.calls[0][1].toExpo().body).toContain(
       'a room',
     );
   });
+
+  it('retries a failed confirmation check for a grant', async () => {
+    tokenRepo.findOne.mockRejectedValue(new Error('db'));
+    await expect(processor.process(job())).rejects.toThrow('db');
+    expect(notifications.send).not.toHaveBeenCalled();
+  });
+
+  it.each(['blocked', 'pending', 'failed'])(
+    'suppresses stale grants without stamping the ledger, but allows revocation for %s rooms',
+    async (state) => {
+      tokenRepo.findOne.mockResolvedValue({
+        nostr_room_state: state,
+        room_id: null,
+      });
+      await processor.process(job({ accessEventId: 'grant' }));
+      expect(notifications.send).not.toHaveBeenCalled();
+      expect(eventRepo.update).not.toHaveBeenCalled();
+
+      await processor.process(
+        job({ change: 'removed', accessEventId: 'revoke' }),
+      );
+      expect(notifications.send).toHaveBeenCalledTimes(1);
+      expect(eventRepo.update).toHaveBeenCalledWith(
+        { id: 'revoke' },
+        { notified_at: expect.any(Date) },
+      );
+    },
+  );
 
   it('ignores malformed jobs', async () => {
     await processor.process(job({ memberAddress: '' as any }));

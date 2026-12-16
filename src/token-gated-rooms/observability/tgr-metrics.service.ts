@@ -31,6 +31,10 @@ import {
   TGR_METRICS_THRESHOLD_ENV,
 } from './tgr-metrics.constants';
 import { getTgrMetricsSnapshot, resetTgrCounters } from './tgr-metrics';
+import {
+  reconciliationAgeQuery,
+  type ReconciliationAgeRow,
+} from './reconciliation-age';
 
 /** Cron evaluated at decoration time; env override via `TG_METRICS_CRON`. */
 const METRICS_CRON = resolveMetricsCron(process.env);
@@ -149,19 +153,16 @@ export class TgrMetricsService {
       queues,
       relayState,
       roomState,
-      membershipTotal,
-      reconcile,
+      { membershipTotal, driftCount, reconcile },
       backfill,
     ] = await Promise.all([
       this.collectQueueGauges(),
       this.collectRelayStateDistribution(),
       roomStatePromise,
-      this.membershipRepo.count(),
-      this.collectReconcileAge(),
+      this.collectReconciliation(),
       this.collectBackfillProgress(roomStatePromise),
     ]);
 
-    const driftCount = relayState.pending_add + relayState.pending_remove;
     const snapshot = getTgrMetricsSnapshot();
 
     const writerDownSeconds =
@@ -175,12 +176,14 @@ export class TgrMetricsService {
     const alerts = evaluateAlerts(
       {
         roomFailed: roomState.failed,
+        roomBlocked: roomState.blocked,
         roomTotal:
           roomState.none +
           roomState.pending +
           roomState.created +
           roomState.failed +
-          roomState.deleted,
+          roomState.deleted +
+          roomState.blocked,
         driftCount,
         membershipTotal,
         reconcileMaxAgeS: reconcile.maxAgeSeconds,
@@ -303,6 +306,7 @@ export class TgrMetricsService {
       created: 0,
       failed: 0,
       deleted: 0,
+      blocked: 0,
     };
     for (const row of rows) {
       if (row.state in dist) {
@@ -318,30 +322,23 @@ export class TgrMetricsService {
    * `last_reconciled_at` (never reconciled) counts as stale and pins max-age to
    * the SLA boundary so the `stale_reconcile` alert fires.
    */
-  private async collectReconcileAge(): Promise<{
-    maxAgeSeconds: number;
-    staleCount: number;
+  private async collectReconciliation(): Promise<{
+    membershipTotal: number;
+    driftCount: number;
+    reconcile: { maxAgeSeconds: number; staleCount: number };
   }> {
     const staleSeconds = this.thresholds.reconcileStaleSeconds;
-    const row = await this.membershipRepo
-      .createQueryBuilder('m')
-      .select('MIN(m.last_reconciled_at)', 'oldest')
-      .addSelect(
-        'COUNT(*) FILTER (WHERE m.last_reconciled_at IS NULL)',
-        'never',
-      )
+    const row = await reconciliationAgeQuery(this.membershipRepo)
       .addSelect(
         `COUNT(*) FILTER (WHERE m.last_reconciled_at IS NULL OR m.last_reconciled_at < (NOW() - (:stale || ' seconds')::interval))`,
         'stale',
       )
-      .addSelect('COUNT(*)', 'total')
+      .addSelect(
+        "COUNT(*) FILTER (WHERE m.relay_state IN ('pending_add', 'pending_remove'))",
+        'drift',
+      )
       .setParameter('stale', staleSeconds)
-      .getRawOne<{
-        oldest: Date | null;
-        never: string;
-        stale: string;
-        total: string;
-      }>();
+      .getRawOne<ReconciliationAgeRow & { stale: string; drift: string }>();
 
     const total = Number(row?.total ?? 0);
     const never = Number(row?.never ?? 0);
@@ -363,7 +360,11 @@ export class TgrMetricsService {
       );
     }
 
-    return { maxAgeSeconds, staleCount };
+    return {
+      membershipTotal: total,
+      driftCount: Number(row?.drift ?? 0),
+      reconcile: { maxAgeSeconds, staleCount },
+    };
   }
 
   /**
@@ -416,6 +417,10 @@ export class TgrMetricsService {
       failedRoomRatio: num(
         TGR_METRICS_THRESHOLD_ENV.failedRoomRatio,
         TGR_METRICS_THRESHOLD_DEFAULTS.failedRoomRatio,
+      ),
+      blockedRooms: num(
+        TGR_METRICS_THRESHOLD_ENV.blockedRooms,
+        TGR_METRICS_THRESHOLD_DEFAULTS.blockedRooms,
       ),
       driftRatio: num(
         TGR_METRICS_THRESHOLD_ENV.driftRatio,

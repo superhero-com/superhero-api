@@ -122,19 +122,14 @@ export class RoomStateService {
       where: { sale_address: token.sale_address },
     });
 
-    // A read never deletes a room: the contracts can't delete a community, and
-    // the relay never recreates a 9008'd group. A failed read throws and writes
-    // nothing; a row already flagged deleted just stays as it is.
-    const alreadyDeletedCommunity =
-      !!existing?.is_community && !!existing.deleted;
+    if (existing?.deleted) {
+      return this.terminalNoop(token, existing);
+    }
 
     let managementAddress: Encoded.ContractAddress | undefined;
     try {
       managementAddress = await this.resolveManagement(token.sale_address);
     } catch (error: unknown) {
-      if (alreadyDeletedCommunity) {
-        return this.terminalNoop(token, existing as CommunityRoom);
-      }
       // The factory fails the call ("Maps: Key does not exist") for a sale with
       // no community. A timeout or a dry-run error says nothing about the sale.
       if (!(error instanceof NodeInvocationError)) {
@@ -144,9 +139,6 @@ export class RoomStateService {
     }
 
     if (!managementAddress) {
-      if (alreadyDeletedCommunity) {
-        return this.terminalNoop(token, existing as CommunityRoom);
-      }
       if (existing?.is_community) {
         // The factory never drops an entry, so either the create tx was
         // reorged out or the factory address is wrong.
@@ -158,16 +150,7 @@ export class RoomStateService {
       return this.applyDefaults(token, existing);
     }
 
-    let state: CommunityManagementState;
-    try {
-      state = await this.readManagementState(managementAddress);
-    } catch (error: unknown) {
-      if (alreadyDeletedCommunity) {
-        return this.terminalNoop(token, existing as CommunityRoom);
-      }
-      throw error;
-    }
-
+    const state = await this.readManagementState(managementAddress);
     return this.persistCommunityState(token, state, existing);
   }
 
@@ -185,6 +168,7 @@ export class RoomStateService {
         where: { sale_address: token.sale_address },
       }));
 
+    if (prior?.deleted) return this.terminalNoop(token, prior);
     const ownerAddress = token.owner_address ?? token.creator_address ?? '';
     const desired: Partial<CommunityRoom> = {
       sale_address: token.sale_address,
@@ -230,10 +214,6 @@ export class RoomStateService {
     return this.writeAndMaybeEmit(token, desired, existing);
   }
 
-  /**
-   * Terminal state: an already-deleted community whose read failed or found
-   * nothing. Nothing to write, nothing to emit (deletion is terminal — task 10).
-   */
   private terminalNoop(
     token: Token,
     existing: CommunityRoom,

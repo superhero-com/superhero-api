@@ -12,6 +12,7 @@
  * imports from here so producers and consumers stay in sync. Do not redefine
  * these strings elsewhere.
  */
+import type { NostrRoomBlockReason } from './enums/nostr-room-state.enum';
 
 /** The writer has authenticated and verified relay-admin identity. No payload. */
 export const TGR_RELAY_READY = 'tgr.relay.ready';
@@ -22,6 +23,9 @@ export interface TgrCommunityUpsertedPayload {
   /** `Token.sale_address` — PK of `community_room` and the NIP-29 group id. */
   saleAddress: string;
 }
+
+/** Retry the relay create without recomputing unchanged holder eligibility. */
+export const TGR_ROOM_RETRY_REQUESTED = 'tgr.room.retry.requested';
 
 /** An AEX9 balance row changed (Task 03). */
 export const TGR_BALANCE_CHANGED = 'tgr.balance.changed';
@@ -42,6 +46,7 @@ export interface TgrEligibilityChangedPayload {
 export const TGR_ROOM_CREATED = 'tgr.room.created';
 export interface TgrRoomCreatedPayload {
   saleAddress: string;
+  reseed?: boolean;
 }
 
 /**
@@ -99,9 +104,14 @@ export interface TgrPubkeyRetiredPayload {
 export const TGR_PUBLISH_ACK = 'tgr.publish.ack';
 export interface TgrPublishAckPayload {
   saleAddress: string;
+  /** Previous creation time observed immediately before publishing. */
+  roomCreatedAt?: Date;
+  reseed?: boolean;
   /** member pubkey for membership publishes; omitted for group-level events. */
   pubkey?: string;
   /** NIP-29 kind that was published (9007/9002/9000/9001/...). */
   kind: number;
   ok: boolean;
+  /** On a failed `9007`: the group can never be ours, so stop requesting the room. */
+  blocked?: NostrRoomBlockReason;
 }

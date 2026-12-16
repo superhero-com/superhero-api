@@ -90,7 +90,15 @@ describe('community provisioning relay dependency', () => {
     const writer = { isHealthy: () => healthy };
     const query = (rows: unknown[]) => {
       const builder: any = { getMany: jest.fn(async () => rows) };
-      for (const name of ['where', 'andWhere', 'orderBy', 'limit'])
+      for (const name of [
+        'leftJoin',
+        'where',
+        'andWhere',
+        'orderBy',
+        'addOrderBy',
+        'setParameter',
+        'limit',
+      ])
         builder[name] = () => builder;
       return builder;
     };

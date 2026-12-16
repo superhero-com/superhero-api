@@ -136,6 +136,7 @@ d('RelaySubscriberService (integration)', () => {
         symbol: 'TGR',
         owner_address: 'ak_owner',
         nostr_room_state: 'created',
+        room_id: GID,
       } as Partial<Token>),
     );
     await roomRepo.save(
@@ -275,6 +276,25 @@ d('RelaySubscriberService (integration)', () => {
     const ids = await (svc as any).loadShardGroupIds();
     expect(ids.has(GID)).toBe(true);
     expect(ids.has('ct_pending')).toBe(false);
+  });
+
+  it('never subscribes to a blocked room', async () => {
+    await tokenRepo.update(
+      { sale_address: GID },
+      { nostr_room_state: 'blocked', room_id: null, nostr_group_id: GID },
+    );
+    const ids = await (svc as any).loadShardGroupIds();
+    expect(ids.has(GID)).toBe(false);
+  });
+
+  it('drops messages from stale subscriptions after confirmation is lost', async () => {
+    await tokenRepo.update(
+      { sale_address: GID },
+      { nostr_room_state: 'pending', room_id: null },
+    );
+    await svc.onEvent(chat('lost', 'pk_alice'));
+    expect(add).not.toHaveBeenCalled();
+    expect(await seenRepo.countBy({ event_id: 'lost' })).toBe(1);
   });
 
   // ── relay-backed (auto-skip when unreachable) ────────────────────────────────

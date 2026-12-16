@@ -17,6 +17,7 @@ import { TGR_ALERT_RULES } from '../tgr-metrics.constants';
 
 const THRESHOLDS: ResolvedThresholds = {
   failedRoomRatio: 0.05,
+  blockedRooms: 0,
   driftRatio: 0.02,
   reconcileStaleSeconds: 86400,
   relayDownAlertSeconds: 60,
@@ -30,6 +31,7 @@ const emptyQueues: QueueGauge[] = [];
 function baseInputs(over: Partial<AlertInputs> = {}): AlertInputs {
   return {
     roomFailed: 0,
+    roomBlocked: 0,
     roomTotal: 1000,
     driftCount: 0,
     membershipTotal: 1000,
@@ -170,6 +172,22 @@ describe('evaluateAlerts — table-driven (Req 4)', () => {
       THRESHOLDS,
     );
     expect(ruleOf(quiet, TGR_ALERT_RULES.FAILED_ROOM_RATIO)).toBeUndefined();
+  });
+
+  it('blocked_rooms: warning on any blocked room above the threshold', () => {
+    const fire = evaluateAlerts(baseInputs({ roomBlocked: 1 }), THRESHOLDS);
+    expect(ruleOf(fire, TGR_ALERT_RULES.BLOCKED_ROOMS)).toEqual({
+      rule: TGR_ALERT_RULES.BLOCKED_ROOMS,
+      severity: 'warning',
+      value: 1,
+      threshold: 0,
+    });
+    // Ops raised the threshold to acknowledge the known blocks.
+    const acknowledged = evaluateAlerts(baseInputs({ roomBlocked: 3 }), {
+      ...THRESHOLDS,
+      blockedRooms: 3,
+    });
+    expect(ruleOf(acknowledged, TGR_ALERT_RULES.BLOCKED_ROOMS)).toBeUndefined();
   });
 
   // 4.2 drift_ratio
@@ -370,7 +388,14 @@ describe('formatMetricsLogLine (Req 2 — every key once)', () => {
       writerDownSeconds: 0,
     },
     relayState: { pending_add: 1, added: 2, pending_remove: 3, removed: 4 },
-    roomState: { none: 5, pending: 6, created: 7, failed: 8, deleted: 9 },
+    roomState: {
+      none: 5,
+      pending: 6,
+      created: 7,
+      failed: 8,
+      deleted: 9,
+      blocked: 10,
+    },
     drift: { count: 4, ratio: 0.1, membershipTotal: 40 },
     reconcile: { maxAgeSeconds: 120, staleCount: 0 },
     backfill: {
@@ -404,6 +429,7 @@ describe('formatMetricsLogLine (Req 2 — every key once)', () => {
     'room_created',
     'room_failed',
     'room_deleted',
+    'room_blocked',
     'drift_count',
     'drift_ratio',
     'reconcile_max_age_s',

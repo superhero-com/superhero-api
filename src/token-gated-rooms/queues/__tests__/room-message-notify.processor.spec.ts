@@ -21,7 +21,11 @@ function makeProcessor(
   const send = over.send ?? jest.fn().mockResolvedValue({ outcome: 'sent' });
   const findToken =
     over.findToken ??
-    jest.fn().mockResolvedValue({ sale_address: SALE, symbol: 'FRESH' });
+    jest.fn().mockResolvedValue({
+      nostr_room_state: 'created',
+      room_id: SALE,
+      symbol: 'FRESH',
+    });
 
   const tokenRepo = { findOne: findToken } as any;
   const devices = { getActiveTokens } as any;
@@ -76,13 +80,38 @@ describe('RoomMessageNotifyProcessor', () => {
     expect(notification.toExpo().body).toContain('FRESH');
   });
 
-  it('falls back to the queued symbol when the token is gone', async () => {
+  it('falls back to the queued symbol for a confirmed room with no label', async () => {
     const { processor, send } = makeProcessor({
-      findToken: jest.fn().mockResolvedValue(null),
+      findToken: jest.fn().mockResolvedValue({
+        nostr_room_state: 'none',
+        room_id: SALE,
+      }),
     });
     await processor.process(job({ symbol: 'QUEUED' }));
     const notification = send.mock.calls[0][1] as RoomMessageNotification;
     expect(notification.toExpo().body).toContain('QUEUED');
+  });
+
+  it.each([
+    null,
+    { nostr_room_state: 'blocked', room_id: SALE },
+    { nostr_room_state: 'pending', room_id: null },
+    { nostr_room_state: 'failed', room_id: null },
+  ])('drops stale jobs when the room is unconfirmed (%j)', async (room) => {
+    const { processor, send, findToken } = makeProcessor({
+      findToken: jest.fn().mockResolvedValue(room),
+    });
+    await processor.process(job());
+    expect(findToken).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed ownership check without dispatching', async () => {
+    const { processor, send } = makeProcessor({
+      findToken: jest.fn().mockRejectedValue(new Error('db')),
+    });
+    await expect(processor.process(job())).rejects.toThrow('db');
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('keys the dedup key off the coalescing window', async () => {

@@ -13,15 +13,17 @@ import {
  */
 function makeMembershipRepo(opts: {
   relayStateRows?: { relay_state: string; count: string }[];
-  total?: number;
   reconcileRow?: {
     oldest: Date | null;
     never: string;
     stale: string;
     total: string;
+    drift: string;
   };
 }): any {
   const qb: any = {
+    leftJoin: () => qb,
+    where: () => qb,
     select: () => qb,
     addSelect: () => qb,
     groupBy: () => qb,
@@ -33,11 +35,11 @@ function makeMembershipRepo(opts: {
         never: '0',
         stale: '0',
         total: '0',
+        drift: '0',
       },
   };
   return {
     createQueryBuilder: () => qb,
-    count: async () => opts.total ?? 0,
   };
 }
 
@@ -96,14 +98,20 @@ describe('TgrMetricsService.collect', () => {
         { relay_state: 'pending_remove', count: '1' },
         { relay_state: 'removed', count: '6' },
       ],
-      total: 20,
-      reconcileRow: { oldest: null, never: '0', stale: '0', total: '20' },
+      reconcileRow: {
+        oldest: null,
+        never: '0',
+        stale: '0',
+        total: '20',
+        drift: '4',
+      },
     });
     const tokenRepo = makeTokenRepo({
       roomStateRows: [
         { state: 'none', count: '2' },
         { state: 'created', count: '7' },
         { state: 'failed', count: '1' },
+        { state: 'blocked', count: '3' },
       ],
       total: 10,
     });
@@ -127,7 +135,11 @@ describe('TgrMetricsService.collect', () => {
       none: 2,
       created: 7,
       failed: 1,
+      blocked: 3,
     });
+    expect(report.alerts).toContainEqual(
+      expect.objectContaining({ rule: 'blocked_rooms', value: 3 }),
+    );
     // drift = pending_add + pending_remove = 4; ratio = 4/20 = 0.2
     expect(report.drift.count).toBe(4);
     expect(report.drift.ratio).toBeCloseTo(0.2, 5);
@@ -142,10 +154,35 @@ describe('TgrMetricsService.collect', () => {
     });
   });
 
+  it('uses actionable drift and keeps blocked rows in the raw distribution', async () => {
+    const service = new TgrMetricsService(
+      makeMembershipRepo({
+        relayStateRows: [{ relay_state: 'pending_remove', count: '4' }],
+      }),
+      makeTokenRepo({
+        roomStateRows: [{ state: 'blocked', count: '1' }],
+        total: 1,
+      }),
+      makeBackfillRepo(null),
+      CONFIG,
+    );
+
+    const report = await service.collect();
+    expect(report.relayState.pending_remove).toBe(4);
+    expect(report.drift).toEqual({ count: 0, ratio: 0, membershipTotal: 0 });
+    expect(report.reconcile).toEqual({ maxAgeSeconds: 0, staleCount: 0 });
+    expect(report.alerts.map((alert) => alert.rule)).toEqual(['blocked_rooms']);
+  });
+
   it('never-reconciled rows pin max-age over the SLA and fire stale_reconcile', async () => {
     const membershipRepo = makeMembershipRepo({
-      total: 5,
-      reconcileRow: { oldest: null, never: '5', stale: '5', total: '5' },
+      reconcileRow: {
+        oldest: null,
+        never: '5',
+        stale: '5',
+        total: '5',
+        drift: '0',
+      },
     });
     const tokenRepo = makeTokenRepo({ total: 0 });
     const service = new TgrMetricsService(
@@ -165,10 +202,7 @@ describe('TgrMetricsService.collect', () => {
   });
 
   it('zero-total guards: empty DB → no NaN, healthy status', async () => {
-    const membershipRepo = makeMembershipRepo({
-      total: 0,
-      reconcileRow: { oldest: null, never: '0', stale: '0', total: '0' },
-    });
+    const membershipRepo = makeMembershipRepo({});
     const tokenRepo = makeTokenRepo({ total: 0 });
     const service = new TgrMetricsService(
       membershipRepo,
@@ -187,10 +221,7 @@ describe('TgrMetricsService.collect', () => {
 
   it('reads queue depth + lag from injected queues', async () => {
     const now = Date.now();
-    const membershipRepo = makeMembershipRepo({
-      total: 0,
-      reconcileRow: { oldest: null, never: '0', stale: '0', total: '0' },
-    });
+    const membershipRepo = makeMembershipRepo({});
     const tokenRepo = makeTokenRepo({ total: 0 });
     const publishQueue = makeQueue(
       { waiting: 42, active: 1, delayed: 0, failed: 0 },
@@ -222,10 +253,7 @@ describe('TgrMetricsService.collect', () => {
       .spyOn(Logger.prototype, 'log')
       .mockImplementation(() => undefined);
 
-    const membershipRepo = makeMembershipRepo({
-      total: 0,
-      reconcileRow: { oldest: null, never: '0', stale: '0', total: '0' },
-    });
+    const membershipRepo = makeMembershipRepo({});
     const tokenRepo = makeTokenRepo({ total: 0 });
     const service = new TgrMetricsService(
       membershipRepo,
@@ -257,8 +285,13 @@ describe('TgrMetricsService.collect', () => {
 
     const membershipRepo = makeMembershipRepo({
       relayStateRows: [{ relay_state: 'pending_add', count: '50' }],
-      total: 100, // drift 50/100 = 0.5 > 0.02
-      reconcileRow: { oldest: null, never: '0', stale: '0', total: '100' },
+      reconcileRow: {
+        oldest: null,
+        never: '0',
+        stale: '0',
+        total: '100',
+        drift: '50',
+      },
     });
     const tokenRepo = makeTokenRepo({ total: 0 });
     const service = new TgrMetricsService(
@@ -283,6 +316,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
   const saved: Record<string, string | undefined> = {};
   const KEYS = [
     'TG_FAILED_ROOM_RATIO_THRESHOLD',
+    'TG_BLOCKED_ROOMS_THRESHOLD',
     'TG_DRIFT_RATIO_THRESHOLD',
     'TG_RECONCILE_STALE_SECONDS',
     'TG_RELAY_DOWN_ALERT_SECONDS',
@@ -312,6 +346,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
     );
     expect(service.getThresholds()).toMatchObject({
       failedRoomRatio: 0.05,
+      blockedRooms: 0,
       driftRatio: 0.02,
       reconcileStaleSeconds: 86400,
       relayDownAlertSeconds: 60,
@@ -324,6 +359,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
   it('reads overrides from env (garbage falls back)', () => {
     process.env.TG_DRIFT_RATIO_THRESHOLD = '0.1';
     process.env.TG_QUEUE_BACKLOG_THRESHOLD = 'not-a-number';
+    process.env.TG_BLOCKED_ROOMS_THRESHOLD = '4';
     const service = new TgrMetricsService(
       makeMembershipRepo({}),
       makeTokenRepo({}),
@@ -331,6 +367,7 @@ describe('TgrMetricsService.resolveThresholds (env)', () => {
       CONFIG,
     );
     expect(service.getThresholds().driftRatio).toBe(0.1);
+    expect(service.getThresholds().blockedRooms).toBe(4);
     expect(service.getThresholds().queueBacklogThreshold).toBe(5000);
   });
 });

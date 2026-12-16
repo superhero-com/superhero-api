@@ -4,7 +4,7 @@ import {
   startFakeRelay,
 } from '@/test/harness/fake-relay';
 import { waitForRelayState } from '@/test/harness/relay';
-import { firstHTag, RelaySubscriberService } from '../relay-subscriber.service';
+import { RelaySubscriberService } from '../relay-subscriber.service';
 import { shardForGroupId } from '../shard';
 
 /**
@@ -29,6 +29,7 @@ interface Harness {
   incrementWithCap: Mock;
   recordSeen: Mock;
   findRoom: Mock;
+  findToken: Mock;
   findMembers: Mock;
 }
 
@@ -77,7 +78,12 @@ function makeHarness(
     { member_address: 'ak_bob', member_pubkey: 'pk_bob' },
   ]);
 
+  const findToken = jest.fn().mockResolvedValue({
+    nostr_room_state: 'created',
+    room_id: GID,
+  });
   const tokenRepo = {
+    findOne: findToken,
     find: jest.fn().mockResolvedValue(
       (config.rooms ?? []).map((gid) => ({
         sale_address: gid,
@@ -124,6 +130,7 @@ function makeHarness(
     incrementWithCap,
     recordSeen,
     findRoom,
+    findToken,
     findMembers,
   };
 }
@@ -146,40 +153,6 @@ function chatEvent(
     sig: 'x',
   };
 }
-
-describe('firstHTag', () => {
-  it('returns the first h-tag value', () => {
-    expect(firstHTag({ tags: [['h', GID]] })).toBe(GID);
-  });
-  it('first h-tag wins when multiple', () => {
-    expect(
-      firstHTag({
-        tags: [
-          ['h', 'ct_a'],
-          ['h', 'ct_b'],
-        ],
-      }),
-    ).toBe('ct_a');
-  });
-  it('ignores non-h tags before the h-tag', () => {
-    expect(
-      firstHTag({
-        tags: [
-          ['e', 'x'],
-          ['h', GID],
-        ],
-      }),
-    ).toBe(GID);
-  });
-  it('undefined when no h-tag', () => {
-    expect(firstHTag({ tags: [['e', 'x']] })).toBeUndefined();
-    expect(firstHTag({ tags: [] })).toBeUndefined();
-    expect(firstHTag({})).toBeUndefined();
-  });
-  it('undefined when h-tag has empty value', () => {
-    expect(firstHTag({ tags: [['h', '']] })).toBeUndefined();
-  });
-});
 
 describe('RelaySubscriberService.onEvent (window=0, immediate flush)', () => {
   it('h-routing: enqueues one job per added member except the author', async () => {
@@ -210,6 +183,19 @@ describe('RelaySubscriberService.onEvent (window=0, immediate flush)', () => {
     const h = makeHarness();
     await h.svc.onEvent(chatEvent({ tags: [['e', 'x']] }));
     expect(h.recordSeen).not.toHaveBeenCalled();
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it('an event the relay keeps outside the room by its first h-tag is not routed to it', async () => {
+    const h = makeHarness();
+    await h.svc.onEvent(
+      chatEvent({
+        tags: [
+          ['h', ''],
+          ['h', GID],
+        ],
+      }),
+    );
     expect(h.add).not.toHaveBeenCalled();
   });
 
@@ -312,6 +298,20 @@ describe('RelaySubscriberService coalescing (window>0)', () => {
   const waitForFlush = async (): Promise<void> => {
     await new Promise((r) => setTimeout(r, WINDOW_MS + 25));
   };
+
+  it.each(['blocked', 'pending', 'failed'])(
+    'skips fan-out if the room becomes %s before the flush',
+    async (state) => {
+      const h = makeHarness({ msgCoalesceWindowSec: WINDOW_MS / 1000 });
+      await h.svc.onEvent(chatEvent());
+      h.findToken.mockResolvedValue({ nostr_room_state: state, room_id: null });
+      await waitForFlush();
+      expect(h.recordSeen).toHaveBeenCalledTimes(1);
+      expect(h.findToken).toHaveBeenCalledTimes(1);
+      expect(h.findMembers).not.toHaveBeenCalled();
+      expect(h.add).not.toHaveBeenCalled();
+    },
+  );
 
   it('5 messages in one room within the window → one job per recipient, count=5', async () => {
     const h = makeHarness({ msgCoalesceWindowSec: WINDOW_MS / 1000 });

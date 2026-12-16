@@ -1,6 +1,11 @@
 import { BullModule } from '@nestjs/bull';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Token } from '@/tokens/entities/token.entity';
+import { CommunityRoom } from '../entities/community-room.entity';
+import { RoomMembership } from '../entities/room-membership.entity';
+import { PublishRoomStore } from './publish-room.store';
 import tgrConfig from '../config/tgr.config';
 import { RELAY_WRITER } from '../nostr/relay-writer.contract';
 import { RelayWriterService } from '../nostr/relay-writer.service';
@@ -40,6 +45,7 @@ function publishLimiter(): { max: number; duration: number } {
 @Module({
   imports: [
     ConfigModule.forFeature(tgrConfig),
+    TypeOrmModule.forFeature([Token, CommunityRoom, RoomMembership]),
     BullModule.registerQueue({
       name: PUBLISH_NIP29_QUEUE,
       limiter: publishLimiter(),
@@ -53,6 +59,7 @@ function publishLimiter(): { max: number; duration: number } {
   ],
   providers: [
     RelayWriterService,
+    PublishRoomStore,
     // Expose the writer under the nostr-free DI token so consumers (the
     // processor, Task 11) inject the interface, not the concrete class.
     { provide: RELAY_WRITER, useExisting: RelayWriterService },

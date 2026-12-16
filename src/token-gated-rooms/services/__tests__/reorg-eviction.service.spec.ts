@@ -44,6 +44,7 @@ function setup(
     tip?: number | null;
     isConfiguredAdmin?: boolean;
     withQueue?: boolean;
+    token?: Record<string, unknown>;
   } = {},
 ): Harness {
   const tip = opts.tip === undefined ? TIP : opts.tip;
@@ -141,6 +142,8 @@ function setup(
     findOne: jest.fn(async () => ({
       sale_address: SALE,
       nostr_group_id: SALE,
+      nostr_room_state: 'created',
+      ...opts.token,
     })),
   };
   const syncStateRepo = {
@@ -284,6 +287,57 @@ describe('ReorgEvictionService.flushDueEvictions (depth gate)', () => {
     const row = store.get(1)!;
     expect(row.held_until_height).toBeNull();
     expect(row.relay_state).toBe('pending_remove');
+  });
+
+  it('clears the hold before queueing the 9001, which the worker drops for a held row', async () => {
+    const { service, queue, store } = setup({
+      rows: [membership({ id: 1, held_until_height: TIP - 1 })],
+    });
+    let atEnqueue: RoomMembership | undefined;
+    queue.add.mockImplementation(async () => {
+      atEnqueue = { ...store.get(1)! };
+      return { id: 'p' };
+    });
+
+    await service.flushDueEvictions();
+
+    expect(atEnqueue).toMatchObject({
+      relay_state: 'pending_remove',
+      held_until_height: null,
+    });
+  });
+
+  it('leaves a released pending_remove for the scan when queueing fails', async () => {
+    const { service, queue, store } = setup({
+      rows: [membership({ id: 1, held_until_height: TIP - 1 })],
+    });
+    queue.add.mockRejectedValue(new Error('Connection is closed'));
+
+    const { published } = await service.flushDueEvictions();
+
+    expect(published).toBe(0);
+    expect(store.get(1)).toMatchObject({
+      relay_state: 'pending_remove',
+      held_until_height: null,
+    });
+  });
+
+  it.each([
+    ['blocked', { nostr_room_state: 'blocked' }],
+    ['never created', { nostr_room_state: 'pending', room_id: null }],
+  ])('sends no 9001 for a room whose group is %s', async (_label, token) => {
+    const { service, queue, store } = setup({
+      rows: [membership({ id: 1, held_until_height: TIP - 1 })],
+      token,
+    });
+
+    expect((await service.flushDueEvictions()).published).toBe(0);
+
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(store.get(1)).toMatchObject({
+      relay_state: 'pending_remove',
+      held_until_height: null,
+    });
   });
 
   it('cancels the eviction (clears hold, no publish) when the member is eligible again', async () => {

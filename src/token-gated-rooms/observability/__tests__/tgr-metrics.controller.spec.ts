@@ -14,7 +14,14 @@ describe('TgrMetricsController', () => {
         writerDownSeconds: 0,
       },
       relayState: { pending_add: 0, added: 0, pending_remove: 0, removed: 0 },
-      roomState: { none: 0, pending: 0, created: 0, failed: 0, deleted: 0 },
+      roomState: {
+        none: 0,
+        pending: 0,
+        created: 0,
+        failed: 0,
+        deleted: 0,
+        blocked: 0,
+      },
       drift: { count: 0, ratio: 0, membershipTotal: 0 },
       reconcile: { maxAgeSeconds: 0, staleCount: 0 },
       backfill: {
