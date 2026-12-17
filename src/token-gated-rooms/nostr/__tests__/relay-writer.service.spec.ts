@@ -46,7 +46,9 @@ describe('RelayWriterService against a NIP-42 relay', () => {
 
   async function start(
     options: FakeRelayOptions = {},
-    publishAckTimeoutMs = 1000,
+    // Connect, AUTH and every read or publish share this deadline. At 1 s, a
+    // stalled CI worker misses it, so a reply that did arrive times out.
+    publishAckTimeoutMs = 3000,
   ): Promise<void> {
     relay = await startFakeRelay(options);
     writer = new RelayWriterService(
@@ -445,9 +447,7 @@ describe('RelayWriterService against a NIP-42 relay', () => {
     }, 15_000);
 
     it('reconnects after a read times out, like after a publish timeout', async () => {
-      // The reconnect's AUTH shares this deadline. At 1 s, a stalled CI worker
-      // misses it and the retry opens a third socket.
-      await start({ onReq: () => undefined }, 3000);
+      await start({ onReq: () => undefined });
       await healthy();
 
       await expect(writer.fetchGroupMembers('ct_room')).rejects.toThrow(

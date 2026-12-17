@@ -58,6 +58,7 @@ describe('Social graph API', () => {
       for (const [reason, status] of [
         ['FROZEN', 409],
         ['LOW_BALANCE', 409],
+        ['INSUFFICIENT_NETWORK_FUNDS', 422],
         ['BLOCKED', 403],
         ['FOLLOW_COOLDOWN', 429],
       ] as const) {
@@ -133,9 +134,16 @@ describe('Social graph API', () => {
             'application/json'
           ].schema.$ref,
         ).toMatch(/Graph/);
-      expect(
-        doc.paths['/social-graph/precheck'].post.responses['204'],
-      ).toBeDefined();
+      expect(doc.paths['/social-graph/precheck'].post.responses).toMatchObject({
+        204: { description: 'Advisory simulation passed.' },
+        422: {
+          content: {
+            'application/json': {
+              example: { error: 'INSUFFICIENT_NETWORK_FUNDS' },
+            },
+          },
+        },
+      });
       for (const route of ['followers', 'following']) {
         const params = doc.paths[`/social-graph/${route}`].get
           .parameters as any[];
@@ -313,19 +321,72 @@ describe('Social graph API', () => {
     await expect(reader.precheck('freeze', 'ak_a', 'ak_b')).rejects.toThrow(
       'Invalid',
     );
-    dry.mockResolvedValue({
-      results: [{ result: 'error', reason: 'timeout' }],
-    });
-    await expect(reader.precheck('follow', 'ak_a', 'ak_b')).rejects.toThrow(
-      'unavailable',
+  });
+  it('answers 422 only for the node insufficient-funds dry-run error and 503 for other failures', async () => {
+    const dry = jest.fn();
+    const reader = new SocialGraphReader(
+      {
+        getTopHeader: async () => ({ hash: 'mh_abc', height: 100 }),
+        getAccountByPubkeyAndHash: async () => ({
+          kind: 'basic',
+          nonce: 12,
+          balance: 0n,
+        }),
+        protectedDryRunTxs: dry,
+      } as any,
+      { network: 'ae_dev', contract: 'ct_abc' },
     );
-    dry.mockRejectedValue(new Error('Upstream private diagnostic'));
-    await expect(
-      reader.precheck('follow', 'ak_a', 'ak_b'),
-    ).rejects.toMatchObject({
-      status: 503,
-      message:
-        'Graph simulation unavailable; retry with the wallet before signing',
+    (reader as any).contract = Promise.resolve({
+      _name: 'SocialContract',
+      _calldata: { encode: () => 'cb_encoded' },
+      get_policy: async () => ({
+        decodedResult: [{ minimum_balance: 0n }, 3n, null],
+      }),
     });
+    const module = await Test.createTestingModule({
+      controllers: [SocialGraphController],
+      providers: [
+        { provide: SocialGraphService, useValue: { getReader: () => reader } },
+        { provide: SocialGraphQueryService, useValue: {} },
+        { provide: ProfileReadService, useValue: {} },
+      ],
+    }).compile();
+    const app = module.createNestApplication();
+    try {
+      await app.init();
+      const precheck = () =>
+        request(app.getHttpServer())
+          .post('/social-graph/precheck')
+          .send({ action: 'follow', from: 'ak_a', to: 'ak_b' });
+      const insufficientFunds = {
+        type: 'contract_call',
+        result: 'error',
+        reason: 'Internal error:\n  insufficient_funds\n',
+      };
+      dry.mockResolvedValueOnce({ results: [insufficientFunds] });
+      await precheck().expect(422, {
+        statusCode: 422,
+        error: 'INSUFFICIENT_NETWORK_FUNDS',
+        message: 'INSUFFICIENT_NETWORK_FUNDS',
+      });
+      const unavailable = {
+        statusCode: 503,
+        error: 'Service Unavailable',
+        message:
+          'Graph simulation unavailable; retry with the wallet before signing',
+      };
+      for (const results of [
+        [{ ...insufficientFunds, reason: 'timeout' }],
+        [{ ...insufficientFunds, type: 'spend' }],
+        [insufficientFunds, insufficientFunds],
+      ]) {
+        dry.mockResolvedValueOnce({ results });
+        await precheck().expect(503, unavailable);
+      }
+      dry.mockRejectedValueOnce(new Error('Upstream private diagnostic'));
+      await precheck().expect(503, unavailable);
+    } finally {
+      await app.close();
+    }
   });
 });
