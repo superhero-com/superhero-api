@@ -79,6 +79,7 @@ d('MembershipSyncService (integration)', () => {
   let membershipRepo: Repository<RoomMembership>;
   let emitter: EventEmitter2;
   let service: MembershipSyncService;
+  let membershipAccess: MembershipAccessService;
   let publishQueue: { add: jest.Mock };
   let isConfiguredAdmin: jest.Mock;
 
@@ -129,7 +130,7 @@ d('MembershipSyncService (integration)', () => {
     publishQueue = { add: jest.fn().mockResolvedValue({ id: 'p' }) } as any;
     isConfiguredAdmin = jest.fn().mockReturnValue(false);
 
-    const membershipAccess = new MembershipAccessService(
+    membershipAccess = new MembershipAccessService(
       membershipRepo,
       ds.getRepository(RoomMembershipEvent),
       emitter,
@@ -195,6 +196,7 @@ d('MembershipSyncService (integration)', () => {
         muted: [],
         is_community: true,
         deleted: false,
+        state_synced_at: new Date(),
         ...over,
       }),
     );
@@ -203,7 +205,11 @@ d('MembershipSyncService (integration)', () => {
   it('guards removals from a retired key that is held or in use again', async () => {
     await seedCreatedRoom();
     const rooms = new PublishRoomStore(tokenRepo);
-    expect(await rooms.load(SALE, PUBKEY)).toMatchObject({
+    const loadRemoval = () =>
+      rooms.load(SALE, {
+        memberChange: { pubkey: PUBKEY, action: 'remove', role: 'member' },
+      });
+    expect(await loadRemoval()).toMatchObject({
       nostr_room_state: 'created',
       sale_address: SALE,
       deleted: false,
@@ -219,14 +225,162 @@ d('MembershipSyncService (integration)', () => {
         held_until_height: 123,
       }),
     );
-    expect(await rooms.load(SALE, PUBKEY)).toBeUndefined();
+    expect(await loadRemoval()).toBeUndefined();
     await membershipRepo.update(row.id, { held_until_height: null });
-    expect(await rooms.load(SALE, PUBKEY)).toBeDefined();
+    expect(await loadRemoval()).toBeDefined();
     await membershipRepo.update(row.id, {
       eligible: true,
-      relay_state: 'pending_add',
     });
-    expect(await rooms.load(SALE, PUBKEY)).toBeUndefined();
+    expect(await loadRemoval()).toBeUndefined();
+  });
+
+  it('rechecks a recovered member grant against current membership and room policy', async () => {
+    await seedCreatedRoom();
+    const rooms = new PublishRoomStore(tokenRepo);
+    const loadGrant = () =>
+      rooms.load(SALE, {
+        memberChange: { pubkey: PUBKEY, action: 'grant', role: 'member' },
+      });
+    const row = await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        role: 'member',
+        eligible: true,
+        relay_state: 'added',
+      }),
+    );
+    expect(await loadGrant()).toBeDefined();
+    await membershipRepo.update(row.id, { eligible: false });
+    expect(await loadGrant()).toBeUndefined();
+    await membershipRepo.update(row.id, {
+      eligible: true,
+      relay_state: 'removed',
+    });
+    expect(await loadGrant()).toBeUndefined();
+    await membershipRepo.update(row.id, { relay_state: 'pending_add' });
+    expect(await loadGrant()).toBeDefined();
+    await membershipRepo.update(row.id, { member_pubkey: 'b'.repeat(64) });
+    expect(await loadGrant()).toBeUndefined();
+    await membershipRepo.update(row.id, { member_pubkey: PUBKEY });
+    await roomRepo.update(SALE, { muted: [MEMBER] });
+    expect(await loadGrant()).toBeUndefined();
+  });
+
+  it.each(['rebuy', 'relink'])(
+    'preserves a concurrent %s when a removal ACK completes',
+    async (change) => {
+      await seedCreatedRoom();
+      const row = await membershipRepo.save({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        eligible: false,
+        role: 'member',
+        relay_state: 'pending_remove',
+        access_state: 'granted',
+      });
+      const pubkey = change === 'relink' ? 'b'.repeat(64) : PUBKEY;
+      const update = membershipRepo.update.bind(membershipRepo);
+      const write = jest
+        .spyOn(membershipRepo, 'update')
+        .mockImplementationOnce(async (criteria, values) => {
+          await update(row.id, {
+            member_pubkey: pubkey,
+            eligible: true,
+            relay_state: 'pending_add',
+          });
+          return update(criteria, values);
+        });
+      try {
+        await ack(NIP29_KIND.REMOVE_USER);
+        expect(
+          await membershipRepo.findOneByOrFail({ id: row.id }),
+        ).toMatchObject({
+          member_pubkey: pubkey,
+          eligible: true,
+          relay_state: 'pending_add',
+          access_state: 'granted',
+          pending_revoke_since: null,
+        });
+        expect(
+          publishQueue.add.mock.calls.map(([job]) => [
+            job.template.kind,
+            job.template.tags[1],
+          ]),
+        ).toEqual([[NIP29_KIND.PUT_USER, ['p', pubkey]]]);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
+  it('rechecks moderator authority for promotion and demotion', async () => {
+    await seedCreatedRoom({ moderators: [MEMBER] });
+    const rooms = new PublishRoomStore(tokenRepo);
+    const loadRoleChange = (action: 'grant' | 'demote') =>
+      rooms.load(SALE, {
+        memberChange: { pubkey: PUBKEY, action, role: 'admin' },
+      });
+    await membershipRepo.save(
+      membershipRepo.create({
+        sale_address: SALE,
+        member_address: MEMBER,
+        member_pubkey: PUBKEY,
+        role: 'admin',
+        eligible: false,
+        relay_state: 'added',
+      }),
+    );
+    expect(await loadRoleChange('grant')).toBeDefined();
+    expect(await loadRoleChange('demote')).toBeUndefined();
+    await roomRepo.update(SALE, { moderators: [] });
+    expect(await loadRoleChange('grant')).toBeUndefined();
+    expect(await loadRoleChange('demote')).toBeDefined();
+    await roomRepo.delete(SALE);
+    expect(await loadRoleChange('grant')).toBeUndefined();
+  });
+
+  it('keeps access when a member is re-added while a stale revoke is finalizing', async () => {
+    await seedCreatedRoom();
+    const row = await membershipRepo.save({
+      sale_address: SALE,
+      member_address: MEMBER,
+      member_pubkey: PUBKEY,
+      eligible: false,
+      role: 'member',
+      relay_state: 'removed',
+      access_state: 'granted',
+      pending_revoke_since: new Date(Date.now() - 600_000),
+    });
+    const update = membershipRepo.update.bind(membershipRepo);
+    const write = jest
+      .spyOn(membershipRepo, 'update')
+      .mockImplementationOnce(async (criteria, values) => {
+        await update(row.id, {
+          eligible: true,
+          relay_state: 'added',
+          pending_revoke_since: null,
+        });
+        return update(criteria, values);
+      });
+    try {
+      expect(await membershipAccess.finalizeDueRevokes()).toEqual({
+        revoked: 0,
+        cancelled: 0,
+      });
+      expect(
+        await membershipRepo.findOneByOrFail({ id: row.id }),
+      ).toMatchObject({
+        relay_state: 'added',
+        access_state: 'granted',
+        pending_revoke_since: null,
+      });
+      expect(await ds.getRepository(RoomMembershipEvent).count()).toBe(0);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it('never grants from a late add ACK after invalidation or recreation', async () => {
@@ -711,6 +865,7 @@ d('MembershipSyncService (integration)', () => {
             muted: [],
             is_community: true,
             deleted: false,
+            state_synced_at: new Date(),
           }),
         );
         await membershipRepo.save(

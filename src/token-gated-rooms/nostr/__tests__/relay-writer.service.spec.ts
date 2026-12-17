@@ -135,6 +135,7 @@ describe('RelayWriterService against a NIP-42 relay', () => {
             sale_address,
             nostr_room_state: 'pending',
             symbol: 'TEST',
+            is_private: false,
           }),
         } as any,
       );

@@ -1,14 +1,25 @@
 import 'dotenv/config';
 import { BigNumber } from 'bignumber.js';
 import { NodeInvocationError } from '@aeternity/aepp-sdk';
+import { Logger } from '@nestjs/common';
 import { DataSource, Repository } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { DATABASE_CONFIG } from '@/configs/database';
+import { Account } from '@/account/entities/account.entity';
 import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from '../entities/community-room.entity';
+import { RoomMembership } from '../entities/room-membership.entity';
+import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
+import { TokenBalance } from '../entities/token-balance.entity';
+import { PublishRoomStore } from '../queues/publish-room.store';
 import { RoomStateService } from './room-state.service';
-import { CommunityRoomBackfillService } from './community-room-backfill.service';
+import {
+  CommunityRoomBackfillService,
+  recoverConfirmedRoomPolicies,
+} from './community-room-backfill.service';
+import { EligibilityService } from './eligibility.service';
+import { IdentityService } from './identity.service';
 import { TGR_COMMUNITY_UPSERTED, TGR_ROOM_RETRY_REQUESTED } from '../events';
 import { RoomBackfillService } from './room-backfill.service';
 
@@ -53,6 +64,7 @@ d('Community-room state indexer (integration)', () => {
   let roomRepo: Repository<CommunityRoom>;
   let emitter: EventEmitter2;
   let roomState: RoomStateService;
+  let eligibility: EligibilityService;
   let backfill: CommunityRoomBackfillService;
 
   // Mutable chain state our stubbed contract reads return.
@@ -94,7 +106,14 @@ d('Community-room state indexer (integration)', () => {
       ...(DATABASE_CONFIG as any),
       schema: SCHEMA,
       synchronize: true, // empty schema → entities create token + community_room
-      entities: [Token, CommunityRoom],
+      entities: [
+        Token,
+        Account,
+        CommunityRoom,
+        RoomMembership,
+        RoomRetiredPubkey,
+        TokenBalance,
+      ],
     });
     await ds.initialize();
 
@@ -103,11 +122,35 @@ d('Community-room state indexer (integration)', () => {
   }, 60_000);
 
   beforeEach(async () => {
+    await ds.getRepository(RoomMembership).clear();
+    await ds.getRepository(RoomRetiredPubkey).clear();
+    await ds.getRepository(TokenBalance).clear();
+    await ds.getRepository(Account).clear();
     emitter = new EventEmitter2();
+    eligibility = new EligibilityService(
+      roomRepo,
+      ds.getRepository(RoomMembership),
+      ds.getRepository(TokenBalance),
+      new IdentityService(
+        ds.getRepository(Account),
+        ds.getRepository(RoomMembership),
+        ds.getRepository(RoomRetiredPubkey),
+        { nostrLinkProvider: 'nostr' } as any,
+        emitter,
+      ),
+      emitter,
+      {} as any,
+    );
     roomState = new RoomStateService(
       roomRepo,
-      { sdk: { getContext: () => ({}) } } as any,
+      {
+        sdk: {
+          getContext: () => ({}),
+          api: { getContract: async (id: string) => ({ id, active: true }) },
+        },
+      } as any,
       emitter,
+      eligibility,
     );
     installChainStub(roomState);
     backfill = new CommunityRoomBackfillService(
@@ -281,6 +324,193 @@ d('Community-room state indexer (integration)', () => {
     });
     expect(row.min_token_threshold).toBeInstanceOf(BigNumber);
     expect(row.min_token_threshold.toFixed()).toBe(huge);
+  });
+
+  const recover = (limit = 1, cursor = '') =>
+    recoverConfirmedRoomPolicies(
+      tokenRepo,
+      roomState,
+      limit,
+      cursor,
+      new Logger('TestPolicyRecovery'),
+    );
+
+  async function seedInvalidated(saleAddress: string, tokenAddress: string) {
+    await tokenRepo.update(saleAddress, {
+      nostr_room_state: 'created',
+      room_id: saleAddress,
+      market_cap: new BigNumber(0),
+      holders_count: 1,
+    });
+    await roomRepo.save({
+      sale_address: saleAddress,
+      token_address: tokenAddress,
+      owner_address: 'ak_original_owner',
+      symbol: 'TGR',
+      is_community: false,
+      is_private: false,
+      state_synced_at: null,
+    });
+  }
+
+  it('recovers an invalidated confirmed community below the provisioning thresholds', async () => {
+    await seedInvalidated(SALE_COMMUNITY, TOKEN_COMMUNITY);
+    const addresses = ['ak_small', 'ak_mod_1', 'ak_muted', 'ak_holder'];
+    const pubkeys = addresses.map((_, i) => String(i + 1).repeat(64));
+    await ds.getRepository(Account).save(
+      addresses.map((address, i) => ({
+        address,
+        links: { nostr: pubkeys[i] },
+      })),
+    );
+    const members = ds.getRepository(RoomMembership);
+    await members.save(
+      addresses.map((address, i) => ({
+        sale_address: SALE_COMMUNITY,
+        member_address: address,
+        member_pubkey: pubkeys[i],
+        eligible: true,
+        relay_state: 'pending_add' as const,
+      })),
+    );
+    await ds.getRepository(TokenBalance).save(
+      addresses.map((address, i) => ({
+        token_address: TOKEN_COMMUNITY,
+        holder_address: address,
+        balance: new BigNumber(i === 0 ? 5 : 20),
+      })),
+    );
+    stateByMgmt[MGMT] = {
+      ...stateByMgmt[MGMT],
+      minimum_token_threshold: 10n,
+      muted_user_ids: ['ak_muted'],
+    };
+
+    const store = new PublishRoomStore(tokenRepo);
+    const grant = (pubkey: string) =>
+      store.load(SALE_COMMUNITY, {
+        memberChange: { action: 'grant', role: 'member', pubkey },
+      });
+    let proceed: () => void;
+    const paused = new Promise<void>((resolve) => {
+      proceed = resolve;
+    });
+    let reached: () => void;
+    const started = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const recompute = eligibility.recomputeRoomFromHolders.bind(eligibility);
+    const interrupt = jest
+      .spyOn(eligibility, 'recomputeRoomFromHolders')
+      .mockImplementationOnce(async (...args) => {
+        await recompute(...args);
+        reached();
+        await paused;
+        throw new Error('interrupted while recovering membership');
+      });
+
+    const recovery = recover();
+    try {
+      await Promise.race([started, recovery]);
+      expect(await grant(pubkeys[3])).toBeUndefined();
+      expect(
+        await store.load(SALE_COMMUNITY, {
+          memberChange: {
+            action: 'remove',
+            role: 'member',
+            pubkey: 'f'.repeat(64),
+          },
+        }),
+      ).toBeDefined();
+    } finally {
+      proceed();
+      await recovery;
+      interrupt.mockRestore();
+    }
+    expect(await recovery).toMatchObject({ processed: 0, failed: 1 });
+    expect(
+      await roomRepo.findOneByOrFail({ sale_address: SALE_COMMUNITY }),
+    ).toMatchObject({
+      is_community: false,
+      is_private: false,
+      state_synced_at: null,
+    });
+    expect(await grant(pubkeys[3])).toBeUndefined();
+
+    expect(await recover()).toMatchObject({ processed: 1, failed: 0 });
+    const room = await roomRepo.findOneByOrFail({
+      sale_address: SALE_COMMUNITY,
+    });
+    expect(room).toMatchObject({
+      is_community: true,
+      is_private: true,
+      moderators: ['ak_mod_1'],
+      muted: ['ak_muted'],
+      state_synced_at: expect.any(Date),
+    });
+    expect(room.min_token_threshold.toFixed()).toBe('10');
+    expect(
+      await members.findOneByOrFail({ member_address: 'ak_mod_1' }),
+    ).toMatchObject({ role: 'admin' });
+    expect(await grant(pubkeys[0])).toBeUndefined();
+    expect(await grant(pubkeys[2])).toBeUndefined();
+    expect(await grant(pubkeys[3])).toBeDefined();
+  });
+
+  it('advances past a failed chain read while recovering a genuine non-community room', async () => {
+    await seedInvalidated(SALE_COMMUNITY, TOKEN_COMMUNITY);
+    await seedInvalidated(SALE_TG, TOKEN_TG);
+    jest
+      .spyOn(roomState as any, 'resolveManagement')
+      .mockRejectedValueOnce(new Error('chain read failed'));
+
+    const first = await recover();
+    expect(first).toMatchObject({ failed: 1, nextCursor: SALE_COMMUNITY });
+    expect(
+      await roomRepo.findOneByOrFail({ sale_address: SALE_COMMUNITY }),
+    ).toMatchObject({
+      owner_address: 'ak_original_owner',
+      state_synced_at: null,
+    });
+    expect(await recover(1, first.nextCursor)).toMatchObject({
+      processed: 1,
+      failed: 0,
+    });
+    expect(
+      await roomRepo.findOneByOrFail({ sale_address: SALE_TG }),
+    ).toMatchObject({
+      owner_address: 'ak_tg_owner',
+      is_community: false,
+      is_private: false,
+      state_synced_at: expect.any(Date),
+    });
+  });
+
+  it('recovers a pending historical room identified only by the manifest', async () => {
+    await tokenRepo.update(SALE_COMMUNITY, { nostr_room_state: 'pending' });
+    expect(await recover()).toMatchObject({ processed: 0, failed: 0 });
+    expect(
+      await recoverConfirmedRoomPolicies(
+        tokenRepo,
+        roomState,
+        1,
+        '',
+        new Logger('TestPolicyRecovery'),
+        [SALE_COMMUNITY],
+      ),
+    ).toMatchObject({ processed: 1, failed: 0 });
+    expect(
+      await roomRepo.findOneByOrFail({ sale_address: SALE_COMMUNITY }),
+    ).toMatchObject({
+      is_private: true,
+      state_synced_at: expect.any(Date),
+    });
+    expect(
+      await tokenRepo.findOneByOrFail({ sale_address: SALE_COMMUNITY }),
+    ).toMatchObject({
+      nostr_room_state: 'pending',
+      room_id: null,
+    });
   });
 
   it('provisions a lower-ranked room in batches of one and retries the unreadable creator until recovery', async () => {

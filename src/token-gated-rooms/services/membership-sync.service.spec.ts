@@ -396,7 +396,13 @@ describe('MembershipSyncService — ACK-driven relay_state flips (§6.3)', () =>
     });
 
     expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: row.id },
+      {
+        id: row.id,
+        member_pubkey: PUBKEY,
+        eligible: row.eligible,
+        role: row.role,
+        relay_state: row.relay_state,
+      },
       expect.objectContaining({ relay_state: 'removed' }),
     );
     // Access loss folds into the ledger (which arms the debounced revoke).
@@ -679,6 +685,10 @@ describe('MembershipSyncService — stale 9001 ACK on a row that keeps its seat'
     const row = makeMembership({ relay_state: 'added' });
     const h = setup({ room: makeRoom(), membership: row });
     h.membershipRepo.update.mockResolvedValueOnce({ affected: 0 } as any);
+    h.membershipRepo.findOne = jest
+      .fn()
+      .mockResolvedValueOnce(row)
+      .mockResolvedValueOnce({ ...row, member_pubkey: 'b'.repeat(64) });
 
     await staleRemoveAck(h);
 
@@ -699,7 +709,13 @@ describe('MembershipSyncService — stale 9001 ACK on a row that keeps its seat'
     });
 
     expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: row.id },
+      {
+        id: row.id,
+        member_pubkey: PUBKEY,
+        eligible: row.eligible,
+        role: row.role,
+        relay_state: row.relay_state,
+      },
       expect.objectContaining({ relay_state: 'removed' }),
     );
     expect(h.queue.add).not.toHaveBeenCalled();

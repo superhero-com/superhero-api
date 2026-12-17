@@ -1,3 +1,7 @@
+import { metadataTags } from './room-metadata.cjs';
+
+export { matchesRoomMetadata } from './room-metadata.cjs';
+
 /**
  * Pure NIP-29 management-event TEMPLATE builders for `groups_relay` (Task 07).
  *
@@ -81,38 +85,6 @@ export function editMetadata(
     tags: metadataTags(groupId, options),
     content: '',
   };
-}
-
-function metadataTags(
-  groupId: string,
-  { name, about, isPrivate }: EditMetadataOptions,
-): string[][] {
-  const tags: string[][] = [['h', groupId]];
-  if (name !== undefined) {
-    tags.push(['name', name]);
-  }
-  if (about !== undefined) {
-    tags.push(['about', about]);
-  }
-  if (isPrivate !== null) tags.push(isPrivate ? ['private'] : ['public']);
-  tags.push(['closed']);
-  return tags;
-}
-
-export function matchesRoomMetadata(
-  tags: string[][] | null,
-  desired: EditMetadataOptions,
-): boolean {
-  if (!tags) return false;
-  const has = (name: string) => tags.some(([key]) => key === name);
-  return (
-    has('closed') &&
-    !has('open') &&
-    has('private') !== has('public') &&
-    (desired.isPrivate == null || has('private') === desired.isPrivate) &&
-    tags.some(([key, value]) => key === 'name' && value === desired.name) &&
-    tags.some(([key, value]) => key === 'about' && value === desired.about)
-  );
 }
 
 /**

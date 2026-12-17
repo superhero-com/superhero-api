@@ -1,4 +1,5 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { IsNull } from 'typeorm';
 import { RoomMembership } from '../entities/room-membership.entity';
 import {
   TGR_MEMBERSHIP_CHANGED,
@@ -144,21 +145,24 @@ describe('MembershipAccessService — gains', () => {
 });
 
 describe('MembershipAccessService — losses (debounced)', () => {
-  it('granted → lost ARMS pending_revoke and does NOT emit', async () => {
-    const h = setup();
-    const row = makeRow({ access_state: 'granted', relay_state: 'removed' });
+  it.each(['removed', 'pending_add'] as const)(
+    'granted → lost ARMS pending_revoke on a %s row and does NOT emit',
+    async (relayState) => {
+      const h = setup();
+      const row = makeRow({ access_state: 'granted', relay_state: relayState });
 
-    await h.service.recordAccessTransition(row, false, 'eligibility_lost');
+      await h.service.recordAccessTransition(row, false, 'eligibility_lost');
 
-    expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: 1 },
-      expect.objectContaining({
-        pending_revoke_since: expect.any(Date),
-        pending_revoke_reason: 'eligibility_lost',
-      }),
-    );
-    expect(h.emitted).toHaveLength(0);
-  });
+      expect(h.membershipRepo.update).toHaveBeenCalledWith(
+        { id: 1, access_state: 'granted', pending_revoke_since: IsNull() },
+        expect.objectContaining({
+          pending_revoke_since: expect.any(Date),
+          pending_revoke_reason: 'eligibility_lost',
+        }),
+      );
+      expect(h.emitted).toHaveLength(0);
+    },
+  );
 
   it('loss on a never-granted (none) row is a no-op', async () => {
     const h = setup();
@@ -186,7 +190,12 @@ describe('MembershipAccessService — finalizeDueRevokes', () => {
 
     expect(result).toEqual({ revoked: 1, cancelled: 0 });
     expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: 1, access_state: 'granted' }, // compare-and-set on the prior state
+      {
+        id: 1,
+        access_state: 'granted',
+        relay_state: 'removed',
+        pending_revoke_since: armed.pending_revoke_since,
+      },
       expect.objectContaining({ access_state: 'none' }),
     );
     expect(h.eventRepo.save).toHaveBeenCalledWith(
@@ -234,7 +243,12 @@ describe('MembershipAccessService — finalizeDueRevokes', () => {
 
     expect(result).toEqual({ revoked: 0, cancelled: 1 });
     expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: 1 },
+      {
+        id: 1,
+        access_state: 'granted',
+        relay_state: 'added',
+        pending_revoke_since: readded.pending_revoke_since,
+      },
       { pending_revoke_since: null, pending_revoke_reason: null },
     );
     expect(h.eventRepo.save).not.toHaveBeenCalled();

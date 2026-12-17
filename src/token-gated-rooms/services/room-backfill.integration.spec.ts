@@ -1,9 +1,10 @@
 import 'dotenv/config';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { BigNumber } from 'bignumber.js';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { Queue } from 'bull';
 import { DATABASE_CONFIG } from '@/configs/database';
+import { TgrResetUnverifiedPrivacy1718900000054 } from '@/migrations/1718900000054-TgrResetUnverifiedPrivacy';
 import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from '../entities/community-room.entity';
 import { RoomBackfillState } from '../entities/room-backfill-state.entity';
@@ -64,6 +65,21 @@ d('Eager room backfill (integration)', () => {
     market_cap: new BigNumber(1_000),
     holders_count: 2,
   });
+
+  const saveTokensWithRoomState = async (...rows: Partial<Token>[]) => {
+    const tokens = await tokenRepo.save(tokenRepo.create(rows));
+    await roomRepo.insert(
+      tokens.map((token) => ({
+        sale_address: token.sale_address,
+        token_address: token.address,
+        symbol: token.symbol,
+        owner_address: token.owner_address,
+        is_private: false,
+        state_synced_at: new Date(),
+      })),
+    );
+    return tokens;
+  };
 
   /** Replay the ACK the publish processor would emit for one publish job. */
   const ack = (saleAddress: string, kind: number, ok = true): Promise<void> =>
@@ -136,14 +152,12 @@ d('Eager room backfill (integration)', () => {
     'invalidates a %s room once and only restores confirmation on successful recovery',
     async (state) => {
       const sale = 'ct_a';
-      const token = await tokenRepo.save(
-        tokenRepo.create({
-          ...makeTokenRow(sale, 'AAA'),
-          nostr_room_state: state,
-          room_id: sale,
-          has_nostr_room: true,
-        }),
-      );
+      const [token] = await saveTokensWithRoomState({
+        ...makeTokenRow(sale, 'AAA'),
+        nostr_room_state: state,
+        room_id: sale,
+        has_nostr_room: true,
+      });
       expect((await service.requestRoom(token)).requested).toBe(false);
       const created = jest.fn();
       emitter.on(TGR_ROOM_CREATED, created);
@@ -177,15 +191,13 @@ d('Eager room backfill (integration)', () => {
   it('rejects a late create ACK from before invalidation, then retires a deleted group', async () => {
     const sale = 'ct_a';
     const created = new Date();
-    await tokenRepo.save(
-      tokenRepo.create({
-        ...makeTokenRow(sale, 'AAA'),
-        nostr_room_state: 'created',
-        room_id: sale,
-        has_nostr_room: true,
-        nostr_room_created_at: created,
-      }),
-    );
+    await saveTokensWithRoomState({
+      ...makeTokenRow(sale, 'AAA'),
+      nostr_room_state: 'created',
+      room_id: sale,
+      has_nostr_room: true,
+      nostr_room_created_at: created,
+    });
     await service.onGroupMissing({ saleAddress: sale });
     await ack(sale, 9007);
     const read = () => tokenRepo.findOneByOrFail({ sale_address: sale });
@@ -206,11 +218,11 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('creates N rooms for N tokens and converges all to created / has_nostr_room=true', async () => {
-    await tokenRepo.save([
-      tokenRepo.create(makeTokenRow('ct_a', 'AAA')),
-      tokenRepo.create(makeTokenRow('ct_b', 'BBB')),
-      tokenRepo.create(makeTokenRow('ct_c', 'CCC')),
-    ]);
+    await saveTokensWithRoomState(
+      makeTokenRow('ct_a', 'AAA'),
+      makeTokenRow('ct_b', 'BBB'),
+      makeTokenRow('ct_c', 'CCC'),
+    );
 
     const created: string[] = [];
     emitter.on(TGR_ROOM_CREATED, (p: { saleAddress: string }) =>
@@ -252,7 +264,7 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('is idempotent: re-running after created produces no new requests', async () => {
-    await tokenRepo.save([tokenRepo.create(makeTokenRow('ct_a', 'AAA'))]);
+    await saveTokensWithRoomState(makeTokenRow('ct_a', 'AAA'));
 
     await service.processPage();
     await ack('ct_a', NIP29_KIND.CREATE_GROUP, true);
@@ -269,7 +281,7 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('re-requesting a still-pending token does not double-create (re-publish in place)', async () => {
-    await tokenRepo.save([tokenRepo.create(makeTokenRow('ct_a', 'AAA'))]);
+    await saveTokensWithRoomState(makeTokenRow('ct_a', 'AAA'));
 
     // First pass: pending (no ack yet).
     await service.processPage();
@@ -292,12 +304,12 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('resume after a mid-batch interrupt: the full set converges to created', async () => {
-    await tokenRepo.save([
-      tokenRepo.create(makeTokenRow('ct_a', 'AAA')),
-      tokenRepo.create(makeTokenRow('ct_b', 'BBB')),
-      tokenRepo.create(makeTokenRow('ct_c', 'CCC')),
-      tokenRepo.create(makeTokenRow('ct_d', 'DDD')),
-    ]);
+    await saveTokensWithRoomState(
+      makeTokenRow('ct_a', 'AAA'),
+      makeTokenRow('ct_b', 'BBB'),
+      makeTokenRow('ct_c', 'CCC'),
+      makeTokenRow('ct_d', 'DDD'),
+    );
 
     // "Crash" after the first page only (a, b requested + acked).
     const p1 = await service.processPage();
@@ -327,7 +339,7 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('a 9007 failure ack drives pending → failed; a retry re-requests it', async () => {
-    await tokenRepo.save([tokenRepo.create(makeTokenRow('ct_a', 'AAA'))]);
+    await saveTokensWithRoomState(makeTokenRow('ct_a', 'AAA'));
 
     await service.processPage();
     await ack('ct_a', NIP29_KIND.CREATE_GROUP, false); // retries exhausted
@@ -348,38 +360,67 @@ d('Eager room backfill (integration)', () => {
     expect(t.nostr_room_state).toBe('created');
   });
 
-  it('derives the 9007 visibility from community_room.is_private (private) and default public', async () => {
-    await tokenRepo.save([
-      tokenRepo.create(makeTokenRow('ct_priv', 'PRV')),
-      tokenRepo.create(makeTokenRow('ct_pub', 'PUB')),
-    ]);
-    // Only the private one has a community_room row.
-    await roomRepo.save(
-      roomRepo.create({
-        sale_address: 'ct_priv',
-        token_address: 'ct_token_ct_priv',
-        symbol: 'PRV',
-        owner_address: 'ak_o',
-        is_private: true,
+  it('eagerly creates a private room only after its visibility is indexed', async () => {
+    await saveTokensWithRoomState(makeTokenRow('ct_pub', 'PUB'));
+    await tokenRepo.save([tokenRepo.create(makeTokenRow('ct_priv', 'PRV'))]);
+
+    expect((await service.processPage()).requested).toBe(1);
+    const privateToken = await tokenRepo.findOneByOrFail({
+      sale_address: 'ct_priv',
+    });
+    expect(privateToken.nostr_room_state).toBe('none');
+    expect(publishQueue.add).toHaveBeenCalledTimes(1);
+    const createJob = () =>
+      publishQueue.add.mock.lastCall[0] as unknown as PublishNip29Job;
+    expect(createJob()).toMatchObject({
+      groupId: 'ct_pub',
+      template: { tags: expect.arrayContaining([['public']]) },
+    });
+
+    await roomRepo.insert({
+      sale_address: 'ct_priv',
+      token_address: privateToken.address,
+      symbol: privateToken.symbol,
+      owner_address: privateToken.owner_address,
+      is_private: true,
+      is_community: true,
+      state_synced_at: new Date(),
+    });
+    expect((await service.processPage(undefined, 1)).requested).toBe(1);
+    expect(createJob()).toMatchObject({
+      groupId: 'ct_priv',
+      template: { tags: expect.arrayContaining([['private']]) },
+    });
+  });
+
+  it('defers previously indexed rooms until their policy is read again', async () => {
+    await saveTokensWithRoomState(
+      makeTokenRow('ct_default', 'TG'),
+      makeTokenRow('ct_community', 'COMM'),
+    );
+    await roomRepo.update(
+      { sale_address: 'ct_community' },
+      {
         is_community: true,
+      },
+    );
+    await ds.transaction(async (manager) => {
+      await manager.query(`SET LOCAL search_path TO "${SCHEMA}"`);
+      await new TgrResetUnverifiedPrivacy1718900000054().up(
+        manager.queryRunner,
+      );
+    });
+
+    expect((await service.processPage()).requested).toBe(0);
+    expect(publishQueue.add).not.toHaveBeenCalled();
+    expect(
+      await tokenRepo.findBy({
+        sale_address: In(['ct_default', 'ct_community']),
       }),
-    );
-
-    await service.requestRoom(
-      await tokenRepo.findOneByOrFail({ sale_address: 'ct_priv' }),
-    );
-    await service.requestRoom(
-      await tokenRepo.findOneByOrFail({ sale_address: 'ct_pub' }),
-    );
-
-    const createJobs = publishQueue.add.mock.calls
-      .map((c) => c[0] as unknown as PublishNip29Job)
-      .filter((j) => j.template.kind === NIP29_KIND.CREATE_GROUP);
-
-    const privJob = createJobs.find((j) => j.groupId === 'ct_priv');
-    const pubJob = createJobs.find((j) => j.groupId === 'ct_pub');
-    expect(privJob.template.tags.map((t) => t[0])).toContain('private');
-    expect(pubJob.template.tags.map((t) => t[0])).toContain('public');
+    ).toEqual([
+      expect.objectContaining({ nostr_room_state: 'none' }),
+      expect.objectContaining({ nostr_room_state: 'none' }),
+    ]);
   });
 
   it('deleted is terminal: never re-requested by the working set', async () => {
@@ -396,7 +437,7 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('a blocked ack takes a pending room out of the working set', async () => {
-    await tokenRepo.save([tokenRepo.create(makeTokenRow('ct_a', 'AAA'))]);
+    await saveTokensWithRoomState(makeTokenRow('ct_a', 'AAA'));
     await service.processPage();
 
     await service.onPublishAck({
@@ -464,10 +505,10 @@ d('Eager room backfill (integration)', () => {
   });
 
   it('persists the resume cursor in room_backfill_state', async () => {
-    await tokenRepo.save([
-      tokenRepo.create(makeTokenRow('ct_a', 'AAA')),
-      tokenRepo.create(makeTokenRow('ct_b', 'BBB')),
-    ]);
+    await saveTokensWithRoomState(
+      makeTokenRow('ct_a', 'AAA'),
+      makeTokenRow('ct_b', 'BBB'),
+    );
     await service.processPage();
     expect(await service.cursorOffset()).toBe(2);
     const row = await stateRepo.findOneByOrFail({ id: 'global' });

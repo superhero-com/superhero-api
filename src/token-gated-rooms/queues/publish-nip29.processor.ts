@@ -19,13 +19,14 @@ import {
 import {
   createGroup,
   editMetadata,
-  matchesRoomMetadata,
   NIP29_KIND,
   ROOM_ABOUT,
 } from '../nostr/nip29';
+import { reconcileRoomMetadata } from '../nostr/room-metadata.cjs';
 import { isConfiguredAdmin, parseRoomAdmins } from '../nostr/room-admins';
 import {
   mayPublish,
+  type MemberChange,
   type PublishRoom,
   PublishRoomStore,
 } from './publish-room.store';
@@ -148,39 +149,36 @@ export class PublishNip29Processor
     await this.bucket.take();
 
     const removing = template.kind === NIP29_KIND.REMOVE_USER;
-    const room = await this.rooms.load(
-      saleAddress,
-      removing ? pubkey : undefined,
-      template.kind === NIP29_KIND.CREATE_GROUP ||
-        template.kind === NIP29_KIND.EDIT_METADATA,
-    );
-    if (!mayPublish(room, job.data)) return {};
-    if (
-      removing ||
-      template.kind === NIP29_KIND.PUT_USER ||
-      template.kind === NIP29_KIND.SET_ROLES
-    ) {
+    const adding = template.kind === NIP29_KIND.PUT_USER;
+    const settingRoles = template.kind === NIP29_KIND.SET_ROLES;
+    let memberChange: MemberChange | undefined;
+    if (removing || adding || settingRoles) {
       const members = template.tags.filter(([key]) => key === 'p');
       if (!pubkey || members.length !== 1) return {};
-      const demoting =
-        template.kind === NIP29_KIND.SET_ROLES &&
-        !members[0].slice(2).includes('admin');
-      if (
-        (removing || demoting) &&
-        (pubkey === this.relay.pubkey || isConfiguredAdmin(pubkey, this.admins))
-      ) {
-        return {};
+      const admin = members[0].slice(2).includes('admin');
+      const demoting = settingRoles && !admin;
+      const configuredAdmin =
+        pubkey === this.relay.pubkey || isConfiguredAdmin(pubkey, this.admins);
+      if ((removing || demoting) && configuredAdmin) return {};
+      if (!admin || !configuredAdmin) {
+        memberChange = {
+          pubkey,
+          action: removing ? 'remove' : demoting ? 'demote' : 'grant',
+          role: admin || demoting ? 'admin' : 'member',
+        };
       }
     }
+    const room = await this.rooms.load(saleAddress, {
+      memberChange,
+      withMetadata:
+        template.kind === NIP29_KIND.CREATE_GROUP ||
+        template.kind === NIP29_KIND.EDIT_METADATA,
+    });
+    if (!mayPublish(room, job.data)) return {};
 
     if (template.kind === NIP29_KIND.CREATE_GROUP) {
-      const recovery =
-        !!room.nostr_room_created_at ||
-        template.tags.some(([key]) => key === 'private');
-      template = createGroup(groupId, {
-        ...roomMetadata(room),
-        isPrivate: room.is_private ?? recovery,
-      });
+      if (room.is_private == null) return {};
+      template = createGroup(groupId, roomMetadata(room));
     } else if (template.kind === NIP29_KIND.EDIT_METADATA) {
       template = editMetadata(groupId, roomMetadata(room));
     }
@@ -351,37 +349,29 @@ export class PublishNip29Processor
     roomCreatedAt: Date,
   ): Promise<boolean> {
     const { groupId } = job.data;
-    const current = await this.relay.fetchGroupMetadata(groupId);
-    const load = async () => {
-      const room = await this.rooms.load(saleAddress, undefined, true);
-      return mayPublish(room, job.data) &&
-        room.nostr_room_created_at?.getTime() === roomCreatedAt?.getTime()
-        ? room
-        : undefined;
-    };
-    let room = await load();
-    if (!room) return false;
-    if (matchesRoomMetadata(current, roomMetadata(room))) return true;
-
-    // A queued edit cannot carry proof of ownership across a recovery.
-    await this.bucket.take();
-    room = await load();
-    if (!room) return false;
-    const desired = roomMetadata(room);
-    if (matchesRoomMetadata(current, desired)) return true;
-    const result = await this.relay.publish(editMetadata(groupId, desired));
-    if (!result.ok && !isAlreadyExists(result.reason)) {
-      if (result.timedOut || isRelayAdminReject(result.reason)) {
-        await this.pauseForOutage();
-      }
-      throw new Error(result.reason ?? 'metadata edit rejected');
-    }
-    // Relay state can lag the ACK. Let Bull back off before another verification.
-    const served = await this.relay.fetchGroupMetadata(groupId);
-    if (!matchesRoomMetadata(served, desired)) {
-      throw new Error('39000 does not confirm the requested metadata');
-    }
-    return true;
+    const outcome = await reconcileRoomMetadata({
+      read: () => this.relay.fetchGroupMetadata(groupId),
+      load: async () => {
+        const room = await this.rooms.load(saleAddress, { withMetadata: true });
+        if (
+          mayPublish(room, job.data) &&
+          room.nostr_room_created_at?.getTime() === roomCreatedAt?.getTime()
+        ) {
+          return roomMetadata(room);
+        }
+      },
+      beforeEdit: () => this.bucket.take(),
+      edit: async (desired) => {
+        const result = await this.relay.publish(editMetadata(groupId, desired));
+        if (!result.ok && !isAlreadyExists(result.reason)) {
+          if (result.timedOut || isRelayAdminReject(result.reason)) {
+            await this.pauseForOutage();
+          }
+          throw new Error(result.reason ?? 'metadata edit rejected');
+        }
+      },
+    });
+    return outcome !== 'cancelled';
   }
 
   /** Throw so Bull retries; ack the failure only once retries are exhausted. */

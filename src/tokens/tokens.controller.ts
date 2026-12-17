@@ -26,7 +26,11 @@ import { Repository, SelectQueryBuilder } from 'typeorm';
 import { TokenHolderDto } from './dto/token-holder.dto';
 import { TokenDto } from './dto/token.dto';
 import { TokenHolder } from './entities/token-holders.entity';
-import { Token, UNRANKED_TOKEN_RANK } from './entities/token.entity';
+import {
+  Token,
+  UNRANKED_TOKEN_RANK,
+  withoutHolderSyncColumns,
+} from './entities/token.entity';
 import { ApiOkResponsePaginated } from '../utils/api-type';
 import { TokensService } from './tokens.service';
 import {
@@ -545,7 +549,10 @@ export class TokensController {
         tokenRank,
         limit,
       ])
-    ).map(({ current_rank, ...row }) => ({ ...row, rank: current_rank }));
+    ).map(({ current_rank, ...row }) => ({
+      ...withoutHolderSyncColumns(row),
+      rank: current_rank,
+    }));
 
     const above = neighbours
       .filter((row) => row.rank < tokenRank)

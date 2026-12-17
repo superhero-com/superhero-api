@@ -29,6 +29,62 @@ export interface BackfillRunResult {
   failed: number;
 }
 
+export async function recoverConfirmedRoomPolicies(
+  tokenRepository: Repository<Token>,
+  roomStateService: RoomStateService,
+  limit: number,
+  afterSaleAddress: string,
+  logger: Logger,
+  priorSaleAddresses?: string[],
+): Promise<BackfillRunResult & { nextCursor: string }> {
+  const query = tokenRepository
+    .createQueryBuilder('token')
+    .leftJoin(CommunityRoom, 'room', 'room.sale_address = token.sale_address')
+    .where('room.deleted IS NOT TRUE AND room.state_synced_at IS NULL')
+    .andWhere("token.nostr_room_state NOT IN ('blocked', 'deleted')")
+    .andWhere('token.sale_address > :afterSaleAddress', { afterSaleAddress })
+    .orderBy('token.sale_address', 'ASC')
+    .limit(limit);
+  const confirmed = `(
+    token.nostr_room_state = 'created'
+    OR (token.nostr_room_state = 'none' AND token.room_id <> '')
+    OR (token.nostr_room_state IN ('pending', 'failed') AND token.nostr_room_created_at IS NOT NULL)
+  )`;
+  if (priorSaleAddresses) {
+    query.andWhere('token.sale_address IN (:...priorSaleAddresses)', {
+      priorSaleAddresses,
+    });
+    query.andWhere(`NOT COALESCE(${confirmed}, false)`);
+  } else {
+    query.andWhere(confirmed);
+  }
+  const tokens = await query.getMany();
+
+  const result = {
+    processed: 0,
+    emitted: 0,
+    failed: 0,
+    nextCursor:
+      tokens.length === limit ? tokens[tokens.length - 1].sale_address : '',
+  };
+  for (const token of tokens) {
+    try {
+      const { emitted } = await roomStateService.readAndUpsertRoomState(token, {
+        recoverMembership: true,
+      });
+      result.processed += 1;
+      if (emitted) result.emitted += 1;
+    } catch (error) {
+      result.failed += 1;
+      logger.error(
+        `Failed to recover room policy for ${token.sale_address}`,
+        error,
+      );
+    }
+  }
+  return result;
+}
+
 /**
  * Name of the periodic roomless-token provisioning cron registered on the Nest
  * {@link SchedulerRegistry} (worker-only). Re-derives the `room_id IS NULL`
@@ -70,6 +126,8 @@ export class CommunityRoomBackfillService
   private provisionDeferred = false;
   private retriesFirst = false;
   private retryCursor = '';
+  private policyCursor = '';
+  private policyRunning = false;
   private stopped = false;
 
   constructor(
@@ -101,6 +159,7 @@ export class CommunityRoomBackfillService
     try {
       const interval = setInterval(() => {
         void this.runProvisionSafely();
+        void this.runPolicyRecovery();
       }, ROOM_PROVISION_INTERVAL_MS);
       interval.unref?.();
       this.scheduler.addInterval(ROOM_PROVISION_SCAN_JOB, interval);
@@ -125,6 +184,25 @@ export class CommunityRoomBackfillService
       }
     } catch {
       // best-effort
+    }
+  }
+
+  private async runPolicyRecovery(): Promise<void> {
+    if (this.policyRunning || this.stopped) return;
+    this.policyRunning = true;
+    try {
+      const result = await recoverConfirmedRoomPolicies(
+        this.tokenRepository,
+        this.roomStateService,
+        this.config.backfillBatchSize,
+        this.policyCursor,
+        this.logger,
+      );
+      this.policyCursor = result.nextCursor;
+    } catch (error) {
+      this.logger.error('Confirmed room policy recovery failed', error);
+    } finally {
+      this.policyRunning = false;
     }
   }
 

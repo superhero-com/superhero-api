@@ -20,8 +20,7 @@ import { GroupMissingTracker } from './group-missing-tracker.service';
  *  - the batch cursor: deterministic `sale_address` ordering, page-size honors
  *    `backfillBatchSize`, the `has_nostr_room=false AND state NOT IN
  *    (created,deleted)` predicate, and cursor advance;
- *  - the `9007` carries the room metadata (private when
- *    `community_room.is_private`, public when the row is absent);
+ *  - the `9007` uses indexed room visibility;
  *  - a blocked ACK stops requests for a room whose group is not ours.
  *
  * All collaborators are mocked — no DB, no relay. Boot-safety (no auto-run) is
@@ -55,7 +54,10 @@ describe('RoomBackfillService (unit)', () => {
     opts: {
       page?: Token[];
       findToken?: Token | null;
-      isPrivateRow?: { is_private: boolean } | null;
+      isPrivateRow?: {
+        is_private: boolean;
+        state_synced_at?: Date | null;
+      } | null;
       batchSize?: number;
       /**
        * When true, the injected tgrConfig carries a relay URL + bot nsec so
@@ -70,6 +72,7 @@ describe('RoomBackfillService (unit)', () => {
 
     // Query builder used by workingSetPage / pendingCount.
     const qb: any = {
+      innerJoin: jest.fn(() => qb),
       where: jest.fn(() => qb),
       andWhere: jest.fn(() => qb),
       orderBy: jest.fn(() => qb),
@@ -87,9 +90,14 @@ describe('RoomBackfillService (unit)', () => {
       find: jest.fn(async () => opts.page ?? []),
     };
     const communityRoomRepo: any = {
-      findOne: jest.fn(async () =>
-        opts.isPrivateRow === undefined ? null : opts.isPrivateRow,
-      ),
+      findOne: jest.fn(async () => {
+        if (opts.isPrivateRow === null) return null;
+        return {
+          is_private: false,
+          state_synced_at: new Date(),
+          ...opts.isPrivateRow,
+        };
+      }),
     };
     const backfillStateRepo: any = {
       upsert: jest.fn().mockResolvedValue(undefined),
@@ -195,7 +203,7 @@ describe('RoomBackfillService (unit)', () => {
   // ── requestRoom: none → pending + publish sequence ──────────────────────────
   describe('requestRoom (none → pending; publish sequence)', () => {
     it('transitions none → pending, stamps group id, enqueues one 9007 with the metadata', async () => {
-      const m = build({ isPrivateRow: null });
+      const m = build();
       const token = makeToken({ nostr_room_state: 'none' });
 
       const result = await m.service.requestRoom(token);
@@ -228,7 +236,7 @@ describe('RoomBackfillService (unit)', () => {
     });
 
     it('retries a failed token: failed → pending', async () => {
-      const m = build({ isPrivateRow: null });
+      const m = build();
       const token = makeToken({ nostr_room_state: 'failed' });
 
       const result = await m.service.requestRoom(token);
@@ -242,7 +250,7 @@ describe('RoomBackfillService (unit)', () => {
     });
 
     it('re-publishes a pending token in place (no state change)', async () => {
-      const m = build({ isPrivateRow: null });
+      const m = build();
       const token = makeToken({ nostr_room_state: 'pending' });
 
       const result = await m.service.requestRoom(token);
@@ -293,14 +301,25 @@ describe('RoomBackfillService (unit)', () => {
       expect(tagKeys).not.toContain('public');
     });
 
-    it('public when no community_room row exists (plain [TG] token, D8)', async () => {
-      const m = build({ isPrivateRow: null });
+    it('public when the indexed room is explicitly public', async () => {
+      const m = build({ isPrivateRow: { is_private: false } });
       await m.service.requestRoom(makeToken());
       const [createJob] = pub(m.publishQueue, 0);
       const tagKeys = createJob.template.tags.map((t) => t[0]);
       expect(tagKeys).toContain('public');
       expect(tagKeys).not.toContain('private');
     });
+
+    it.each([null, { is_private: false, state_synced_at: null }])(
+      'defers creation until room visibility is indexed (%j)',
+      async (isPrivateRow) => {
+        const m = build({ isPrivateRow });
+        const result = await m.service.requestRoom(makeToken());
+        expect(result).toMatchObject({ requested: false, state: 'none' });
+        expect(m.update).not.toHaveBeenCalled();
+        expect(m.publishQueue.add).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ── batch cursor / working-set predicate (§Req 1, §5) ───────────────────────
@@ -331,7 +350,7 @@ describe('RoomBackfillService (unit)', () => {
         makeToken({ sale_address: 'ct_a' }),
         makeToken({ sale_address: 'ct_b' }),
       ];
-      const m = build({ page, batchSize: 2, isPrivateRow: null });
+      const m = build({ page, batchSize: 2 });
       m.backfillStateRepo.findOne.mockResolvedValue({ batch_offset: 0 });
 
       const result = await m.service.processPage();
@@ -590,7 +609,6 @@ describe('RoomBackfillService (unit)', () => {
           makeToken({ sale_address: 'ct_a', nostr_room_state: 'pending' }),
           makeToken({ sale_address: 'ct_b', nostr_room_state: 'pending' }),
         ],
-        isPrivateRow: null,
       });
 
       expect(await m.service.sweepStalePending()).toBe(2);
@@ -712,7 +730,6 @@ describe('RoomBackfillService (unit)', () => {
       const m = build({
         relayConfigured: true,
         findToken: worthyToken(),
-        isPrivateRow: null,
       });
 
       await m.service.onGroupMissing({ saleAddress: SALE });
@@ -737,7 +754,6 @@ describe('RoomBackfillService (unit)', () => {
       const m = build({
         relayConfigured: true,
         findToken: worthyToken(),
-        isPrivateRow: null,
       });
 
       await m.service.onGroupMissing({ saleAddress: SALE });

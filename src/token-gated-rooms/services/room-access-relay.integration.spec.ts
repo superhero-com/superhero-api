@@ -178,6 +178,7 @@ run('balance → eligibility → real relay membership', () => {
       is_community: true,
       moderators: [],
       muted: [],
+      state_synced_at: new Date(),
     });
 
     // Drive the same service boundaries as the async event handlers. Queue jobs

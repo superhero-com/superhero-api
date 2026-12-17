@@ -22,6 +22,7 @@ export const TGR_COMMUNITY_UPSERTED = 'tgr.community.upserted';
 export interface TgrCommunityUpsertedPayload {
   /** `Token.sale_address` — PK of `community_room` and the NIP-29 group id. */
   saleAddress: string;
+  membershipRecomputed?: boolean;
 }
 
 /** Retry the relay create without recomputing unchanged holder eligibility. */

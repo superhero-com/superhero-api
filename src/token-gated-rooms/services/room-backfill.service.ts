@@ -108,8 +108,8 @@ export function nextStateForAck(
 /**
  * Eager room backfill (Task 09, plan §6.2 / §4.7 / §9) — WORKER PROCESS ONLY.
  *
- * Drives a resumable, rate-limited creation of a NIP-29 room for EVERY BCL
- * factory token (D8). It does NOT open a relay socket or publish directly: it
+ * Drives a resumable, rate-limited creation of NIP-29 rooms for BCL factory
+ * tokens with indexed privacy. It does NOT open a relay socket or publish directly: it
  * enqueues a `9007` create-group carrying the room metadata onto the Task 07
  * `worker:publish-nip29` queue (admins are seeded on `tgr.room.created`), and
  * advances each token through the `nostr_room_state` machine on the
@@ -265,16 +265,7 @@ export class RoomBackfillService implements OnApplicationBootstrap {
     size: number,
     afterSaleAddress?: string,
   ): Promise<Token[]> {
-    const qb = this.tokenRepository
-      .createQueryBuilder('token')
-      .where('token.has_nostr_room = :flag', { flag: false })
-      .andWhere('token.nostr_room_state NOT IN (:...done)', {
-        done: ROOM_REQUEST_DONE,
-      })
-      // Worth-gate: only tokens with a non-zero market cap AND ≥2 holders are worth
-      // a relay room (skip worthless / single-holder tokens).
-      .andWhere('token.market_cap > 0')
-      .andWhere('token.holders_count >= 2');
+    const qb = this.workingSetQuery();
     if (afterSaleAddress) {
       qb.andWhere('token.sale_address > :after', { after: afterSaleAddress });
     }
@@ -284,26 +275,32 @@ export class RoomBackfillService implements OnApplicationBootstrap {
     return qb.orderBy('token.sale_address', 'ASC').limit(size).getMany();
   }
 
-  /** Count of tokens still needing a room (observability / tests). Mirrors the
-   * worth-gated working set: non-zero market cap AND ≥2 holders. */
+  /** Count of tokens in the eager working set. */
   async pendingCount(): Promise<number> {
+    return this.workingSetQuery().getCount();
+  }
+
+  private workingSetQuery() {
     return this.tokenRepository
       .createQueryBuilder('token')
+      .innerJoin(
+        CommunityRoom,
+        'room',
+        'room.sale_address = token.sale_address AND room.state_synced_at IS NOT NULL AND NOT room.deleted',
+      )
       .where('token.has_nostr_room = :flag', { flag: false })
       .andWhere('token.nostr_room_state NOT IN (:...done)', {
         done: ROOM_REQUEST_DONE,
       })
       .andWhere('token.market_cap > 0')
-      .andWhere('token.holders_count >= 2')
-      .getCount();
+      .andWhere('token.holders_count >= 2');
   }
 
   /**
    * Request a NIP-29 room for one token (§Req 2):
    *   1) move `none|failed → pending` (legal-transition guarded), stamp
    *      `nostr_group_id = sale_address` (D3);
-   *   2) enqueue the `9007` create-group with the room metadata (visibility from
-   *      `community_room.is_private`, default public when no row — plain `[TG]`).
+   *   2) enqueue the `9007` create-group with indexed room visibility.
    * Admins and pending members follow on `tgr.room.created`, once the group is
    * known to be ours.
    *
@@ -635,22 +632,17 @@ export class RoomBackfillService implements OnApplicationBootstrap {
 
   // ── helpers ────────────────────────────────────────────────────────────────
 
-  /**
-   * The room's `9007` with its metadata: name=$SYMBOL, about, closed, and
-   * visibility from `community_room.is_private` (PUBLIC when no row exists yet —
-   * plain `[TG]` token, D8).
-   */
   private async createGroupTemplate(
     token: Token,
   ): Promise<PublishNip29Job['template'] | null> {
     const room = await this.communityRoomRepository.findOne({
       where: { sale_address: token.sale_address },
     });
-    if (room?.deleted) return null;
+    if (!room?.state_synced_at || room.deleted) return null;
     return createGroup(token.sale_address, {
       name: token.symbol,
       about: ROOM_ABOUT,
-      isPrivate: room?.is_private ?? !!token.nostr_room_created_at,
+      isPrivate: room.is_private,
     });
   }
 

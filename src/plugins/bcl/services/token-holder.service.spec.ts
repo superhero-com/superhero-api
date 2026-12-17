@@ -1,18 +1,21 @@
 import BigNumber from 'bignumber.js';
 import { BCL_FUNCTIONS } from '@/configs';
+import { Token } from '@/tokens/entities/token.entity';
 import { TokenHolderService } from './token-holder.service';
 
 describe('TokenHolderService', () => {
   let service: TokenHolderService;
   let repository: {
+    manager: { transaction: jest.Mock };
     findOne: jest.Mock;
     update: jest.Mock;
     save: jest.Mock;
     query: jest.Mock;
     createQueryBuilder: jest.Mock;
   };
+  let manager: { getRepository: jest.Mock };
+  let tokens: { increment: jest.Mock; update: jest.Mock };
   let tokenService: {
-    update: jest.Mock;
     loadAndSaveTokenHoldersFromMdw: jest.Mock;
   };
   let balanceIndexer: {
@@ -28,15 +31,20 @@ describe('TokenHolderService', () => {
     };
 
     repository = {
+      manager: { transaction: jest.fn((callback) => callback(manager)) },
       findOne: jest.fn(),
       update: jest.fn().mockResolvedValue(undefined),
       save: jest.fn().mockResolvedValue(undefined),
       query: jest.fn().mockResolvedValue([{ id: 'ak_user_ct_token' }]),
       createQueryBuilder: jest.fn(() => queryBuilder),
     };
-
+    tokens = { increment: jest.fn(), update: jest.fn() };
+    manager = {
+      getRepository: jest.fn((entity) =>
+        entity === Token ? tokens : repository,
+      ),
+    };
     tokenService = {
-      update: jest.fn().mockResolvedValue(undefined),
       loadAndSaveTokenHoldersFromMdw: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -69,13 +77,12 @@ describe('TokenHolderService', () => {
       new BigNumber(1),
     );
 
-    // No outer transaction → applyDelta gets no manager and emit fires now.
     expect(balanceIndexer.applyDelta).toHaveBeenCalledWith(
       'ct_token',
       'ak_user',
       expect.any(BigNumber),
       12,
-      undefined,
+      manager,
     );
     const [, , appliedDelta] = balanceIndexer.applyDelta.mock.calls[0];
     expect(appliedDelta.isPositive()).toBe(true);
@@ -92,7 +99,6 @@ describe('TokenHolderService', () => {
       id: 'ak_user_ct_token',
       balance: new BigNumber('1000000000000000000'),
     });
-    const manager = { getRepository: jest.fn() } as any;
 
     const deferred = await service.updateTokenHolder(
       { address: 'ct_token', sale_address: 'ct_sale', holders_count: 1 } as any,
@@ -103,7 +109,7 @@ describe('TokenHolderService', () => {
         block_height: 14,
       } as any,
       new BigNumber(1),
-      manager,
+      manager as any,
     );
 
     // The token_balance write must join the outer transaction (manager passed).
@@ -132,7 +138,6 @@ describe('TokenHolderService', () => {
       id: 'ak_user_ct_token',
       balance: new BigNumber('1000000000000000000'),
     });
-    const manager = { getRepository: jest.fn() } as any;
 
     const deferred = await service.updateTokenHolder(
       { address: 'ct_token', sale_address: 'ct_sale', holders_count: 1 } as any,
@@ -143,7 +148,7 @@ describe('TokenHolderService', () => {
         block_height: 15,
       } as any,
       new BigNumber(1),
-      manager,
+      manager as any,
     );
 
     expect(deferred).toBeNull();
@@ -197,10 +202,7 @@ describe('TokenHolderService', () => {
     expect(repository.update).toHaveBeenCalledTimes(1);
     const updatedHolder = repository.update.mock.calls[0][1];
     expect(updatedHolder.balance.isZero()).toBe(true);
-    expect(tokenService.update).toHaveBeenCalledWith(
-      expect.objectContaining({ address: 'ct_token' }),
-      { holders_count: 0 },
-    );
+    expect(tokens.update).toHaveBeenCalledWith('ct_sale', { holders_count: 0 });
   });
 
   describe('first buy', () => {
@@ -237,10 +239,9 @@ describe('TokenHolderService', () => {
         20,
       ]);
       expect(repository.update).not.toHaveBeenCalled();
-      expect(tokenService.update).toHaveBeenCalledWith(
-        expect.objectContaining({ address: 'ct_token' }),
-        { holders_count: 1 },
-      );
+      expect(tokens.update).toHaveBeenCalledWith('ct_sale', {
+        holders_count: 1,
+      });
     });
 
     it('adds the delta to the row a concurrent trade or cron inserted first', async () => {
@@ -271,6 +272,13 @@ describe('TokenHolderService', () => {
         ),
       ).resolves.toBeNull();
       expect(repository.query).not.toHaveBeenCalled();
+      expect(balanceIndexer.applyDelta).toHaveBeenCalledWith(
+        'ct_token',
+        'ak_user',
+        new BigNumber('-2000000000000000000'),
+        20,
+        manager,
+      );
     });
   });
 
@@ -301,9 +309,6 @@ describe('TokenHolderService', () => {
       new BigNumber(2),
     );
 
-    expect(tokenService.update).toHaveBeenCalledWith(
-      expect.objectContaining({ address: 'ct_token' }),
-      { holders_count: 1 },
-    );
+    expect(tokens.update).toHaveBeenCalledWith('ct_sale', { holders_count: 1 });
   });
 });

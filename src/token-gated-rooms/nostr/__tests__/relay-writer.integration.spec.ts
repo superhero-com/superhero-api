@@ -177,10 +177,14 @@ async function processCreate(
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
-    expect(ack).toHaveBeenCalledTimes(1);
-    expect(ack).toHaveBeenCalledWith(
-      expect.objectContaining({ saleAddress: groupId, kind: 9007, ok: true }),
-    );
+    if (isPrivate === null) {
+      expect(ack).not.toHaveBeenCalled();
+    } else {
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith(
+        expect.objectContaining({ saleAddress: groupId, kind: 9007, ok: true }),
+      );
+    }
     return publish.mock.calls.map(([event]) => event.kind);
   } finally {
     publish.mockRestore();
@@ -265,7 +269,7 @@ describe('RelayWriterService (integration)', () => {
   );
 
   itRelay(
-    'a verified duplicate repairs public 39000 metadata and preserves privacy without community data',
+    'repairs public 39000 metadata on a verified duplicate and defers creates without visibility',
     async () => {
       const writer = await healthyWriter();
       const gid = uniqueGid();
@@ -277,7 +281,7 @@ describe('RelayWriterService (integration)', () => {
       const repair = await processCreate(writer, gid, true);
       expect(repair.filter((kind) => kind === 9002)).toEqual([9002]);
       await expectMetadata(writer, gid, 'private');
-      expect(await processCreate(writer, gid, null)).toEqual([9007]);
+      expect(await processCreate(writer, gid, null)).toEqual([]);
       await expectMetadata(writer, gid, 'private');
     },
   );

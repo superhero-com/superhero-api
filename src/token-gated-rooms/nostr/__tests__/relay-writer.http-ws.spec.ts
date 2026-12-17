@@ -176,6 +176,7 @@ describe('configured relay publishing over HTTP and WebSocket', () => {
         load: async () => ({
           sale_address: groupId,
           nostr_room_state: state,
+          policy_verified: true,
           symbol: 'Configured room',
           is_private: privateRoom,
         }),
@@ -273,6 +274,7 @@ describe('configured relay publishing over HTTP and WebSocket', () => {
           sale_address: groupId,
           nostr_room_state: 'pending',
           symbol: 'TEST',
+          is_private: false,
         }),
       } as any,
     );

@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { ConfigType } from '@nestjs/config';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Account } from '@/account/entities/account.entity';
@@ -164,12 +164,13 @@ export class IdentityService {
    */
   async getPubkeysForAddresses(
     addresses: string[],
+    manager?: EntityManager,
   ): Promise<Map<string, string | null>> {
     const result = new Map<string, string | null>();
     const uncached: string[] = [];
 
     for (const address of addresses) {
-      const cached = this.addressToPubkey.get(address);
+      const cached = manager ? undefined : this.addressToPubkey.get(address);
       if (cached) {
         result.set(address, cached);
       } else {
@@ -181,7 +182,9 @@ export class IdentityService {
       return result;
     }
 
-    const accounts = await this.accountRepo.find({
+    const accounts = await (
+      manager?.getRepository(Account) ?? this.accountRepo
+    ).find({
       where: { address: In(uncached) },
       select: { address: true, links: true },
     });
@@ -193,7 +196,7 @@ export class IdentityService {
       const hex = normalizePubkey(
         accountByAddress.get(address)?.links?.[this.provider],
       );
-      if (hex) {
+      if (hex && !manager) {
         this.setCacheEntry(address, hex);
       }
       result.set(address, hex ?? null);
@@ -317,6 +320,7 @@ export class IdentityService {
     target: MembershipPubkeyTarget,
     memberPubkey: string | null,
     values: MembershipRowValues = {},
+    manager?: EntityManager,
   ): Promise<RetiredMemberPubkey[]> {
     const [targetColumn, targetValue] =
       'id' in target
@@ -335,12 +339,14 @@ export class IdentityService {
 
     // FOR UPDATE makes `prev` the version this UPDATE overwrites, even when a
     // concurrent writer committed in between.
+    const memberships =
+      manager?.getRepository(RoomMembership) ?? this.membershipRepo;
     const rows: Array<{
       sale_address: string;
       member_address: string;
       pubkey: string;
       relay_state: RoomMembershipRelayState;
-    }> = await this.membershipRepo.query(
+    }> = await memberships.query(
       `WITH prev AS (
          SELECT id, sale_address, member_address, member_pubkey, relay_state
          FROM ${membership}
@@ -377,6 +383,7 @@ export class IdentityService {
       pubkey: row.pubkey,
       relayState: row.relay_state,
     }));
+    if (manager) return retiredKeys;
     for (const key of retiredKeys) {
       // A `removed` row's 9001 already succeeded; reconciliation still checks it.
       if (key.relayState === 'removed') continue;
