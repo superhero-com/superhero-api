@@ -1,4 +1,3 @@
-import { shortsConfigJson } from '../shorts/shorts-release';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -13,7 +12,9 @@ import { ProfileMediaGate } from './profile-media.controller';
 import { privateBucketConfig } from '../shorts/shorts-private-objects.service';
 import {
   PROFILE_MEDIA_CONFIG,
+  PROFILE_MEDIA_IPFS,
   ProfileMediaConfig,
+  profileMediaIpfsConfig,
 } from './profile-media.config';
 import { ProfileMediaCleanup } from './profile-media-cleanup.service';
 import {
@@ -38,20 +39,26 @@ import {
     ProfileMediaCleanup,
     ProfileMediaSourceCleanup,
     {
+      provide: PROFILE_MEDIA_IPFS,
+      inject: [PROFILE_MEDIA_CONFIG],
+      useFactory: profileMediaIpfsConfig,
+    },
+    {
       provide: PROFILE_MEDIA_CLEANUP_BUCKET,
       inject: [PROFILE_MEDIA_CONFIG],
-      useFactory: async (config: ProfileMediaConfig) =>
-        config.enabled
-          ? privateBucketConfig({
-              ...process.env,
-              SHORTS_PRIVATE_S3_CREDENTIALS_JSON: JSON.stringify(
-                await shortsConfigJson(
-                  process.env.PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_FILE,
-                  true,
-                ),
-              ),
-            })
-          : null,
+      useFactory: (config: ProfileMediaConfig) => {
+        if (!config.enabled) return null;
+        const credentials =
+          process.env.PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_JSON;
+        if (!credentials)
+          throw new Error(
+            'PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_JSON is required',
+          );
+        return privateBucketConfig({
+          ...process.env,
+          SHORTS_PRIVATE_S3_CREDENTIALS_JSON: credentials,
+        });
+      },
     },
     ProfileMediaAssets,
     ProfileMediaEncoder,

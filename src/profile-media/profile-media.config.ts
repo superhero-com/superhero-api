@@ -1,9 +1,18 @@
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
-import { Encoding, isAddressValid } from '@aeternity/aepp-sdk';
+import {
+  AccountMemory,
+  Encoding,
+  isAddressValid,
+  isEncoded,
+} from '@aeternity/aepp-sdk';
+import { NETWORKS } from '../configs/network';
+import { shortsSecretValue } from '../shorts/shorts-environment';
 
 export const PROFILE_MEDIA_CONFIG = Symbol('PROFILE_MEDIA_CONFIG');
+export const PROFILE_MEDIA_IPFS = Symbol('PROFILE_MEDIA_IPFS');
+export interface ProfileMediaIpfs {
+  api: string;
+  token: string;
+}
 export type ImageRole = 'avatar' | 'cover';
 export type MediaRole = ImageRole | 'post';
 export interface ProfileMediaConfig {
@@ -14,10 +23,6 @@ export interface ProfileMediaConfig {
   node: string;
   origin: string;
   publicUrl: string;
-  ipfs: string;
-  ipfsTokenFile: string;
-  ipfsToken?: string;
-  providerKeyFile: string;
   maxStoredBytes: number;
   scope: string;
 }
@@ -32,6 +37,7 @@ export const imageAddress = (value: unknown): value is `ak_${string}` =>
   typeof value === 'string' && isAddressValid(value, Encoding.AccountAddress);
 
 function endpoint(value: string, path?: string) {
+  if (!URL.canParse(value)) throw new Error('Invalid profile media endpoint');
   const url = new URL(value);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (
@@ -51,6 +57,18 @@ function endpoint(value: string, path?: string) {
   return url.href.replace(/\/$/, '');
 }
 
+// The wallet signs the website origin. Never derive it from request headers.
+function deploymentOrigins(network: ProfileMediaConfig['network']) {
+  if (network === 'ae_uat')
+    return { web: 'https://superhero.stream', api: 'https://superhero.stream' };
+  if (process.env.SHORTS_SERVICE_ENVIRONMENT === 'mainnet-development')
+    return {
+      web: 'https://dev.superhero.chat',
+      api: 'https://api.dev.superhero.chat',
+    };
+  return { web: 'https://superhero.com', api: 'https://api.superhero.com' };
+}
+
 export function profileMediaConfig(): ProfileMediaConfig {
   if (process.env.PROFILE_MEDIA_ENABLED !== 'true')
     return { enabled: false } as ProfileMediaConfig;
@@ -59,24 +77,21 @@ export function profileMediaConfig(): ProfileMediaConfig {
   const storageContract =
     process.env.PROFILE_MEDIA_STORAGE_CONTRACT || contract;
   if (
-    !['ae_mainnet', 'ae_uat'].includes(network) ||
+    (network !== 'ae_mainnet' && network !== 'ae_uat') ||
     !isAddressValid(contract, Encoding.ContractAddress) ||
     !isAddressValid(storageContract, Encoding.ContractAddress)
   )
     throw new Error(
       'Profile media requires an explicit network and AddressLink contract',
     );
-  const providerKeyFile = process.env.PROFILE_MEDIA_PROVIDER_KEY_FILE || '';
-  const ipfsTokenFile = process.env.PROFILE_MEDIA_IPFS_TOKEN_FILE || '';
-  const ipfsToken = ipfsTokenFile ? undefined : process.env.SHORTS_IPFS_TOKEN;
-  if (
-    !isAbsolute(providerKeyFile) ||
-    (!ipfsToken && !isAbsolute(ipfsTokenFile)) ||
-    (ipfsToken && !/^[a-f0-9]{64}$/.test(ipfsToken))
-  )
-    throw new Error(
-      'Profile media requires absolute backend credential file paths',
-    );
+  for (const [old, replacement] of Object.entries({
+    PROFILE_MEDIA_PROVIDER_KEY_FILE: 'PROFILE_MEDIA_PROVIDER_KEY',
+    PROFILE_MEDIA_IPFS_TOKEN_FILE: 'PROFILE_MEDIA_IPFS_TOKEN',
+    PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_FILE:
+      'PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_JSON',
+  })) {
+    if (process.env[old]) throw new Error(`Replace ${old} with ${replacement}`);
+  }
   const maxStoredBytes = Number(
     process.env.PROFILE_MEDIA_MAX_STORED_BYTES || 268435456,
   );
@@ -86,44 +101,45 @@ export function profileMediaConfig(): ProfileMediaConfig {
     maxStoredBytes > 1073741824
   )
     throw new Error('Invalid profile media storage budget');
+  const { web, api } = deploymentOrigins(network);
+  const apiOrigin = endpoint(process.env.SUPERHERO_API_URL || api, '/');
   return {
     maxStoredBytes,
     enabled: true,
-    network: network as ProfileMediaConfig['network'],
+    network,
     contract: contract as `ct_${string}`,
     storageContract: storageContract as `ct_${string}`,
-    node: endpoint(
-      process.env.PROFILE_MEDIA_NODE ||
-        (network === 'ae_uat'
-          ? 'https://testnet.aeternity.io'
-          : 'https://mainnet.aeternity.io'),
-      '/',
-    ),
-    origin: endpoint(process.env.PROFILE_MEDIA_ORIGIN || '', '/'),
-    publicUrl: endpoint(process.env.PROFILE_MEDIA_PUBLIC_URL || ''),
-    ipfs: endpoint(
-      process.env.PROFILE_MEDIA_IPFS_API || process.env.SHORTS_IPFS_API || '',
-      '/api/v0',
-    ),
-    ipfsTokenFile,
-    ipfsToken,
-    providerKeyFile,
+    node: NETWORKS[network].url,
+    origin: endpoint(process.env.SHORTS_WEB_ORIGIN || web, '/'),
+    publicUrl: `${apiOrigin}/profile-images`,
     scope: `${network}:${contract}`,
   };
 }
 
-/** Never log the content or exceptions from credential parsing. */
-export async function profileMediaSecret(path: string): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > 1024 || (stat.mode & 0o077) !== 0)
-      throw new Error('Invalid profile media credential permissions');
-    const buffer = Buffer.alloc(1025);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > 1024) throw new Error('Invalid profile media credential');
-    return buffer.subarray(0, bytesRead).toString('utf8').trim();
-  } finally {
-    await file.close();
-  }
+/** Only the signing API and provider operations load this account. */
+export function profileMediaProviderAccount() {
+  const key = shortsSecretValue(
+    process.env.PROFILE_MEDIA_PROVIDER_KEY,
+    'PROFILE_MEDIA_PROVIDER_KEY',
+  );
+  if (!isEncoded(key, Encoding.AccountSecretKey))
+    throw new Error('PROFILE_MEDIA_PROVIDER_KEY must be an AE secret key');
+  return new AccountMemory(key);
+}
+
+/** Only the image worker talks to IPFS. Empty overrides inherit Shorts settings. */
+export function profileMediaIpfsConfig(
+  config: ProfileMediaConfig,
+): ProfileMediaIpfs | null {
+  if (!config.enabled) return null;
+  const tokenName = process.env.PROFILE_MEDIA_IPFS_TOKEN
+    ? 'PROFILE_MEDIA_IPFS_TOKEN'
+    : 'SHORTS_IPFS_TOKEN';
+  return {
+    api: endpoint(
+      process.env.PROFILE_MEDIA_IPFS_API || process.env.SHORTS_IPFS_API || '',
+      '/api/v0',
+    ),
+    token: shortsSecretValue(process.env[tokenName], tokenName, true),
+  };
 }
