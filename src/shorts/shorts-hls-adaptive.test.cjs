@@ -4,6 +4,24 @@ const { hlsSourceKey, hlsObservation } = require('./shorts-hls-inventory-data');
 const { shortsPlaybackDescriptor } = require('./shorts-playback-descriptor');
 const fixture = require('./testing/hls-v3.json');
 const { fullAdaptivePackage } = require('./testing/hls-v3-fixture.cjs');
+const { adaptiveAssets } = require('./hls-protocol/hls-adaptive');
+
+test('different frame rates allow a bounded final fragment only at the last video cut', () => {
+  const { playlist, playlists } = fixture.package;
+  function withDurations(track, first, last) {
+    const name = `${track}.m3u8`;
+    const entries = [first, last];
+    return { ...playlists, [name]: playlists[name].replace(/#EXTINF:2\.000000,/g, () => `#EXTINF:${entries.shift()},`) };
+  }
+  const validate = (...args) => adaptiveAssets(playlist, withDurations(...args));
+  assert.doesNotThrow(() => validate('v1080', 2, 2.033333));
+  assert.throws(() => validate('v1080', 2.033333, 2), /cadence/);
+  assert.throws(() => validate('v1080', 2, 2.12), /cadence/);
+  assert.throws(() => validate('v1080', 2, 2.09), /Unaligned HLS video/);
+  assert.throws(() => validate('vrescue', 2, 2.08), /cadence/);
+  assert.throws(() => validate('amain', 2, 2.06), /cadence/);
+  assert.throws(() => adaptiveAssets(playlist.replace('15.000', '60.000'), withDurations('v1080', 2, 2.033333)), /cadence/);
+});
 
 test('API inventory matches the streaming golden source key and full adaptive graph', () => {
   assert.equal(hlsSourceKey(fixture.descriptor), fixture.sourceKey);
