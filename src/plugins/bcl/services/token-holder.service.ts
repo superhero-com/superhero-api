@@ -61,59 +61,60 @@ export class TokenHolderService {
       .getCount();
   }
 
-  /**
-   * Update token holders count
-   */
-  private async updateTokenHoldersCount(
-    token: Token,
-    newCount: number,
-    manager?: EntityManager,
-  ): Promise<void> {
-    if (manager) {
-      await manager.getRepository(Token).update(token.sale_address, {
-        holders_count: newCount,
-      });
-    } else {
-      await this.tokenService.update(token, {
-        holders_count: newCount,
-      });
-    }
-  }
-
-  /**
-   * Update token holder based on transaction
-   * Optimized for performance with single query and simplified logic
-   *
-   * Returns a post-commit callback the caller MUST invoke *after* the
-   * surrounding transaction commits (when a transactional `manager` is passed),
-   * or `null` when there is nothing to emit. The `tgr.balance.changed` emit is
-   * deferred this way so it never fires on a balance the outer transaction then
-   * rolls back, and so `EligibilityService` never recomputes off a value that is
-   * not yet visible on other connections. In the standalone path (no `manager`,
-   * so no outer transaction) the emit fires immediately and `null` is returned.
-   */
+  /** A caller supplying a transaction invokes the callback after commit. */
   async updateTokenHolder(
     token: Token,
     tx: Tx,
     volume: BigNumber,
     manager?: EntityManager,
   ): Promise<(() => void) | null> {
-    // Early return if token.address is null (token not yet initialized)
-    if (!token.address) {
+    if (
+      !token.address ||
+      (tx.function === BCL_FUNCTIONS.create_community && volume.isZero())
+    ) {
       return null;
     }
 
-    // Determine transaction type upfront
+    const applyTrade = (manager: EntityManager) =>
+      this.applyTrade(token, tx, volume, manager);
+    if (manager) {
+      return applyTrade(manager);
+    }
+
+    const emit =
+      await this.tokenHolderRepository.manager.transaction(applyTrade);
+    emit?.();
+    try {
+      await this.tokenService.loadAndSaveTokenHoldersFromMdw(
+        token.sale_address as Encoded.ContractAddress,
+      );
+    } catch (error) {
+      this.logger.error(
+        'Error loading and saving token holders from mdw',
+        error,
+      );
+    }
+    return null;
+  }
+
+  private async applyTrade(
+    token: Token,
+    tx: Tx,
+    volume: BigNumber,
+    manager: EntityManager,
+  ): Promise<(() => void) | null> {
     const isBuy = this.isBuyTransaction(tx, volume);
-
-    // Set inside the try when a balance change is persisted; returned to the
-    // caller to fire AFTER the surrounding transaction commits (see doc above).
-    let emitBalanceChanged: (() => void) | null = null;
-
     try {
       const bigNumberVolume = new BigNumber(volume).multipliedBy(10 ** 18);
-      const repository =
-        manager?.getRepository(TokenHolder) || this.tokenHolderRepository;
+      const repository = manager.getRepository(TokenHolder);
+      const tokenRepository = manager.getRepository(Token);
+
+      // Take the token lock before touching holders, as the snapshot writer does.
+      await tokenRepository.increment(
+        { sale_address: token.sale_address },
+        'holder_trade_version',
+        1,
+      );
 
       const findHolder = () =>
         repository.findOne({
@@ -121,22 +122,13 @@ export class TokenHolderService {
             aex9_address: token.address,
             address: tx.caller_id,
           },
-          // Two trades by one wallet would otherwise read the same balance and
-          // one delta would be lost. Needs the outer transaction.
-          ...(manager ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+          lock: { mode: 'pessimistic_write' },
         });
 
       let tokenHolder = await findHolder();
-      let created = false;
-      if (!tokenHolder) {
-        // Create new holder (only for buy transactions)
-        if (!isBuy) {
-          // Can't create holder for sell transaction
-          return null;
-        }
-        // Another live trade or the fix-holders cron can insert this holder
-        // between the read and here. A plain insert then aborts the whole
-        // trade, so on conflict apply the delta to their row instead.
+      let countChanged = false;
+      if (!tokenHolder && isBuy) {
+        // The account balance sync can insert a row before this trade does.
         const inserted = await repository.query(
           `INSERT INTO "token_holder" ("id", "aex9_address", "address", "balance", "last_tx_hash", "block_number")
            VALUES ($1, $2, $3, $4, $5, $6)
@@ -151,8 +143,8 @@ export class TokenHolderService {
             tx.block_height,
           ],
         );
-        created = inserted.length > 0;
-        if (!created) {
+        countChanged = inserted.length > 0;
+        if (!countChanged) {
           tokenHolder = await findHolder();
           if (!tokenHolder) {
             throw new Error(
@@ -163,7 +155,6 @@ export class TokenHolderService {
       }
 
       if (tokenHolder) {
-        // Update existing holder
         const wasHolder = tokenHolder.balance.gt(0);
         const newBalance = this.calculateNewBalance(
           tokenHolder.balance,
@@ -178,37 +169,20 @@ export class TokenHolderService {
           block_number: tx.block_height,
         });
 
-        if (wasHolder !== isHolder || (isHolder && token.holders_count === 0)) {
-          const tokenHolderCount = await this.getPositiveHolderCount(
-            token.address,
-            repository,
-          );
-          await this.updateTokenHoldersCount(token, tokenHolderCount, manager);
-        }
-      } else if (created) {
-        // Get current holders count only when creating new holder
-        const tokenHolderCount = await this.getPositiveHolderCount(
+        countChanged =
+          wasHolder !== isHolder || (isHolder && token.holders_count === 0);
+      }
+      if (countChanged) {
+        const count = await this.getPositiveHolderCount(
           token.address,
           repository,
         );
-
-        await this.updateTokenHoldersCount(token, tokenHolderCount, manager);
+        await tokenRepository.update(token.sale_address, {
+          holders_count: count,
+        });
       }
 
-      // Mirror this delta into `token_balance` — the AEX9 indexer's ledger that
-      // `EligibilityService` reads for room eligibility (Task 06). Buy/sell calls
-      // hit the sale/bonding-curve contract, not the AEX9 token contract itself,
-      // so `Aex9TransferSyncService` never sees these txs and `token_balance`
-      // would otherwise never reflect buy/sell balance changes. Going through
-      // `BalanceIndexerService.applyDelta` (same helper the AEX9 indexer uses)
-      // keeps both ledgers consistent, and emitting only when it reports a real
-      // change avoids waking `EligibilityService.onBalanceChanged` on a stale or
-      // no-op balance. `token.address` is non-null here (early-returned above);
-      // the sell-with-no-holder case returned before this point.
-      //
-      // Pass `manager` so this write joins the SAME transaction as the
-      // `token_holders` update above: an outer rollback must revert both
-      // ledgers atomically, never leave `token_balance` ahead of real holdings.
+      // Eligibility uses a separate ledger and holder sync may have already pruned the seller.
       const tokenAddress = token.address;
       const holderAddress = tx.caller_id;
       const delta = isBuy ? bigNumberVolume : bigNumberVolume.negated();
@@ -219,39 +193,13 @@ export class TokenHolderService {
         tx.block_height ?? 0,
         manager,
       );
-      if (changed !== null) {
-        // Defer the emit past the outer transaction's commit (the caller fires
-        // the returned callback). Emitting here — before commit — would let
-        // `EligibilityService` recompute off a balance that is not yet visible
-        // on its connection, or one a rollback then discards. With no `manager`
-        // there is no outer transaction, so emit immediately and return null.
-        emitBalanceChanged = () =>
-          this.balanceIndexer.emitBalanceChanged(tokenAddress, holderAddress);
-        if (!manager) {
-          emitBalanceChanged();
-          emitBalanceChanged = null;
-        }
-      }
+      return changed === null
+        ? null
+        : () =>
+            this.balanceIndexer.emitBalanceChanged(tokenAddress, holderAddress);
     } catch (error) {
       this.logger.error('Error updating token holder', error);
       throw error;
     }
-
-    // Background operation - keep outside transaction
-    if (!manager) {
-      try {
-        await this.tokenService.loadAndSaveTokenHoldersFromMdw(
-          token.sale_address as Encoded.ContractAddress,
-        );
-      } catch (error: any) {
-        this.logger.error(
-          `Error loading and saving token holders from mdw`,
-          error,
-          error.stack,
-        );
-      }
-    }
-
-    return emitBalanceChanged;
   }
 }

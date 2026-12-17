@@ -13,6 +13,7 @@ import {
 import { fetchJson, FetchJsonHttpError } from '@/utils/common';
 import { BondingCurveTokenSale, initTokenSale } from 'bctsl-sdk';
 import { Not } from 'typeorm';
+import { Token } from './entities/token.entity';
 
 jest.mock('@/utils/common', () => {
   const actual = jest.requireActual('@/utils/common');
@@ -53,6 +54,10 @@ describe('TokensService', () => {
       save: jest.fn(),
       delete: jest.fn(),
       findOneBy: jest.fn(),
+      findOne: jest.fn().mockResolvedValue({
+        holder_trade_version: '0',
+        total_supply: new BigNumber(0),
+      }),
     };
     transactionsRepository = {
       query: jest.fn(),
@@ -789,10 +794,15 @@ describe('TokensService', () => {
       String(call[0]).includes('DELETE FROM token_holder'),
     );
 
+  const holderSyncRepository = (holderRepository: object) =>
+    jest.fn((entity) =>
+      entity === Token ? tokensRepository : holderRepository,
+    );
+
   it('syncs holders by upserting then pruning inside one transaction', async () => {
     const upsertRepository = { upsert: jest.fn() };
     const manager = {
-      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      getRepository: holderSyncRepository(upsertRepository),
       query: holderSyncQuery(),
     };
     const holdersRepository = {
@@ -809,14 +819,10 @@ describe('TokensService', () => {
       truncated: false,
     } as any);
 
-    // Anything but null tells the holders job the sync stored, so it clears
-    // the refresh mark.
+    // A stored sync lets the holders job clear the refresh mark.
     await expect(
       service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
-    ).resolves.toEqual({
-      aex9Address: 'ct_aex9',
-      holders: [{ id: 'h1' }, { id: 'h2' }],
-    });
+    ).resolves.toBe('written');
 
     // The whole holder set must never be deleted and re-inserted: that rewrote
     // every row on every sync and left readers seeing zero holders in between.
@@ -856,7 +862,7 @@ describe('TokensService', () => {
   it('prunes every stored row when a token with no supply has no holders', async () => {
     const upsertRepository = { upsert: jest.fn() };
     const manager = {
-      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      getRepository: holderSyncRepository(upsertRepository),
       query: holderSyncQuery(),
     };
     const holdersRepository = {
@@ -877,7 +883,7 @@ describe('TokensService', () => {
 
     await expect(
       service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
-    ).resolves.toEqual({ aex9Address: 'ct_aex9', holders: [] });
+    ).resolves.toBe('written');
 
     // Rows left from the last holders would otherwise stay listed for good.
     expect(upsertRepository.upsert).not.toHaveBeenCalled();
@@ -890,6 +896,10 @@ describe('TokensService', () => {
   });
 
   it('keeps the stored holders when a token with supply reads no holders', async () => {
+    tokensRepository.findOne.mockResolvedValue({
+      holder_trade_version: '0',
+      total_supply: new BigNumber(5),
+    });
     const holdersRepository = {
       manager: { transaction: jest.fn() },
       delete: jest.fn(),
@@ -971,7 +981,7 @@ describe('TokensService', () => {
   it('chunks an oversized holder upsert below the bind-param limit', async () => {
     const upsertRepository = { upsert: jest.fn() };
     const manager = {
-      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      getRepository: holderSyncRepository(upsertRepository),
       query: holderSyncQuery(),
     };
     const holdersRepository = {
@@ -1017,7 +1027,7 @@ describe('TokensService', () => {
   it('writes nothing when another sync holds the per-token advisory lock', async () => {
     const upsertRepository = { upsert: jest.fn() };
     const manager = {
-      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      getRepository: holderSyncRepository(upsertRepository),
       query: holderSyncQuery(false),
     };
     const holdersRepository = {
@@ -1046,10 +1056,46 @@ describe('TokensService', () => {
     expect(tokensRepository.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a trade committed during the read', { holder_trade_version: '1' }],
+    ['a trade holds the token row', null],
+  ])('asks for a retry when %s', async (_case, current) => {
+    tokensRepository.findOne
+      .mockResolvedValueOnce({
+        holder_trade_version: '0',
+        total_supply: new BigNumber(0),
+      })
+      .mockResolvedValueOnce(current);
+    const upsertRepository = { upsert: jest.fn() };
+    const manager = {
+      getRepository: holderSyncRepository(upsertRepository),
+      query: holderSyncQuery(),
+    };
+    (service as any).tokenHoldersRepository = {
+      manager: { transaction: jest.fn(async (cb: any) => cb(manager)) },
+    };
+    jest.spyOn(service, 'getToken').mockResolvedValue({
+      address: 'ct_aex9',
+      sale_address: 'ct_sale',
+    } as any);
+    jest.spyOn(service, '_loadHoldersData').mockResolvedValue({
+      holders: [{ id: 'h1' }],
+      truncated: false,
+    } as any);
+
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any),
+    ).resolves.toBe('retry');
+
+    expect(upsertRepository.upsert).not.toHaveBeenCalled();
+    expect(pruneIndexOf(manager.query)).toBe(-1);
+    expect(tokensRepository.update).not.toHaveBeenCalled();
+  });
+
   it('scopes the advisory lock to the token, not the whole table', async () => {
     const upsertRepository = { upsert: jest.fn() };
     const manager = {
-      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      getRepository: holderSyncRepository(upsertRepository),
       query: holderSyncQuery(),
     };
     const holdersRepository = {
@@ -1082,7 +1128,7 @@ describe('TokensService', () => {
       upsert: jest.fn().mockRejectedValue(new Error('db down')),
     };
     const manager = {
-      getRepository: jest.fn().mockReturnValue(upsertRepository),
+      getRepository: holderSyncRepository(upsertRepository),
       query: holderSyncQuery(),
     };
     const holdersRepository = {

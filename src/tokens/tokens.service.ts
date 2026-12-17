@@ -2,6 +2,8 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
 import {
+  EntityManager,
+  FindOptionsWhere,
   In,
   IsNull,
   MoreThan,
@@ -38,7 +40,11 @@ import moment from 'moment';
 import { TokenHolder } from './entities/token-holders.entity';
 import { TokenEligibilityCounts } from './entities/token-eligibility-counts.entity';
 import { TokenTradeEligibilityCounts } from './entities/token-trade-eligibility-counts.entity';
-import { Token, UNRANKED_TOKEN_RANK } from './entities/token.entity';
+import {
+  Token,
+  UNRANKED_TOKEN_RANK,
+  withoutHolderSyncColumns,
+} from './entities/token.entity';
 import {
   PULL_TOKEN_INFO_QUEUE,
   UPDATE_TRENDING_SCORES_QUEUE,
@@ -146,6 +152,11 @@ export interface TokenTrendingEligibilityBreakdown {
     trades: boolean;
     eligible: boolean;
   };
+}
+
+interface TokenHoldersProjection {
+  expectedToken: FindOptionsWhere<Token>;
+  write: (manager: EntityManager, aex9Address: string) => Promise<void>;
 }
 
 export class RetryableTokenHoldersSyncError extends Error {
@@ -977,7 +988,7 @@ export class TokensService {
       .filter((row) => row.sale_address !== null)
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       .map(({ total_items, current_rank, ...item }) => ({
-        ...item,
+        ...withoutHolderSyncColumns(item),
         rank: current_rank,
       }));
 
@@ -1026,7 +1037,7 @@ export class TokensService {
         )
       : [];
     const items = rows.map(({ current_rank, ...item }) => ({
-      ...item,
+      ...withoutHolderSyncColumns(item),
       rank: current_rank,
     }));
 
@@ -1466,20 +1477,12 @@ export class TokensService {
     });
   }
 
-  // Returns the authoritative holder set it persisted (`null` on any skip) so a
-  // caller can seed a second projection — the `token_balance` ledger — from the
-  // same pull rather than re-reading the chain. Existing callers ignore it.
+  // `retry` means a trade landed during the read, so the skipped write still
+  // owes the holder list a sync. `null` is any other skip.
   async loadAndSaveTokenHoldersFromMdw(
     saleAddress: Encoded.ContractAddress,
-  ): Promise<{
-    aex9Address: string;
-    holders: Array<{
-      id: string;
-      aex9_address: string;
-      address: string;
-      balance: BigNumber;
-    }>;
-  } | null> {
+    projection?: TokenHoldersProjection,
+  ): Promise<'written' | 'retry' | null> {
     const token = await this.getToken(saleAddress, true);
     if (!token) {
       this.logger.warn(
@@ -1494,6 +1497,14 @@ export class TokensService {
       this.logger.warn(
         `SyncTokenHoldersQueue: aex9 address unavailable for ${saleAddress}, skipping holders sync`,
       );
+      return null;
+    }
+
+    const snapshotToken = await this.tokensRepository.findOne({
+      select: { holder_trade_version: true, total_supply: true },
+      where: { sale_address: token.sale_address, address: aex9Address },
+    });
+    if (!snapshotToken) {
       return null;
     }
 
@@ -1521,7 +1532,7 @@ export class TokensService {
     // (the set is only empty when mdw was too) and the stored supply. A failed
     // read stores a supply of 0, and a lagging node can read a token empty.
     if (!uniqueHolders.length) {
-      const supply = new BigNumber(token.total_supply);
+      const supply = new BigNumber(snapshotToken.total_supply);
       const doubt = !contractRead
         ? 'the contract could not be read'
         : !supply.isZero()
@@ -1550,8 +1561,8 @@ export class TokensService {
     // against 4.9M deletes on mainnet), and because the two statements were
     // not atomic, readers between them saw the token with zero holders.
     // Upserting first also means the set is never smaller than it should be.
-    const wrote = await this.tokenHoldersRepository.manager.transaction(
-      async (manager) => {
+    const outcome = await this.tokenHoldersRepository.manager.transaction(
+      async (manager): Promise<'written' | 'locked' | 'retry'> => {
         // Non-blocking by design. Overlapping syncs of one token take holder
         // row locks in an order that shifts between reads, so their writes can
         // cycle; the try- variant never waits, so it can neither tie up a pool
@@ -1564,7 +1575,26 @@ export class TokensService {
           [TokensService.HOLDER_SYNC_LOCK_NS, aex9Address],
         );
         if (!lock?.locked) {
-          return false;
+          return 'locked';
+        }
+
+        // Trades lock the token before changing holder rows. Check the version
+        // under that same lock to detect trades committed during the chain read.
+        const tokenRepository = manager.getRepository(Token);
+        const current = await tokenRepository.findOne({
+          select: { holder_trade_version: true },
+          where: {
+            ...projection?.expectedToken,
+            sale_address: token.sale_address,
+            address: aex9Address,
+          },
+          lock: { mode: 'for_no_key_update', onLocked: 'skip_locked' },
+        });
+        if (
+          !current ||
+          current.holder_trade_version !== snapshotToken.holder_trade_version
+        ) {
+          return 'retry';
         }
 
         for (
@@ -1601,43 +1631,41 @@ export class TokensService {
             ),
         });
 
-        return true;
+        await runWithDatabaseIssueLogging({
+          logger: this.logger,
+          stage: 'token holders count update',
+          context,
+          operation: () =>
+            tokenRepository.update(
+              {
+                sale_address: token.sale_address,
+                holders_count: Raw(
+                  (column) => `${column} IS DISTINCT FROM :holdersCount`,
+                  { holdersCount: uniqueHolders.length },
+                ),
+              },
+              { holders_count: uniqueHolders.length },
+            ),
+        });
+        await projection?.write(manager, aex9Address);
+        return 'written';
       },
     );
 
-    // Nothing was persisted, so leave holders_count alone rather than
-    // writing a total that does not match the rows on disk. The sync that
-    // holds the lock is writing the same token and will set it.
-    if (!wrote) {
-      this.logger.warn(
+    if (outcome === 'locked') {
+      this.logger.debug(
         `SyncTokenHoldersQueue: another sync holds the write lock for ${aex9Address}, skipping holder write`,
       );
       return null;
     }
-    await runWithDatabaseIssueLogging({
-      logger: this.logger,
-      stage: 'token holders count update',
-      context: {
-        saleAddress,
-        aex9Address,
-        holderCount: uniqueHolders.length,
-      },
-      // Most syncs find the count unchanged; the guard keeps those from
-      // writing a new row version.
-      operation: () =>
-        this.tokensRepository.update(
-          {
-            sale_address: token.sale_address,
-            holders_count: Raw(
-              (column) => `${column} IS DISTINCT FROM :holdersCount`,
-              { holdersCount: uniqueHolders.length },
-            ),
-          },
-          { holders_count: uniqueHolders.length },
-        ),
-    });
+    if (outcome === 'retry') {
+      this.logger.debug(
+        `SyncTokenHoldersQueue: token ${aex9Address} changed during the read, skipping holder write`,
+      );
+      return 'retry';
+    }
 
-    return { aex9Address, holders: uniqueHolders };
+    return 'written';
   }
 
   async _loadHoldersData(

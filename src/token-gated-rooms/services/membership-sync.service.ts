@@ -477,6 +477,10 @@ export class MembershipSyncService
     if (!row.member_pubkey) {
       return false;
     }
+    // The publisher drops grants until the room policy is verified.
+    if (!room?.state_synced_at) {
+      return false;
+    }
     // §5.1: never re-add a member currently in the room's muted set.
     if (room?.muted && room.muted.includes(row.member_address)) {
       this.logger.debug(
@@ -620,37 +624,7 @@ export class MembershipSyncService
     }
 
     if (kind === NIP29_KIND.REMOVE_USER) {
-      if (row.relay_state === 'removed') {
-        return; // idempotent re-observed ACK
-      }
-      // We only request a removal for a row that loses its seat or is
-      // `pending_remove`. Any other row wants this key back (relinked to it, or
-      // rebought), so the 9001 was stale: re-add instead of revoking access.
-      if (keepsSeat(row) && row.relay_state !== 'pending_remove') {
-        // Only if the row is unchanged since the read, so a concurrent sale or
-        // relink is not overwritten.
-        const { affected } = await this.membershipRepo.update(
-          {
-            id: row.id,
-            member_pubkey: row.member_pubkey,
-            eligible: row.eligible,
-            role: row.role,
-            relay_state: row.relay_state,
-          },
-          { relay_state: 'pending_add' },
-        );
-        if (affected) {
-          await this.publishForRow({ ...row, relay_state: 'pending_add' });
-        }
-        return;
-      }
-      await this.membershipRepo.update(
-        { id: row.id },
-        { relay_state: 'removed', last_published_at: now },
-      );
-      // Effective access LOST — the ledger arms the debounce (no push yet; a
-      // re-add within the grace window cancels it, absorbing a flap).
-      await this.recordAccess(row, false, 'eligibility_lost');
+      await this.applyRemovalAck(row, now);
       return;
     }
 
@@ -660,6 +634,46 @@ export class MembershipSyncService
         { last_published_at: now },
       );
       return;
+    }
+  }
+
+  private async applyRemovalAck(
+    row: RoomMembership,
+    publishedAt: Date,
+  ): Promise<void> {
+    const pubkey = row.member_pubkey;
+    if (!pubkey) return;
+    let current: RoomMembership | null = row;
+    while (
+      current?.member_pubkey === pubkey &&
+      current.relay_state !== 'removed'
+    ) {
+      const addBack =
+        keepsSeat(current) && current.relay_state !== 'pending_remove';
+      const { affected } = await this.membershipRepo.update(
+        {
+          id: current.id,
+          member_pubkey: pubkey,
+          eligible: current.eligible,
+          role: current.role,
+          relay_state: current.relay_state,
+        },
+        addBack
+          ? { relay_state: 'pending_add' }
+          : { relay_state: 'removed', last_published_at: publishedAt },
+      );
+      if (affected) {
+        if (addBack) {
+          await this.publishForRow({ ...current, relay_state: 'pending_add' });
+        } else {
+          await this.recordAccess(current, false, 'eligibility_lost');
+        }
+        return;
+      }
+      current = await this.membershipRepo.findOne({ where: { id: row.id } });
+    }
+    if (current && current.member_pubkey !== pubkey) {
+      await this.publishForRow(current);
     }
   }
 

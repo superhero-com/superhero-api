@@ -8,9 +8,8 @@ import { PublishNip29Module } from './queues/publish-nip29.module';
 import { RoomNotificationsModule } from './room-notifications.module';
 import { ClientRoomApiModule } from './client-room-api.module';
 import { TgrObservabilityModule } from './observability/tgr-observability.module';
-import { IdentityService } from './services/identity.service';
 import { IdentityBackfillService } from './services/identity-backfill.service';
-import { EligibilityService } from './services/eligibility.service';
+import { RoomEligibilityModule } from './room-eligibility.module';
 import { RoomAdminsService } from './services/room-admins.service';
 import { RelayAdminHealthService } from './nostr/relay-admin-health';
 import { RoomBackfillService } from './services/room-backfill.service';
@@ -60,9 +59,8 @@ describe('TokenGatedRoomsModule wiring', () => {
   it('registers the indexing listeners unconditionally (were main-only)', () => {
     // Previously `processRunsMain`-gated (loaded only in main/combined). In the
     // single always-on process they always load.
-    expect(providers).toContain(IdentityService);
+    expect(imports).toContain(RoomEligibilityModule);
     expect(providers).toContain(IdentityBackfillService);
-    expect(providers).toContain(EligibilityService);
   });
 
   it('registers the relay actuators unconditionally (were worker-only)', () => {
@@ -101,8 +99,7 @@ describe('TokenGatedRoomsModule wiring', () => {
   });
 
   it('exports the public providers (identity/eligibility/admins) and shared modules', () => {
-    expect(exports).toContain(IdentityService);
-    expect(exports).toContain(EligibilityService);
+    expect(exports).toContain(RoomEligibilityModule);
     expect(exports).toContain(RoomAdminsService);
     expect(exports).toContain(RoomNotificationsModule);
     expect(exports).toContain(TypeOrmModule);

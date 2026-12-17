@@ -245,6 +245,10 @@ jobs:
       - name: Run database integration specs
         run: npm test -- --runInBand --testPathPatterns 'integration\.spec\.ts$' --testPathIgnorePatterns social-graph
 
+      # Here rather than above: the census selection test needs the database.
+      - name: Run script tests
+        run: npm run test:scripts
+
       - name: Run profile and post image integration suites
         env:
           PROFILE_MEDIA_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/profile_media_test

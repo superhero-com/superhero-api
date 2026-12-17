@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { EligibilityService } from '../eligibility.service';
 import { DataSource, Repository } from 'typeorm';
 import { Relay } from 'nostr-tools';
 import WebSocket from 'ws';
@@ -133,6 +134,14 @@ d('Task 11 reconciliation + reorg (integration)', () => {
       config,
       ds.getRepository(RoomRetiredPubkey),
       roomRepo,
+      new EligibilityService(
+        roomRepo,
+        membershipRepo,
+        ds.getRepository(TokenBalance),
+        null,
+        new EventEmitter2(),
+        config,
+      ),
     );
     reorg = new ReorgEvictionService(
       membershipRepo,
@@ -182,6 +191,7 @@ d('Task 11 reconciliation + reorg (integration)', () => {
         muted: [],
         is_community: true,
         deleted: false,
+        state_synced_at: new Date(),
       }),
     );
   }
@@ -248,6 +258,46 @@ d('Task 11 reconciliation + reorg (integration)', () => {
     expect(publishQueue.add.mock.calls[0][0].template.kind).toBe(
       NIP29_KIND.REMOVE_USER,
     );
+  });
+
+  it('restores only eligible, linked, unmuted removed members without another trade', async () => {
+    await seedRoom();
+    await roomRepo.update(SALE, { muted: ['ak_muted'] });
+    await membershipRepo.save(
+      [
+        { member_address: MEMBER, member_pubkey: PUBKEY, eligible: true },
+        {
+          member_address: 'ak_muted',
+          member_pubkey: 'b'.repeat(64),
+          eligible: true,
+        },
+        { member_address: 'ak_unlinked', member_pubkey: null, eligible: true },
+        {
+          member_address: 'ak_ineligible',
+          member_pubkey: 'c'.repeat(64),
+          eligible: false,
+        },
+      ].map((row) => ({
+        ...row,
+        sale_address: SALE,
+        relay_state: 'removed' as const,
+      })),
+    );
+    expect((await reconciliation.reconcileBatch()).added).toBe(1);
+    expect(
+      await membershipRepo.find({
+        where: { sale_address: SALE, relay_state: 'pending_add' },
+        select: { member_address: true },
+      }),
+    ).toEqual([{ member_address: MEMBER }]);
+    expect(
+      publishQueue.add.mock.calls.map(([job]) => job.template.tags[1]),
+    ).toEqual([['p', PUBKEY]]);
+    expect(
+      await new PublishRoomStore(tokenRepo).load(SALE, {
+        memberChange: { pubkey: PUBKEY, action: 'grant', role: 'member' },
+      }),
+    ).toBeDefined();
   });
 
   it('no drift → no spurious publishes (idempotent)', async () => {
@@ -372,7 +422,9 @@ d('Task 11 reconciliation + reorg (integration)', () => {
     // What the publish worker would load for this 9001 once it is queued.
     let loaded: unknown;
     publishQueue.add.mockImplementation(async () => {
-      loaded = await new PublishRoomStore(tokenRepo).load(SALE, PUBKEY);
+      loaded = await new PublishRoomStore(tokenRepo).load(SALE, {
+        memberChange: { pubkey: PUBKEY, action: 'remove', role: 'member' },
+      });
       return { id: 'p' };
     });
 
@@ -407,13 +459,12 @@ d('Task 11 reconciliation + reorg (integration)', () => {
     await setHeight(1000 + DEPTH);
 
     const { published, cancelled } = await reorg.flushDueEvictions();
-    // An eligible row is filtered out of the flush select entirely → not published,
-    // and its hold is left for the next recompute to clear (no spurious 9001).
     expect(published).toBe(0);
-    expect(cancelled).toBe(0);
+    expect(cancelled).toBe(1);
     expect(publishQueue.add).not.toHaveBeenCalled();
     const row = await membershipRepo.findOneByOrFail({ sale_address: SALE });
     expect(row.relay_state).toBe('added');
+    expect(row.held_until_height).toBeNull();
   });
 
   it('reorg flush in a blocked room sends no 9001 and leaves the row pending_remove', async () => {

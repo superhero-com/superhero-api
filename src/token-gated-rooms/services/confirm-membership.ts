@@ -21,6 +21,10 @@ export async function confirmMembership(
       createdAt: roomCreatedAt,
     })
     .andWhere('c.deleted IS NOT TRUE')
+    .andWhere('c.state_synced_at IS NOT NULL')
+    .andWhere('NOT COALESCE(c.muted ? :memberAddress, false)', {
+      memberAddress: row.member_address,
+    })
     .setLock('pessimistic_read', undefined, ['t']);
   const { affected } = await memberships
     .createQueryBuilder()
@@ -30,6 +34,8 @@ export async function confirmMembership(
       id: row.id,
       member_pubkey: row.member_pubkey,
       relay_state: 'pending_add',
+      eligible: row.eligible,
+      role: row.role,
     })
     .andWhere(`EXISTS (${owned.getQuery()})`, owned.getParameters())
     .execute();

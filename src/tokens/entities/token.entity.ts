@@ -18,12 +18,26 @@ import { IPriceDto } from '../dto/price.dto';
 // row yet, so it sorts last, not first, under `rank ASC`.
 export const UNRANKED_TOKEN_RANK = 2147483647;
 
+// Raw `token.*` selects ignore `select: false`.
+export function withoutHolderSyncColumns<T extends object>(row: T) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { holder_trade_version, holder_repair_id, ...rest } = row as T &
+    Partial<Pick<Token, 'holder_trade_version' | 'holder_repair_id'>>;
+  return rest;
+}
+
 // Backs the home feed's token-creation source (`unlisted = false ORDER BY
 // created_at DESC`), which previously had no covering index on this table.
 @Index('IDX_TOKEN_UNLISTED_CREATED_AT', ['unlisted', 'created_at'])
 // Expression index on UPPER(symbol) for trend-mention lookups; TypeORM can't
 // declare it, so migration 1718900000039 creates it.
 @Index('IDX_TOKEN_UPPER_SYMBOL', { synchronize: false })
+@Index('idx_token_pending_holder_repair', ['sale_address'], {
+  where: 'holder_repair_id IS NOT NULL',
+})
+@Index('idx_token_room_holder_scan', ['sale_address'], {
+  where: 'has_nostr_room AND holder_repair_id IS NULL',
+})
 @Entity({ name: 'token' })
 export class Token {
   @PrimaryColumn()
@@ -59,6 +73,12 @@ export class Token {
     default: 0,
   })
   holders_count: number;
+
+  @Column({ type: 'bigint', default: 0, select: false })
+  holder_trade_version: string;
+
+  @Column({ type: 'uuid', nullable: true, select: false })
+  holder_repair_id: string | null;
 
   @Index()
   @Column({

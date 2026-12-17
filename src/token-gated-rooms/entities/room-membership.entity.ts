@@ -44,6 +44,7 @@ export const ROOM_MEMBERSHIP_RELAY_STATES: readonly RoomMembershipRelayState[] =
 })
 @Index('idx_room_membership_sale_relay_state', ['sale_address', 'relay_state'])
 @Index('idx_room_membership_member_address', ['member_address'])
+@Index('idx_room_membership_sale_pubkey', ['sale_address', 'member_pubkey'])
 @Index('idx_room_membership_eligible', ['sale_address'], {
   where: 'eligible = true',
 })

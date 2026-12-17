@@ -104,6 +104,7 @@ describe('PublishNip29Processor', () => {
     nostr_group_id: GID,
     room_id: nostr_room_state === 'created' ? GID : null,
     deleted: false,
+    policy_verified: true,
     symbol: 'TG',
     is_private: false,
   });
@@ -237,6 +238,30 @@ describe('PublishNip29Processor', () => {
       expect(emitted[0].payload.roomCreatedAt).toEqual(created);
     });
 
+    it('revalidates queued membership grants and moderator changes before publishing', async () => {
+      const grant = membershipJob();
+      const promote = membershipJob(9006);
+      promote.template.tags[1].push('admin');
+      const demote = membershipJob(9006);
+      demote.template.tags[1].push('member');
+      load.mockResolvedValue(undefined);
+
+      await processor.process(makeJob(grant));
+      await processor.process(makeJob(promote));
+      await processor.process(makeJob(demote));
+
+      const changes = load.mock.calls.map(
+        ([, options]) => options.memberChange,
+      );
+      expect(changes).toEqual([
+        { action: 'grant', role: 'member', pubkey: PK },
+        { action: 'grant', role: 'admin', pubkey: PK },
+        { action: 'demote', role: 'admin', pubkey: PK },
+      ]);
+      expect(relay.publish).not.toHaveBeenCalled();
+      expect(emitted).toEqual([]);
+    });
+
     it('protects configured admins and the bot from stale removals and demotions', async () => {
       build({ ...makeConfig(), nostrRoomAdmins: [PK] });
       relay.publish.mockResolvedValue({ ok: true, id: 'evt' });
@@ -253,6 +278,10 @@ describe('PublishNip29Processor', () => {
       const promote = membershipJob(9006);
       promote.template.tags[1] = ['p', PK, 'admin'];
       await processor.process(makeJob(promote));
+      expect(load).toHaveBeenLastCalledWith(
+        GID,
+        expect.objectContaining({ memberChange: undefined }),
+      );
       for (const kind of [9001, 9006]) {
         const job = membershipJob(kind);
         job.template.tags[1] = ['p', OTHER, 'member'];
@@ -321,6 +350,18 @@ describe('PublishNip29Processor', () => {
       expect(relay.fetchGroupMetadata).not.toHaveBeenCalled();
     },
   );
+
+  it('defers a queued create when indexed visibility is missing', async () => {
+    load.mockResolvedValue({ ...current('pending'), is_private: null });
+    await processor.process(
+      makeJob({
+        ...groupJob(),
+        template: createGroup(GID, { isPrivate: false }),
+      }),
+    );
+    expect(relay.publish).not.toHaveBeenCalled();
+    expect(emitted).toEqual([]);
+  });
 
   it.each([true, null])(
     'does not let a stale queued public edit override visibility %s',
@@ -407,8 +448,10 @@ describe('PublishNip29Processor', () => {
       expect(emitted.map((e) => e.payload)).toEqual([ack({ ok: true })]);
     });
 
-    it('preserves private visibility when no authoritative community is available', async () => {
-      load.mockResolvedValue({ ...current('pending'), is_private: null });
+    it('preserves existing private visibility when indexed visibility is lost during recovery', async () => {
+      load
+        .mockResolvedValueOnce(current('pending'))
+        .mockResolvedValue({ ...current('pending'), is_private: null });
       relay.fetchGroupMetadata.mockResolvedValue(metadata(true));
       await processor.process(makeJob(groupJob()));
       expect(relay.publish).toHaveBeenCalledTimes(1);
