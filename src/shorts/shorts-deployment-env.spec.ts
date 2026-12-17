@@ -64,6 +64,34 @@ function generate(secrets: Record<string, string>, network = 'ae_mainnet') {
 }
 
 describe('Shorts deployment environment', () => {
+  it('forwards the image signer and shared settings without copying worker secrets to the API', () => {
+    const api = {
+      PROFILE_MEDIA_ENABLED: 'true',
+      PROFILE_MEDIA_CONTRACT: 'ct_identity',
+      PROFILE_MEDIA_STORAGE_CONTRACT: production.contract,
+      PROFILE_MEDIA_PROVIDER_KEY: 'sk_provider_fixture',
+      PROFILE_MEDIA_ORIGIN: 'https://web.example',
+      PROFILE_MEDIA_PUBLIC_URL: 'https://api.example/profile-images',
+    };
+    const worker = {
+      PROFILE_MEDIA_IPFS_TOKEN: 'image-token-fixture',
+      SHORTS_IPFS_TOKEN: 'shorts-token-fixture',
+      PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_JSON:
+        '{"accessKeyId":"cleanup-fixture"}',
+    };
+    const result = generate({ ...configured, ...api, ...worker });
+    expect(result.status).toBe(0);
+    expect(result.values).toMatchObject(api);
+    for (const key of Object.keys(worker))
+      expect(result.values).not.toHaveProperty(key);
+    for (const secret of [
+      api.PROFILE_MEDIA_PROVIDER_KEY,
+      ...Object.values(worker),
+    ]) {
+      expect(result.stdout + result.stderr).not.toContain(secret);
+    }
+  });
+
   it('forwards the production contract and selects its fresh release', async () => {
     const { status, values } = generate({
       ...configured,

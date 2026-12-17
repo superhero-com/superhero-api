@@ -23,7 +23,7 @@ import {
   ImageRole,
   PROFILE_MEDIA_CONFIG,
   ProfileMediaConfig,
-  profileMediaSecret,
+  profileMediaProviderAccount,
 } from './profile-media.config';
 
 class JournalAccount extends AccountMemory {
@@ -56,21 +56,13 @@ export class ProfileMediaChain implements OnModuleInit {
   ) {}
   async onModuleInit() {
     if (!this.config.enabled) return;
+    this.account = profileMediaProviderAccount();
     this.node = new Node(this.config.node, {
       retryCount: 0,
       httpClient: publisherTransport(this.config.node),
     });
     if ((await this.node.getNetworkId()) !== this.config.network)
       throw new Error('Profile media node network mismatch');
-    try {
-      this.account = new AccountMemory(
-        (await profileMediaSecret(
-          this.config.providerKeyFile,
-        )) as Encoded.AccountSecretKey,
-      );
-    } catch {
-      throw new Error('Profile media provider credential is unavailable');
-    }
     this.contract = await Contract.initialize({
       aci: aci as any,
       address: this.config.contract,

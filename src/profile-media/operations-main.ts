@@ -25,7 +25,7 @@ async function main() {
         command === 'cleanup-policy'
           ? await operation.cleanupPolicy()
           : command === 'key'
-            ? await operation.key()
+            ? operation.key()
             : command === 'deploy'
               ? await operation.deploy()
               : await operation.providers(command === 'register'),
@@ -37,7 +37,7 @@ async function main() {
 }
 void main().catch(() => {
   console.error(
-    'Profile image setup failed. Check configuration, credential permissions, provider ownership and funding.',
+    'Profile image setup failed. Check inline credentials, configuration, provider ownership and funding.',
   );
   process.exitCode = 1;
 });

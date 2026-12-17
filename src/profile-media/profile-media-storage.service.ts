@@ -6,9 +6,8 @@ import {
 import { createHash } from 'node:crypto';
 import {
   imageCid,
-  PROFILE_MEDIA_CONFIG,
-  ProfileMediaConfig,
-  profileMediaSecret,
+  PROFILE_MEDIA_IPFS,
+  ProfileMediaIpfs,
 } from './profile-media.config';
 
 export interface ProfileImageFile {
@@ -24,18 +23,15 @@ const blockCid = (value: unknown): value is string =>
 @Injectable()
 export class ProfileMediaStorage {
   constructor(
-    @Inject(PROFILE_MEDIA_CONFIG) private readonly config: ProfileMediaConfig,
+    @Inject(PROFILE_MEDIA_IPFS) private readonly ipfs: ProfileMediaIpfs | null,
   ) {}
   private async request(path: string, body?: FormData, allowError = false) {
-    const token =
-      this.config.ipfsToken ||
-      (await profileMediaSecret(this.config.ipfsTokenFile));
-    if (!/^[a-f0-9]{64}$/.test(token))
+    if (!this.ipfs)
       throw new ServiceUnavailableException('Image storage is unavailable');
     try {
-      const response = await fetch(`${this.config.ipfs}/${path}`, {
+      const response = await fetch(`${this.ipfs.api}/${path}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${this.ipfs.token}` },
         body,
         redirect: 'error',
         signal: AbortSignal.timeout(30000),
