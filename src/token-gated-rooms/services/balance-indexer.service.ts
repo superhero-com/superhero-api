@@ -257,6 +257,33 @@ export class BalanceIndexerService {
     return changed ? authoritative : null;
   }
 
+  async applyHolderSnapshot(
+    tokenAddress: string,
+    height: number,
+    manager: EntityManager,
+  ): Promise<void> {
+    await manager.query(
+      `INSERT INTO token_balance
+         (token_address, holder_address, balance, updated_height, last_reconciled_at)
+       SELECT aex9_address, address, balance, $2, now()
+       FROM token_holder WHERE aex9_address = $1 ORDER BY address
+       ON CONFLICT (token_address, holder_address) DO UPDATE
+       SET balance = EXCLUDED.balance, updated_height = EXCLUDED.updated_height,
+           last_reconciled_at = EXCLUDED.last_reconciled_at
+       WHERE token_balance.updated_height <= EXCLUDED.updated_height`,
+      [tokenAddress, height],
+    );
+    await manager.query(
+      `UPDATE token_balance b
+       SET balance = 0, updated_height = $2, last_reconciled_at = now()
+       WHERE b.token_address = $1 AND b.updated_height <= $2 AND b.balance <> 0
+         AND NOT EXISTS (
+           SELECT 1 FROM token_holder h WHERE h.id = b.holder_address || '_' || b.token_address
+         )`,
+      [tokenAddress, height],
+    );
+  }
+
   /** Emit the canonical `tgr.balance.changed` (thin payload, plan §5/Shared). */
   emitBalanceChanged(tokenAddress: string, holderAddress: string): void {
     const payload: TgrBalanceChangedPayload = {

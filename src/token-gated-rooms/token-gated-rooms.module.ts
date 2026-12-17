@@ -15,9 +15,8 @@ import { RoomMessageSeen } from './entities/room-message-seen.entity';
 import { TokenBalance } from './entities/token-balance.entity';
 import { RoomBackfillState } from './entities/room-backfill-state.entity';
 import { RoomRetiredPubkey } from './entities/room-retired-pubkey.entity';
-import { IdentityService } from './services/identity.service';
 import { IdentityBackfillService } from './services/identity-backfill.service';
-import { EligibilityService } from './services/eligibility.service';
+import { RoomEligibilityModule } from './room-eligibility.module';
 import { MembershipAccessService } from './services/membership-access.service';
 import { RoomAdminsService } from './services/room-admins.service';
 import { RelayAdminHealthService } from './nostr/relay-admin-health';
@@ -91,6 +90,7 @@ const TGR_ENTITIES = [
   imports: [
     ConfigModule.forFeature(tgrConfig),
     TypeOrmModule.forFeature(TGR_ENTITIES),
+    RoomEligibilityModule,
     BullModule.registerQueue({
       name: prefixQueue('reconcile-balance', 'main'),
     }),
@@ -119,11 +119,8 @@ const TGR_ENTITIES = [
     Aex9TransferPluginModule,
   ],
   providers: [
-    // Shared: AE↔nostr resolution (eligibility + membership-sync inject it).
-    IdentityService,
     // Indexer-driven desired-state (Postgres writes + enqueue only).
     IdentityBackfillService,
-    EligibilityService,
     // Access-transition ledger (durable membership-push dedup + debounced revoke).
     // Injected by MembershipSyncService (grant/revoke folding) + ReconcileProcessor
     // (the finalize job).
@@ -149,8 +146,7 @@ const TGR_ENTITIES = [
   ],
   controllers: [RoomRecheckController],
   exports: [
-    IdentityService,
-    EligibilityService,
+    RoomEligibilityModule,
     RoomAdminsService,
     RoomNotificationsModule,
     TypeOrmModule,

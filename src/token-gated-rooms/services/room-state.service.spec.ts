@@ -349,9 +349,9 @@ describe('RoomStateService', () => {
     expect(payload.changed.moderators).toBeUndefined();
   });
 
-  it('applies [TG] defaults when get_community_management returns None', async () => {
+  it('applies [TG] defaults when the factory has no entry for the sale', async () => {
     const h = makeHarness(null);
-    h.setManagement(undefined); // None
+    h.failFactory(noCommunity());
 
     const result = await h.service.readAndUpsertRoomState(
       makeToken({ owner_address: 'ak_tg_owner' }),
@@ -374,7 +374,7 @@ describe('RoomStateService', () => {
 
   it('[TG] defaults fall back to creator_address when owner_address is absent', async () => {
     const h = makeHarness(null);
-    h.setManagement(undefined);
+    h.failFactory(noCommunity());
 
     await h.service.readAndUpsertRoomState(
       makeToken({
@@ -387,32 +387,53 @@ describe('RoomStateService', () => {
     expect(row.owner_address).toBe('ak_fallback');
   });
 
-  it('applies [TG] defaults when the factory has no community for the sale', async () => {
-    const h = makeHarness(null);
-    h.failFactory(noCommunity());
+  it('does not treat a failed factory dry run as a public token', async () => {
+    const h = makeHarness();
+    h.failFactory(new NodeInvocationError('Out of gas'));
 
-    const result = await h.service.readAndUpsertRoomState(makeToken());
+    await expect(h.service.readAndUpsertRoomState(makeToken())).rejects.toThrow(
+      'Out of gas',
+    );
+    expect(h.repo.upsert).not.toHaveBeenCalled();
+    expect(h.emit).not.toHaveBeenCalled();
+  });
 
-    expect(result.isCommunity).toBe(false);
-    const [row] = h.repo.upsert.mock.calls[0];
-    expect(row.is_community).toBe(false);
-    expect(row.min_token_threshold.toFixed()).toBe('0');
-    expect(lastPayload(h.emit)).toMatchObject({ is_community: false });
+  it('does not index missing community privacy as public', async () => {
+    const h = makeHarness();
+    h.setManagement(MGMT);
+    h.setState(communityState({ is_private: undefined }));
+
+    await expect(h.service.readAndUpsertRoomState(makeToken())).rejects.toThrow(
+      'Missing community privacy',
+    );
+    expect(h.repo.upsert).not.toHaveBeenCalled();
+    expect(h.emit).not.toHaveBeenCalled();
   });
 
   // A timeout must not turn a gated community into a public room for good.
-  it.each<[string, CommunityRoom | null]>([
-    ['a new token', null],
-    ['a [TG] row', knownCommunity({ is_community: false })],
+  it.each<[string, CommunityRoom | null, (h: Harness) => void, string]>([
+    ['a new token', null, (h) => h.failFactory(nodeDown()), 'fetch failed'],
+    [
+      'a [TG] row',
+      knownCommunity({ is_community: false }),
+      (h) => h.failFactory(nodeDown()),
+      'fetch failed',
+    ],
+    [
+      'a new token',
+      null,
+      (h) => h.setManagement(undefined),
+      'missing community management',
+    ],
   ])(
     'writes nothing for %s when the factory read fails',
-    async (_name, existing) => {
+    async (_name, existing, arrange, message) => {
       const h = makeHarness(existing);
-      h.failFactory(nodeDown());
+      arrange(h);
 
       await expect(
         h.service.readAndUpsertRoomState(makeToken()),
-      ).rejects.toThrow('fetch failed');
+      ).rejects.toThrow(message);
       expect(h.repo.upsert).not.toHaveBeenCalled();
       expect(h.emit).not.toHaveBeenCalled();
     },
@@ -428,7 +449,7 @@ describe('RoomStateService', () => {
       [
         'factory returns nothing',
         (h) => h.setManagement(undefined),
-        'room left unchanged',
+        'missing community management',
       ],
       ['factory read fails', (h) => h.failFactory(nodeDown()), 'fetch failed'],
       [
@@ -466,6 +487,13 @@ describe('RoomStateService', () => {
 
   describe('an already-deleted community stays a no-op', () => {
     const cases: [string, (h: Harness) => void][] = [
+      [
+        'factory and management reads would succeed',
+        (h) => {
+          h.setManagement(MGMT);
+          h.setState(communityState());
+        },
+      ],
       ['factory returns nothing', (h) => h.setManagement(undefined)],
       ['factory has no entry', (h) => h.failFactory(noCommunity())],
       ['factory read fails', (h) => h.failFactory(nodeDown())],

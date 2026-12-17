@@ -1,8 +1,14 @@
 import 'dotenv/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import BigNumber from 'bignumber.js';
 import { DataSource } from 'typeorm';
-import { CURRENCIES } from '@/configs';
+import { BCL_FUNCTIONS, CURRENCIES } from '@/configs';
+import { Tx } from '@/mdw-sync/entities/tx.entity';
+import { TokenHolderService } from '@/plugins/bcl/services/token-holder.service';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import tgrConfig from '@/token-gated-rooms/config/tgr.config';
+import { TokenBalance } from '@/token-gated-rooms/entities/token-balance.entity';
+import { BalanceIndexerService } from '@/token-gated-rooms/services/balance-indexer.service';
 import { Token, UNRANKED_TOKEN_RANK } from './entities/token.entity';
 import { TokenHolder } from './entities/token-holders.entity';
 import { TokenEligibilityCounts } from './entities/token-eligibility-counts.entity';
@@ -293,6 +299,10 @@ d('TokensService.queryTokensWithRanks (integration)', () => {
       performance: { sale_address: 'ct_j' },
     });
     expect(items[1].performance).toBeNull();
+    for (const item of items) {
+      expect(item).not.toHaveProperty('holder_trade_version');
+      expect(item).not.toHaveProperty('holder_repair_id');
+    }
   });
 
   it('pages through trending ties once each, by sale address', async () => {
@@ -481,6 +491,15 @@ d('TokensService.queryTokensWithRanks (integration)', () => {
       ]);
     });
 
+    it('leaves holder sync columns out of neighbour rows', async () => {
+      const { items } = await controller().listTokenRankings('ct_f', 1, 3);
+      expect(items).toHaveLength(3);
+      for (const item of items) {
+        expect(item).not.toHaveProperty('holder_trade_version');
+        expect(item).not.toHaveProperty('holder_repair_id');
+      }
+    });
+
     it('gives a token not placed yet no neighbours', async () => {
       expect(await ranksAround('ct_a', 3)).toEqual([]);
     });
@@ -504,6 +523,29 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
   let db: IsolatedDb;
   let ds: DataSource;
   let service: TokensService;
+  let trades: TokenHolderService;
+
+  const wallet = 'ak_trader';
+  const balanceKey = { token_address: 'ct_aex9', holder_address: wallet };
+  const trade = async (functionName: string) => {
+    const emit = await ds.transaction(async (manager) => {
+      const token = await manager.getRepository(Token).findOneByOrFail({
+        sale_address: 'ct_sale',
+      });
+      return trades.updateTokenHolder(
+        token,
+        {
+          function: functionName,
+          caller_id: wallet,
+          hash: 'th_trade',
+          block_height: 42,
+        } as Tx,
+        new BigNumber(1),
+        manager,
+      );
+    });
+    emit?.();
+  };
 
   const holder = (address: string) => ({
     id: `${address}_ct_aex9`,
@@ -511,13 +553,28 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
     address,
     balance: new BigNumber(1),
   });
-  const sync = async (addresses: string[]) => {
-    jest.spyOn(service, '_loadHoldersData').mockResolvedValue({
-      holders: addresses.map(holder),
-      truncated: false,
-    });
+  // Stubs the two sources rather than _loadHoldersData, so the real choice
+  // between them decides what gets written. null is a failed contract read.
+  const sync = async (contract: string[] | null, mdw: string[] = []) => {
+    jest
+      .spyOn(service, '_loadHoldersFromContract')
+      .mockResolvedValue(contract && contract.map(holder));
+    jest
+      .spyOn(service, 'loadData')
+      .mockResolvedValue({ holders: mdw.map(holder), truncated: false });
     return service.loadAndSaveTokenHoldersFromMdw('ct_sale' as any);
   };
+  const holderRows = async (aex9Address = 'ct_aex9') =>
+    (
+      await ds.query(
+        `SELECT count(*)::int AS count FROM token_holder WHERE aex9_address = $1`,
+        [aex9Address],
+      )
+    )[0].count;
+  const hasStoredHolders = async () =>
+    service.hasStoredHolders(
+      await ds.getRepository(Token).findOneBy({ sale_address: 'ct_sale' }),
+    );
   const tokenRow = async () =>
     (
       await ds.query(
@@ -529,7 +586,7 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
   beforeAll(async () => {
     db = await createIsolatedDatabase({
       migrations: [],
-      entities: [Token, TokenHolder],
+      entities: [Token, TokenHolder, TokenBalance],
     });
     ds = db.dataSource;
     await ds.synchronize();
@@ -559,6 +616,16 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
       .mockImplementation((address) =>
         ds.getRepository(Token).findOneBy({ sale_address: address }),
       );
+    trades = new TokenHolderService(
+      ds.getRepository(TokenHolder),
+      service,
+      new BalanceIndexerService(
+        ds.getRepository(Token),
+        ds.getRepository(TokenBalance),
+        new EventEmitter2(),
+        tgrConfig(),
+      ),
+    );
   }, 60_000);
 
   afterAll(async () => {
@@ -566,13 +633,16 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
   }, 60_000);
 
   it('rewrites the token row only when the holder count changes', async () => {
-    // Not null, so the holders job clears the refresh mark.
-    const stored = await sync(['ak_1', 'ak_2']);
-    expect(stored?.aex9Address).toBe('ct_aex9');
-    expect(stored?.holders.map(({ id }) => id)).toEqual([
-      'ak_1_ct_aex9',
-      'ak_2_ct_aex9',
-    ]);
+    // A stored set, so the holders job clears the refresh mark.
+    expect(await sync(['ak_1', 'ak_2'])).toBe('written');
+    expect(
+      (
+        await ds.getRepository(TokenHolder).find({
+          where: { aex9_address: 'ct_aex9' },
+          order: { id: 'ASC' },
+        })
+      ).map(({ id }) => id),
+    ).toEqual(['ak_1_ct_aex9', 'ak_2_ct_aex9']);
     const written = await tokenRow();
     expect(written.holders_count).toBe(2);
 
@@ -583,6 +653,118 @@ d('TokensService.loadAndSaveTokenHoldersFromMdw (integration)', () => {
     const changed = await tokenRow();
     expect(changed.holders_count).toBe(3);
     expect(changed.xmin).not.toBe(written.xmin);
+  });
+
+  it('keeps the holder rows when a token with supply reads no holders', async () => {
+    await sync(['ak_1', 'ak_2']);
+    await ds.query(
+      `UPDATE token SET total_supply = 5 WHERE sale_address = 'ct_sale'`,
+    );
+    try {
+      expect(await sync([])).toBeNull();
+    } finally {
+      await ds.query(
+        `UPDATE token SET total_supply = 0 WHERE sale_address = 'ct_sale'`,
+      );
+    }
+
+    expect(await holderRows()).toBe(2);
+    expect(await hasStoredHolders()).toBe(true);
+    expect((await tokenRow()).holders_count).toBe(2);
+  });
+
+  it('does not count rows a sell left at zero as stored holders', async () => {
+    await sync(['ak_1', 'ak_2']);
+    await ds.query(
+      `UPDATE token_holder SET balance = 0 WHERE aex9_address = 'ct_aex9'`,
+    );
+
+    expect(await holderRows()).toBe(2);
+    expect(await hasStoredHolders()).toBe(false);
+  });
+
+  it('keeps the holder rows when the contract did not confirm an empty read', async () => {
+    await sync(['ak_1', 'ak_2']);
+
+    expect(await sync(null)).toBeNull();
+
+    expect(await holderRows()).toBe(2);
+  });
+
+  it.each<[string, string[] | null]>([
+    ['empty', []],
+    ['unreadable', null],
+  ])(
+    'stores the mdw holders when the contract read is %s',
+    async (_case, contract) => {
+      await sync(['ak_1', 'ak_2']);
+
+      await sync(contract, ['ak_3']);
+
+      const rows = await ds.query(
+        `SELECT id FROM token_holder WHERE aex9_address = 'ct_aex9'`,
+      );
+      expect(rows).toEqual([{ id: 'ak_3_ct_aex9' }]);
+      expect((await tokenRow()).holders_count).toBe(1);
+    },
+  );
+
+  it("deletes only this token's holder rows once a token with no supply has no holders", async () => {
+    await ds.getRepository(TokenHolder).insert({
+      ...holder('ak_1'),
+      id: 'ak_1_ct_other',
+      aex9_address: 'ct_other',
+    });
+    await sync(['ak_1', 'ak_2']);
+
+    const stored = await sync([]);
+
+    expect(stored).toBe('written');
+    expect(await holderRows()).toBe(0);
+    expect(await holderRows('ct_other')).toBe(1);
+    expect(await hasStoredHolders()).toBe(false);
+    expect((await tokenRow()).holders_count).toBe(0);
+  });
+
+  it('preserves a live purchase committed after an empty snapshot was read', async () => {
+    await sync([]);
+    jest.spyOn(service, 'loadData').mockImplementationOnce(async () => {
+      const snapshot = { holders: [], truncated: false };
+      await trade(BCL_FUNCTIONS.buy);
+      return snapshot;
+    });
+
+    await expect(
+      service.loadAndSaveTokenHoldersFromMdw('ct_sale'),
+    ).resolves.toBe('retry');
+
+    const row = await ds
+      .getRepository(TokenHolder)
+      .findOneByOrFail({ id: holder(wallet).id });
+    expect(row.balance.toFixed()).toBe('1000000000000000000');
+    expect((await tokenRow()).holders_count).toBe(1);
+  });
+
+  it('debits eligibility after a holder sync prunes the final seller', async () => {
+    await sync([wallet]);
+    await ds
+      .getRepository(TokenBalance)
+      .upsert(
+        { ...balanceKey, balance: new BigNumber('1000000000000000000') },
+        ['token_address', 'holder_address'],
+      );
+    await expect(sync([])).resolves.toBe('written');
+    expect(await holderRows()).toBe(0);
+
+    await trade(BCL_FUNCTIONS.sell);
+
+    const balance = await ds
+      .getRepository(TokenBalance)
+      .findOneByOrFail(balanceKey);
+    expect(balance.balance.toFixed()).toBe('0');
+    expect(balance.updated_height).toBe(42);
+    expect(await holderRows()).toBe(0);
+    expect((await tokenRow()).holders_count).toBe(0);
   });
 });
 

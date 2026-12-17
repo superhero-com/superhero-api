@@ -19,6 +19,7 @@ import {
   TGR_BALANCE_CHANGED,
   TGR_COMMUNITY_UPSERTED,
   TGR_RELAY_READY,
+  TGR_ROOM_RETRY_REQUESTED,
   type TgrBalanceChangedPayload,
 } from '../events';
 
@@ -26,6 +27,62 @@ export interface BackfillRunResult {
   processed: number;
   emitted: number;
   failed: number;
+}
+
+export async function recoverConfirmedRoomPolicies(
+  tokenRepository: Repository<Token>,
+  roomStateService: RoomStateService,
+  limit: number,
+  afterSaleAddress: string,
+  logger: Logger,
+  priorSaleAddresses?: string[],
+): Promise<BackfillRunResult & { nextCursor: string }> {
+  const query = tokenRepository
+    .createQueryBuilder('token')
+    .leftJoin(CommunityRoom, 'room', 'room.sale_address = token.sale_address')
+    .where('room.deleted IS NOT TRUE AND room.state_synced_at IS NULL')
+    .andWhere("token.nostr_room_state NOT IN ('blocked', 'deleted')")
+    .andWhere('token.sale_address > :afterSaleAddress', { afterSaleAddress })
+    .orderBy('token.sale_address', 'ASC')
+    .limit(limit);
+  const confirmed = `(
+    token.nostr_room_state = 'created'
+    OR (token.nostr_room_state = 'none' AND token.room_id <> '')
+    OR (token.nostr_room_state IN ('pending', 'failed') AND token.nostr_room_created_at IS NOT NULL)
+  )`;
+  if (priorSaleAddresses) {
+    query.andWhere('token.sale_address IN (:...priorSaleAddresses)', {
+      priorSaleAddresses,
+    });
+    query.andWhere(`NOT COALESCE(${confirmed}, false)`);
+  } else {
+    query.andWhere(confirmed);
+  }
+  const tokens = await query.getMany();
+
+  const result = {
+    processed: 0,
+    emitted: 0,
+    failed: 0,
+    nextCursor:
+      tokens.length === limit ? tokens[tokens.length - 1].sale_address : '',
+  };
+  for (const token of tokens) {
+    try {
+      const { emitted } = await roomStateService.readAndUpsertRoomState(token, {
+        recoverMembership: true,
+      });
+      result.processed += 1;
+      if (emitted) result.emitted += 1;
+    } catch (error) {
+      result.failed += 1;
+      logger.error(
+        `Failed to recover room policy for ${token.sale_address}`,
+        error,
+      );
+    }
+  }
+  return result;
 }
 
 /**
@@ -38,6 +95,9 @@ export const ROOM_PROVISION_SCAN_JOB = 'tgr-room-provision-scan';
 
 /** How often the roomless-token provisioning cron fires (5 minutes). */
 export const ROOM_PROVISION_INTERVAL_MS = 5 * 60 * 1000;
+
+const isRetry = (token: Token): boolean =>
+  token.nostr_room_state === 'pending' || token.nostr_room_state === 'failed';
 
 /**
  * Resumable per-token backfill of `community_room` desired state (Task 04 req §6).
@@ -64,6 +124,10 @@ export class CommunityRoomBackfillService
   /** Single-flight guard so overlapping 5-minute ticks never stack. */
   private provisionRunning = false;
   private provisionDeferred = false;
+  private retriesFirst = false;
+  private retryCursor = '';
+  private policyCursor = '';
+  private policyRunning = false;
   private stopped = false;
 
   constructor(
@@ -95,6 +159,7 @@ export class CommunityRoomBackfillService
     try {
       const interval = setInterval(() => {
         void this.runProvisionSafely();
+        void this.runPolicyRecovery();
       }, ROOM_PROVISION_INTERVAL_MS);
       interval.unref?.();
       this.scheduler.addInterval(ROOM_PROVISION_SCAN_JOB, interval);
@@ -119,6 +184,25 @@ export class CommunityRoomBackfillService
       }
     } catch {
       // best-effort
+    }
+  }
+
+  private async runPolicyRecovery(): Promise<void> {
+    if (this.policyRunning || this.stopped) return;
+    this.policyRunning = true;
+    try {
+      const result = await recoverConfirmedRoomPolicies(
+        this.tokenRepository,
+        this.roomStateService,
+        this.config.backfillBatchSize,
+        this.policyCursor,
+        this.logger,
+      );
+      this.policyCursor = result.nextCursor;
+    } catch (error) {
+      this.logger.error('Confirmed room policy recovery failed', error);
+    } finally {
+      this.policyRunning = false;
     }
   }
 
@@ -151,24 +235,6 @@ export class CommunityRoomBackfillService
     }
   }
 
-  /**
-   * Provision relay rooms for up to `limit` tokens that still have no confirmed
-   * room (`room_id IS NULL AND sale_address IS NOT NULL`). For each: read+upsert the
-   * on-chain community state (the canonical reactive seed), and if that upsert did
-   * NOT itself emit `tgr.community.upserted` (the retry case — the `community_room`
-   * row already exists but the relay room / `room_id` is still NULL), FORCE-emit it
-   * so the decoupled relay-create (RoomBackfillService) + member-seed
-   * (EligibilityService) chains re-fire. Errors are isolated per token (log +
-   * continue). Idempotent: once `room_id` is stamped on the `9007` ACK the token
-   * drops out of the selection.
-   *
-   * **Worth-gating + priority:** only tokens with a non-zero `market_cap` AND at
-   * least 2 holders get a room — there is no point provisioning a relay group for a
-   * worthless / single-holder token. Highest market cap first, so the most valuable
-   * communities are provisioned ahead of the long tail.
-   *
-   * @returns the number of tokens processed.
-   */
   async provisionRoomlessTokens(limit: number): Promise<number> {
     if (!this.relay.isHealthy()) {
       this.provisionDeferred = true;
@@ -177,30 +243,38 @@ export class CommunityRoomBackfillService
     this.provisionDeferred = false;
     const tokens = await this.tokenRepository
       .createQueryBuilder('token')
+      .leftJoin(CommunityRoom, 'room', 'room.sale_address = token.sale_address')
       .where('token.room_id IS NULL')
+      .andWhere('room.deleted IS NOT TRUE')
+      .andWhere("token.nostr_room_state IN ('none', 'pending', 'failed')")
       .andWhere('token.sale_address IS NOT NULL')
       .andWhere('token.market_cap > 0')
       .andWhere('token.holders_count >= 2')
-      .orderBy('token.market_cap', 'DESC')
+      // Alternate priority even for batches of one. Retries wrap by sale address.
+      .orderBy(
+        "CASE WHEN token.nostr_room_state = 'none' THEN token.market_cap END",
+        'DESC',
+        this.retriesFirst ? 'NULLS FIRST' : 'NULLS LAST',
+      )
+      .addOrderBy(
+        'CASE WHEN token.sale_address > :cursor THEN 0 ELSE 1 END',
+        'ASC',
+      )
+      .setParameter('cursor', this.retryCursor)
+      .addOrderBy('token.sale_address', 'ASC')
       .limit(limit)
       .getMany();
 
+    let attempted = false;
     let processed = 0;
     for (const token of tokens) {
       if (!this.relay.isHealthy()) {
         this.provisionDeferred = true;
         break;
       }
+      attempted = true;
       try {
-        const result =
-          await this.roomStateService.readAndUpsertRoomState(token);
-        // readAndUpsertRoomState emits on first creation; force-emit covers the
-        // retry case where community_room already exists but room_id is still NULL.
-        if (!result.emitted) {
-          this.eventEmitter.emit(TGR_COMMUNITY_UPSERTED, {
-            saleAddress: token.sale_address,
-          });
-        }
+        await this.provisionToken(token);
         processed += 1;
       } catch (error: any) {
         this.logger.error(
@@ -208,8 +282,14 @@ export class CommunityRoomBackfillService
             error?.message ?? error
           }`,
         );
-        // Leave room_id NULL → retried on the next tick.
+      } finally {
+        if (isRetry(token)) {
+          this.retryCursor = token.sale_address;
+        }
       }
+    }
+    if (attempted) {
+      this.retriesFirst = !this.retriesFirst;
     }
 
     if (processed > 0) {
@@ -220,19 +300,19 @@ export class CommunityRoomBackfillService
     return processed;
   }
 
-  /**
-   * Buy → create the room immediately if missing (relay-gated).
-   *
-   * A buy on a roomless token raises `tgr.balance.changed` (Task 03). The payload
-   * carries the AEX9 `Token.address` (NOT `sale_address`), so we resolve the token
-   * by `address`. If found AND it has no confirmed room yet (`room_id IS NULL`), we
-   * provision it right away — read+upsert the community state and force-emit
-   * `tgr.community.upserted` when the upsert was a no-op — so the room is created
-   * without waiting for the 5-minute cron. The existing eligibility chain then adds
-   * the buyer as a member once `community_room` exists. Idempotent: once `room_id`
-   * is stamped on the ACK, subsequent balance changes for the token skip. No relay
-   * configured → no room to create, so we skip.
-   */
+  private async provisionToken(token: Token): Promise<void> {
+    const result = await this.roomStateService.readAndUpsertRoomState(token);
+    if (result.emitted || result.deleted) {
+      return;
+    }
+    this.eventEmitter.emit(
+      isRetry(token) ? TGR_ROOM_RETRY_REQUESTED : TGR_COMMUNITY_UPSERTED,
+      {
+        saleAddress: token.sale_address,
+      },
+    );
+  }
+
   @OnEvent(TGR_BALANCE_CHANGED, { async: true })
   async onBalanceChanged(payload: TgrBalanceChangedPayload): Promise<void> {
     if (!isRelayConfigured(this.config)) {
@@ -249,16 +329,15 @@ export class CommunityRoomBackfillService
       if (!token || !token.sale_address) {
         return;
       }
-      // Already has a confirmed room → nothing to do (idempotent fast-path).
-      if (token.room_id) {
+      // Already has a confirmed room, or never can → nothing to do.
+      if (
+        token.room_id ||
+        token.nostr_room_state === 'blocked' ||
+        token.nostr_room_state === 'deleted'
+      ) {
         return;
       }
-      const result = await this.roomStateService.readAndUpsertRoomState(token);
-      if (!result.emitted) {
-        this.eventEmitter.emit(TGR_COMMUNITY_UPSERTED, {
-          saleAddress: token.sale_address,
-        });
-      }
+      await this.provisionToken(token);
     } catch (error: any) {
       this.logger.error(
         `[provision] buy-triggered room create for token ${tokenAddress} failed: ${

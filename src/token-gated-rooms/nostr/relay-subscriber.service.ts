@@ -28,6 +28,7 @@ import { CommunityRoom } from '../entities/community-room.entity';
 import { RoomMembership } from '../entities/room-membership.entity';
 import { RoomMessageSeen } from '../entities/room-message-seen.entity';
 import { TGR_ROOM_CREATED, type TgrRoomCreatedPayload } from '../events';
+import { findConfirmedNotificationRoom } from '../notifications/notification-room';
 import { RoomPreferencesService } from '../services/room-preferences.service';
 import {
   ROOM_MESSAGE_NOTIFY_JOB,
@@ -35,6 +36,7 @@ import {
   roomMessageNotifyJobOptions,
   type RoomMessageNotifyJob,
 } from '../queues/room-message-notify.types';
+import { firstHTag } from './nip29';
 import { ownsGroupId, resolveShardIndex } from './shard';
 import { setRelaySubscriberConnected } from '../observability/tgr-metrics';
 import { authenticateRelay } from './relay-auth';
@@ -600,6 +602,10 @@ export class RelaySubscriberService
     saleAddress: string,
     authorPubkeys: Set<string>,
   ): Promise<string[]> {
+    // Ownership can change while the coalescing window is open.
+    if (!(await findConfirmedNotificationRoom(this.tokenRepo, saleAddress))) {
+      return [];
+    }
     const rows = await this.membershipRepo.find({
       where: { sale_address: saleAddress, relay_state: 'added' },
       select: { member_address: true, member_pubkey: true },
@@ -871,15 +877,4 @@ export class RelaySubscriberService
   private shortPk(): string {
     return this.pubkey.slice(0, 8);
   }
-}
-
-/** Extract the first `["h", gid]` tag's value (verbatim). Undefined if absent. */
-export function firstHTag(event: { tags?: string[][] }): string | undefined {
-  const tags = event?.tags ?? [];
-  for (const tag of tags) {
-    if (tag[0] === 'h' && typeof tag[1] === 'string' && tag[1].length > 0) {
-      return tag[1];
-    }
-  }
-  return undefined;
 }

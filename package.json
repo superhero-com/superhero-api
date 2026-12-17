@@ -20,6 +20,7 @@
     "test:debug": "node --inspect-brk --experimental-vm-modules -r tsconfig-paths/register -r ts-node/register node_modules/jest/bin/jest.js --runInBand",
     "test:e2e": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config ./test/jest-e2e.json",
     "test:shorts": "npm run build && node -r ts-node/register/transpile-only -r tsconfig-paths/register --test --test-concurrency=1 \"src/shorts/**/*.test.cjs\"",
+    "test:scripts": "node --test \"scripts/*.test.mjs\"",
     "smoke:dex": "node scripts/smoke-dex-invariants.mjs",
     "smoke:dex:diff": "node scripts/smoke-dex-differential.mjs",
     "typeorm": "node -r ts-node/register -r tsconfig-paths/register ./node_modules/typeorm/cli.js",
@@ -44,7 +45,7 @@
   },
   "dependencies": {
     "@aeternity/aepp-calldata": "1.10.0",
-    "@aeternity/aepp-sdk": "^15.0.1",
+    "@aeternity/aepp-sdk": "^15.1.0",
     "@as-integrations/express5": "^1.1.2",
     "@aws-sdk/client-s3": "3.1187.0",
     "@aws-sdk/s3-request-presigner": "3.1187.0",
@@ -66,7 +67,7 @@
     "@nestjs/typeorm": "^12.0.3",
     "@nestjs/websockets": "^12.6.3",
     "argon2": "^0.44.0",
-    "bctsl-sdk": "git+ssh://git@github.com/bctsl/bctsl-sdk#v1.1.0",
+    "bctsl-sdk": "git+ssh://git@github.com/bctsl/bctsl-sdk#v1.1.2",
     "bignumber.js": "^9.3.1",
     "bull": "^4.16.5",
     "cache-manager": "^7.2.9",
@@ -142,9 +143,6 @@
     "brace-expansion@^5.0.0": "5.1.4",
     "qs": "6.17.1",
     "@typespec/ts-http-runtime": "0.3.9",
-    "@aeternity/argon2": {
-      "argon2": "$argon2"
-    },
     "nestjs-typeorm-paginate": {
       "@nestjs/common": "$@nestjs/common",
       "typeorm": "$typeorm"

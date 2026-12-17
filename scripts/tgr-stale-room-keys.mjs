@@ -28,6 +28,7 @@ import WebSocket from 'ws';
 import { Relay, useWebSocketImplementation } from 'nostr-tools/relay';
 import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
 import * as nip19 from 'nostr-tools/nip19';
+import { decodeBotNsec } from './tgr-bot-nsec.mjs';
 
 const READ_TIMEOUT_MS = 10_000;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -112,7 +113,7 @@ function fetchGroupMembers(relay, groupId) {
 }
 
 async function dryRun() {
-  const sk = nip19.decode(requireEnv('TG_BOT_NSEC')).data;
+  const sk = decodeBotNsec(requireEnv('TG_BOT_NSEC'));
   const protectedKeys = new Set([getPublicKey(sk)]);
   for (const entry of (process.env.TG_ROOM_ADMINS ?? '').split(',')) {
     const hex = toHex(entry);

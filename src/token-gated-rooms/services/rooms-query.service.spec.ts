@@ -19,6 +19,7 @@ function fakeQb() {
   const qb: any = {};
   for (const m of [
     'innerJoin',
+    'leftJoin',
     'where',
     'andWhere',
     'select',
@@ -59,6 +60,7 @@ describe('RoomsQueryService', () => {
         items: [
           {
             sale_address: SALE,
+            nostr_room_state: 'created',
             token_address: 'ct_token',
             symbol: 'WORDS',
             is_private: true,
@@ -111,6 +113,25 @@ describe('RoomsQueryService', () => {
       // null threshold normalizes to "0"
       expect(res.items[0].min_token_threshold).toBe('0');
     });
+
+    it.each(['pending', 'failed', 'deleted', null])(
+      'never exposes a stale added row as readable in state %s',
+      async (state) => {
+        paginateRawMock.mockResolvedValue({
+          items: [
+            {
+              nostr_room_state: state,
+              room_id: SALE,
+              relay_state: 'added',
+              member_pubkey: 'a'.repeat(64),
+            },
+          ],
+          meta: {},
+        });
+        const res = await service.listEligibleRooms(ADDR, 1, 100);
+        expect(res.items[0].readable).toBe(false);
+      },
+    );
 
     it('added but pubkey null → readable=false', async () => {
       paginateRawMock.mockResolvedValue({

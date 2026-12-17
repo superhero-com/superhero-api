@@ -43,8 +43,12 @@ import { publishNip29JobOptions } from '../queues/publish-nip29.job-options';
 import { PUBLISH_NIP29_QUEUE } from '../queues/publish-nip29.processor';
 import type { PublishNip29Job } from '../queues/publish-nip29.types';
 import { RoomAdminsService } from './room-admins.service';
-import { GroupMissingTracker } from './group-missing-tracker.service';
+import {
+  isConfirmedRoom,
+  removalNeedsNoPublish,
+} from '../enums/nostr-room-state.enum';
 import { MembershipAccessService } from './membership-access.service';
+import { confirmMembership } from './confirm-membership';
 
 /** NIP-29 relay role tokens (mirrors `room-admins.service.ts`). */
 const NIP29_ROLE_ADMIN = 'admin';
@@ -57,28 +61,6 @@ const NIP29_ROLE_MEMBER = 'member';
  * rows (idempotent at the relay; the `relay_state` ledger avoids redundant adds).
  */
 export const MEMBERSHIP_SYNC_SCAN_JOB = 'tgr-membership-sync-scan';
-
-/**
- * Whether a token's NIP-29 group is confirmed-created on the relay, i.e. it is
- * safe to publish members into it.
- *
- * `room_id` is the **durable** created-marker: it is stamped (= `sale_address`)
- * ONLY on the `9007` ok ACK (`RoomBackfillService.onPublishAck`) and has no column
- * default, so — unlike `nostr_room_state` — it survives a token re-index / schema
- * `synchronize` that resets defaulted columns back to `'none'`. We observed rooms
- * with `room_id` set but `nostr_room_state='none'` (the group exists on the relay,
- * but the state column was reset); gating membership promotion on `nostr_room_state`
- * alone left those members stuck at `pending_add` forever. Accept EITHER signal so
- * a desynced state column can never strand a holder who already has a real group.
- */
-export function roomConfirmedCreated(
-  token: { nostr_room_state?: string | null; room_id?: string | null } | null,
-): boolean {
-  if (!token) {
-    return false;
-  }
-  return token.nostr_room_state === 'created' || token.room_id != null;
-}
 
 /** Moderators keep their seat below the threshold (§6.7, see `nextRelayState`). */
 function keepsSeat(row: RoomMembership): boolean {
@@ -141,10 +123,6 @@ export class MembershipSyncService
     private readonly config: ConfigType<typeof tgrConfig>,
     @Inject(RELAY_WRITER)
     private readonly relay: RelayWriter,
-    // Optional so the existing positional-construction unit tests keep working; the
-    // DI container always provides it in the running app.
-    @Optional()
-    private readonly groupMissing?: GroupMissingTracker,
     // Access-transition ledger (access-ledger plan): the sole emitter of the
     // membership push. `applyAck`/`handleDeletedRoom` fold relay-state transitions
     // into it instead of emitting `tgr.membership.changed` directly — so relay-sync
@@ -271,7 +249,7 @@ export class MembershipSyncService
       return;
     }
     try {
-      await this.publishPendingForRoom(saleAddress);
+      await this.publishPendingForRoom(saleAddress, true);
     } catch (error: any) {
       this.logger.error(`onRoomCreated(${saleAddress}) failed`, error);
     }
@@ -344,7 +322,7 @@ export class MembershipSyncService
     const token = await this.tokenRepo.findOne({
       where: { sale_address: saleAddress },
     });
-    if (!roomConfirmedCreated(token)) {
+    if (!isConfirmedRoom(token)) {
       return false;
     }
     const room = await this.communityRoomRepo.findOne({
@@ -425,7 +403,7 @@ export class MembershipSyncService
       if (!row) {
         return;
       }
-      await this.applyAck(row, kind);
+      await this.applyAck(row, kind, payload.roomCreatedAt ?? null);
     } catch (error: any) {
       this.logger.error(
         `onPublishAck(${saleAddress}, kind=${payload.kind}) failed`,
@@ -445,7 +423,13 @@ export class MembershipSyncService
    * @returns true iff a publish was enqueued.
    */
   async publishForRow(row: RoomMembership): Promise<boolean> {
-    const groupId = await this.resolveGroupId(row.sale_address);
+    const token = await this.tokenRepo.findOne({
+      where: { sale_address: row.sale_address },
+    });
+    const groupId = groupIdFor({
+      sale_address: row.sale_address,
+      nostr_group_id: token?.nostr_group_id,
+    });
 
     // A `deleted` room is terminal — never (re)publish members into it (§4.7).
     const room = await this.communityRoomRepo.findOne({
@@ -456,10 +440,19 @@ export class MembershipSyncService
     }
 
     if (row.relay_state === 'pending_add') {
+      // Our key can add members to a group another key created first, so adds
+      // wait for tgr.room.created on our own group.
+      if (!isConfirmedRoom(token)) {
+        return false;
+      }
       return this.maybeEnqueueAdd(row, room, groupId);
     }
     if (row.relay_state === 'pending_remove') {
-      return this.maybeEnqueueRemove(row, groupId);
+      if (removalNeedsNoPublish(token)) {
+        await this.markRemovedUnpublished(row);
+        return false;
+      }
+      return isConfirmedRoom(token) && this.maybeEnqueueRemove(row, groupId);
     }
     // `added` / `removed` are terminal published states: a re-delivered, unchanged
     // `tgr.eligibility.changed` for one of these enqueues NOTHING (Req 10
@@ -484,11 +477,8 @@ export class MembershipSyncService
     if (!row.member_pubkey) {
       return false;
     }
-    // The relay has no such group right now (a member add failed `"Group not found"`
-    // and a re-create is in flight) — STOP piling adds onto a missing group. The
-    // suppression clears on the re-create's `9007` ok-ACK, which re-fires
-    // `tgr.room.created` → this scan re-runs and re-adds the members.
-    if (this.groupMissing?.isMissing(row.sale_address)) {
+    // The publisher drops grants until the room policy is verified.
+    if (!room?.state_synced_at) {
       return false;
     }
     // §5.1: never re-add a member currently in the room's muted set.
@@ -521,6 +511,7 @@ export class MembershipSyncService
       // Nothing to remove on the relay (was never published).
       return false;
     }
+    if (row.held_until_height != null) return false;
     if (this.roomAdmins.isConfiguredAdmin(row.member_pubkey)) {
       this.logger.debug(
         `skip 9001 for configured admin ${row.member_pubkey} in ${row.sale_address}`,
@@ -534,6 +525,16 @@ export class MembershipSyncService
       'membership-remove',
     );
     return true;
+  }
+
+  private async markRemovedUnpublished(row: RoomMembership): Promise<void> {
+    const { affected } = await this.membershipRepo.update(
+      { id: row.id, relay_state: 'pending_remove' },
+      { relay_state: 'removed' },
+    );
+    if (affected) {
+      await this.recordAccess(row, false, 'eligibility_lost');
+    }
   }
 
   /**
@@ -568,6 +569,7 @@ export class MembershipSyncService
       return false;
     }
     const groupId = await this.resolveGroupId(saleAddress);
+    if (!groupId) return false;
 
     if (row.role === 'member') {
       // admin → member demotion: refuse to demote a configured admin (§6.7/§10).
@@ -604,68 +606,74 @@ export class MembershipSyncService
    * already at the terminal state for the ACKed kind is a no-op (no write, no
    * event). Emits `tgr.membership.changed` once per real transition (Req 9).
    */
-  private async applyAck(row: RoomMembership, kind: number): Promise<void> {
+  private async applyAck(
+    row: RoomMembership,
+    kind: number,
+    roomCreatedAt: Date | null,
+  ): Promise<void> {
     const now = new Date();
 
     if (kind === NIP29_KIND.PUT_USER) {
-      if (row.relay_state === 'added') {
-        return; // idempotent re-observed ACK
+      if (row.relay_state !== 'pending_add' || !keepsSeat(row)) {
+        return;
       }
-      await this.membershipRepo.update(
-        { id: row.id },
-        { relay_state: 'added', last_published_at: now },
-      );
-      // Effective access GAINED — the ledger emits the (deduped) push.
-      await this.recordAccess(row, true, 'access_gained');
+      if (await confirmMembership(this.membershipRepo, row, roomCreatedAt)) {
+        await this.recordAccess(row, true, 'access_gained');
+      }
       return;
     }
 
     if (kind === NIP29_KIND.REMOVE_USER) {
-      if (row.relay_state === 'removed') {
-        return; // idempotent re-observed ACK
-      }
-      // We only request a removal for a row that loses its seat or is
-      // `pending_remove`. Any other row wants this key back (relinked to it, or
-      // rebought), so the 9001 was stale: re-add instead of revoking access.
-      if (keepsSeat(row) && row.relay_state !== 'pending_remove') {
-        // Only if the row is unchanged since the read, so a concurrent sale or
-        // relink is not overwritten.
-        const { affected } = await this.membershipRepo.update(
-          {
-            id: row.id,
-            member_pubkey: row.member_pubkey,
-            eligible: row.eligible,
-            role: row.role,
-            relay_state: row.relay_state,
-          },
-          { relay_state: 'pending_add' },
-        );
-        if (affected) {
-          await this.publishForRow({ ...row, relay_state: 'pending_add' });
-        }
-        return;
-      }
-      await this.membershipRepo.update(
-        { id: row.id },
-        { relay_state: 'removed', last_published_at: now },
-      );
-      // Effective access LOST — the ledger arms the debounce (no push yet; a
-      // re-add within the grace window cancels it, absorbing a flap).
-      await this.recordAccess(row, false, 'eligibility_lost');
+      await this.applyRemovalAck(row, now);
       return;
     }
 
     if (kind === NIP29_KIND.SET_ROLES) {
-      // Role publish confirmed — stamp the publish time. A role change does NOT
-      // change effective access (the member stays 'added'), so folding it into the
-      // ledger is a no-op that will never produce a spurious "you now have access"
-      // push (the old direct `emitMembershipChanged(row, 'role')` did).
       await this.membershipRepo.update(
-        { id: row.id },
+        { id: row.id, member_pubkey: row.member_pubkey, relay_state: 'added' },
         { last_published_at: now },
       );
-      await this.recordAccess(row, row.relay_state === 'added', 'role');
       return;
+    }
+  }
+
+  private async applyRemovalAck(
+    row: RoomMembership,
+    publishedAt: Date,
+  ): Promise<void> {
+    const pubkey = row.member_pubkey;
+    if (!pubkey) return;
+    let current: RoomMembership | null = row;
+    while (
+      current?.member_pubkey === pubkey &&
+      current.relay_state !== 'removed'
+    ) {
+      const addBack =
+        keepsSeat(current) && current.relay_state !== 'pending_remove';
+      const { affected } = await this.membershipRepo.update(
+        {
+          id: current.id,
+          member_pubkey: pubkey,
+          eligible: current.eligible,
+          role: current.role,
+          relay_state: current.relay_state,
+        },
+        addBack
+          ? { relay_state: 'pending_add' }
+          : { relay_state: 'removed', last_published_at: publishedAt },
+      );
+      if (affected) {
+        if (addBack) {
+          await this.publishForRow({ ...current, relay_state: 'pending_add' });
+        } else {
+          await this.recordAccess(current, false, 'eligibility_lost');
+        }
+        return;
+      }
+      current = await this.membershipRepo.findOne({ where: { id: row.id } });
+    }
+    if (current && current.member_pubkey !== pubkey) {
+      await this.publishForRow(current);
     }
   }
 
@@ -694,11 +702,14 @@ export class MembershipSyncService
    * Publish every still-pending member of a freshly-created room (`tgr.room.created`).
    * Cursor-batched by id to keep locks short under a large member set.
    */
-  async publishPendingForRoom(saleAddress: string): Promise<number> {
+  async publishPendingForRoom(
+    saleAddress: string,
+    restoreAdded = false,
+  ): Promise<number> {
     const token = await this.tokenRepo.findOne({
       where: { sale_address: saleAddress },
     });
-    if (!roomConfirmedCreated(token)) {
+    if (!isConfirmedRoom(token)) {
       // The group does not exist yet — wait for the next `tgr.room.created`.
       return 0;
     }
@@ -723,7 +734,9 @@ export class MembershipSyncService
         .where('m.sale_address = :sale', { sale: saleAddress })
         .andWhere('m.id > :cursor', { cursor: cursorId })
         .andWhere('m.relay_state IN (:...states)', {
-          states: ['pending_add', 'pending_remove'],
+          states: restoreAdded
+            ? ['pending_add', 'pending_remove', 'added']
+            : ['pending_add', 'pending_remove'],
         })
         .orderBy('m.id', 'ASC')
         .limit(limit)
@@ -733,7 +746,11 @@ export class MembershipSyncService
         break;
       }
       for (const row of batch) {
-        if (row.relay_state === 'pending_add') {
+        // A recreated group lost its members, but their access ledger is still valid.
+        if (
+          row.relay_state === 'pending_add' ||
+          (row.relay_state === 'added' && keepsSeat(row))
+        ) {
           if (await this.maybeEnqueueAdd(row, room, groupId)) {
             published += 1;
           }
@@ -753,9 +770,11 @@ export class MembershipSyncService
 
   /**
    * Periodic / triggered resume scan (§6.3, idempotent + resumable). Selects
-   * `room_membership WHERE relay_state IN ('pending_add','pending_remove')` for
-   * rooms whose `Token.nostr_room_state='created'`, skipping unlinked
-   * `pending_add` rows (NULL pubkey can never be published, §6.6). The
+   * `room_membership WHERE relay_state IN ('pending_add','pending_remove')`,
+   * skipping unlinked `pending_add` rows (NULL pubkey can never be published,
+   * §6.6), and publishes them for rooms that pass {@link isConfirmedRoom}
+   * and are not deleted. A `pending_remove` that {@link removalNeedsNoPublish}
+   * is marked removed without a publish; `pending_add` rows wait. The
    * `pending_*` ledger + relay idempotency mean a re-run never double-adds. Called
    * by the repeatable {@link MEMBERSHIP_SYNC_SCAN_JOB} and exercised directly in
    * tests.
@@ -773,6 +792,7 @@ export class MembershipSyncService
     let published = 0;
     // Cache created-group + deleted lookups per room within a single scan.
     const roomReady = new Map<string, boolean>();
+    const noGroup = new Set<string>();
     const rooms = new Map<string, CommunityRoom | null>();
     const groupIds = new Map<string, string>();
 
@@ -814,8 +834,11 @@ export class MembershipSyncService
           const room = await this.communityRoomRepo.findOne({
             where: { sale_address: sale },
           });
-          ready = roomConfirmedCreated(token) && !room?.deleted;
+          ready = isConfirmedRoom(token) && !room?.deleted;
           roomReady.set(sale, ready);
+          if (removalNeedsNoPublish(token)) {
+            noGroup.add(sale);
+          }
           rooms.set(sale, room ?? null);
           groupIds.set(
             sale,
@@ -826,6 +849,9 @@ export class MembershipSyncService
           );
         }
         if (!ready) {
+          if (row.relay_state === 'pending_remove' && noGroup.has(sale)) {
+            await this.markRemovedUnpublished(row);
+          }
           continue;
         }
         const groupId = groupIds.get(sale) as string;
@@ -865,12 +891,14 @@ export class MembershipSyncService
    */
   private async handleDeletedRoom(saleAddress: string): Promise<void> {
     const groupId = await this.resolveGroupId(saleAddress);
-    await this.enqueue(
-      deleteGroup(groupId),
-      groupId,
-      saleAddress,
-      'community-deleted',
-    );
+    if (groupId) {
+      await this.enqueue(
+        deleteGroup(groupId),
+        groupId,
+        saleAddress,
+        'community-deleted',
+      );
+    }
 
     // Mark all non-terminal rows removed (single bulk update; no per-member 9001).
     const rows = await this.membershipRepo.find({
@@ -889,17 +917,19 @@ export class MembershipSyncService
       await this.recordAccess(row, false, 'room_deleted');
     }
     this.logger.log(
-      `community ${saleAddress} deleted: enqueued 9008 and removed ${rows.length} membership row(s)`,
+      `community ${saleAddress} deleted: removed ${rows.length} membership row(s)`,
     );
   }
 
   // ── helpers ─────────────────────────────────────────────────────────────────
 
   /** Resolve the NIP-29 group id for a sale (D3: `nostr_group_id ?? sale_address`). */
-  private async resolveGroupId(saleAddress: string): Promise<string> {
+  private async resolveGroupId(saleAddress: string): Promise<string | null> {
     const token = await this.tokenRepo.findOne({
+      select: { nostr_group_id: true, nostr_room_state: true, room_id: true },
       where: { sale_address: saleAddress },
     });
+    if (!isConfirmedRoom(token)) return null;
     return groupIdFor({
       sale_address: saleAddress,
       nostr_group_id: token?.nostr_group_id,

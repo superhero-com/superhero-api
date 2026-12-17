@@ -1,3 +1,5 @@
+jest.mock('./confirm-membership', () => ({ confirmMembership: jest.fn() }));
+import { confirmMembership } from './confirm-membership';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Repository } from 'typeorm';
@@ -5,8 +7,8 @@ import { Queue } from 'bull';
 import {
   MEMBERSHIP_SYNC_SCAN_JOB,
   MembershipSyncService,
-  roomConfirmedCreated,
 } from './membership-sync.service';
+import { isConfirmedRoom } from '../enums/nostr-room-state.enum';
 import { CommunityRoom } from '../entities/community-room.entity';
 import { RoomMembership } from '../entities/room-membership.entity';
 import { Token } from '@/tokens/entities/token.entity';
@@ -160,7 +162,6 @@ function setup(
       reconcileIntervalSec: 600,
     } as any,
     relay as unknown as RelayWriter,
-    undefined, // groupMissing (optional)
     membershipAccess as any, // access-transition ledger (sole push emitter)
   );
 
@@ -352,6 +353,7 @@ describe('MembershipSyncService — ACK-driven relay_state flips (§6.3)', () =>
   it('9000 ACK → relay_state="added" + last_published_at + emits added', async () => {
     const row = makeMembership({ relay_state: 'pending_add' });
     const h = setup({ membership: row });
+    jest.mocked(confirmMembership).mockResolvedValueOnce(true);
 
     await h.service.onPublishAck({
       saleAddress: SALE,
@@ -360,19 +362,26 @@ describe('MembershipSyncService — ACK-driven relay_state flips (§6.3)', () =>
       ok: true,
     });
 
-    expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: row.id },
-      expect.objectContaining({
-        relay_state: 'added',
-        last_published_at: expect.any(Date),
-      }),
-    );
+    expect(confirmMembership).toHaveBeenCalledWith(h.membershipRepo, row, null);
     // The push is emitted by the access-transition ledger, not applyAck directly.
     expect(h.membershipAccess.recordAccessTransition).toHaveBeenCalledWith(
       row,
       true,
       'access_gained',
     );
+  });
+
+  it('does not grant access when a late add ACK loses its ownership check', async () => {
+    const row = makeMembership();
+    const h = setup({ membership: row });
+    jest.mocked(confirmMembership).mockResolvedValueOnce(false);
+    await h.service.onPublishAck({
+      saleAddress: SALE,
+      pubkey: PUBKEY,
+      kind: 9000,
+      ok: true,
+    });
+    expect(h.membershipAccess.recordAccessTransition).not.toHaveBeenCalled();
   });
 
   it('9001 ACK → relay_state="removed" + emits removed', async () => {
@@ -387,7 +396,13 @@ describe('MembershipSyncService — ACK-driven relay_state flips (§6.3)', () =>
     });
 
     expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: row.id },
+      {
+        id: row.id,
+        member_pubkey: PUBKEY,
+        eligible: row.eligible,
+        role: row.role,
+        relay_state: row.relay_state,
+      },
       expect.objectContaining({ relay_state: 'removed' }),
     );
     // Access loss folds into the ledger (which arms the debounced revoke).
@@ -670,6 +685,10 @@ describe('MembershipSyncService — stale 9001 ACK on a row that keeps its seat'
     const row = makeMembership({ relay_state: 'added' });
     const h = setup({ room: makeRoom(), membership: row });
     h.membershipRepo.update.mockResolvedValueOnce({ affected: 0 } as any);
+    h.membershipRepo.findOne = jest
+      .fn()
+      .mockResolvedValueOnce(row)
+      .mockResolvedValueOnce({ ...row, member_pubkey: 'b'.repeat(64) });
 
     await staleRemoveAck(h);
 
@@ -690,7 +709,13 @@ describe('MembershipSyncService — stale 9001 ACK on a row that keeps its seat'
     });
 
     expect(h.membershipRepo.update).toHaveBeenCalledWith(
-      { id: row.id },
+      {
+        id: row.id,
+        member_pubkey: PUBKEY,
+        eligible: row.eligible,
+        role: row.role,
+        relay_state: row.relay_state,
+      },
       expect.objectContaining({ relay_state: 'removed' }),
     );
     expect(h.queue.add).not.toHaveBeenCalled();
@@ -742,6 +767,18 @@ describe('MembershipSyncService — community deletion → 9008 (§4.7, terminal
       'room_deleted',
     );
   });
+
+  it.each(['blocked', 'pending', 'failed'] as const)(
+    'skips 9008 in a %s room',
+    async (state) => {
+      const h = setup({
+        room: makeRoom({ deleted: true }),
+        token: makeToken({ nostr_room_state: state }),
+      });
+      await h.service.onCommunityUpserted({ saleAddress: SALE });
+      expect(h.queue.add).not.toHaveBeenCalled();
+    },
+  );
 
   it('non-deleted community upsert → no delete-group enqueued', async () => {
     const h = setup({ room: makeRoom({ deleted: false }) });
@@ -994,6 +1031,180 @@ describe('MembershipSyncService — scan predicate + idempotency', () => {
   });
 });
 
+describe('MembershipSyncService — rooms whose group is not ours yet', () => {
+  it('holds a pending_add until tgr.room.created, then publishes it', async () => {
+    const row = makeMembership({ relay_state: 'pending_add' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'pending', room_id: null }),
+    });
+
+    expect(await h.service.publishForRow(row)).toBe(false);
+    expect(h.queue.add).not.toHaveBeenCalled();
+
+    h.tokenRepo.findOne.mockResolvedValue(
+      makeToken({ nostr_room_state: 'created', room_id: SALE }),
+    );
+    h.membershipRepo.createQueryBuilder = jest
+      .fn()
+      .mockReturnValue(queryBuilderReturning([[row]]));
+    await h.service.onRoomCreated({ saleAddress: SALE });
+
+    expect(h.queue.add.mock.calls.map((c) => c[0].template.kind)).toEqual([
+      NIP29_KIND.PUT_USER,
+    ]);
+  });
+
+  it('restores eligible added members and moderators without resetting access or bypassing holds', async () => {
+    const row = makeMembership({
+      relay_state: 'added',
+      access_state: 'granted',
+    });
+    const h = setup({ room: makeRoom({ muted: ['muted'] }), membership: row });
+    const qb = queryBuilderReturning([
+      [
+        row,
+        makeMembership({
+          id: 2,
+          relay_state: 'added',
+          eligible: false,
+          role: 'admin',
+        }),
+        makeMembership({ id: 3, relay_state: 'added', eligible: false }),
+        makeMembership({
+          id: 4,
+          relay_state: 'added',
+          member_address: 'muted',
+        }),
+        makeMembership({
+          id: 5,
+          relay_state: 'pending_remove',
+          held_until_height: 123,
+        }),
+      ],
+    ]);
+    h.membershipRepo.createQueryBuilder.mockReturnValue(qb);
+    await h.service.onRoomCreated({ saleAddress: SALE });
+    expect(qb.andWhere).toHaveBeenCalledWith(expect.any(String), {
+      states: expect.arrayContaining(['added']),
+    });
+    expect(h.queue.add.mock.calls.map(([job]) => job.template.tags[1])).toEqual(
+      [
+        ['p', PUBKEY],
+        ['p', PUBKEY, 'admin'],
+      ],
+    );
+    await h.service.onPublishAck({
+      saleAddress: SALE,
+      pubkey: PUBKEY,
+      kind: 9000,
+      ok: true,
+    });
+    expect(h.membershipRepo.update).not.toHaveBeenCalled();
+    expect(h.membershipAccess.recordAccessTransition).not.toHaveBeenCalled();
+  });
+
+  it('never adds a member to a blocked room', async () => {
+    const row = makeMembership({ relay_state: 'pending_add' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'blocked' }),
+    });
+
+    expect(await h.service.publishForRow(row)).toBe(false);
+    expect(h.queue.add).not.toHaveBeenCalled();
+    expect(h.membershipRepo.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['blocked', { nostr_room_state: 'blocked' }],
+    ['never created', { nostr_room_state: 'pending', room_id: null }],
+    ['failed before it was created', { nostr_room_state: 'failed' }],
+    ['not requested yet', { nostr_room_state: 'none', room_id: null }],
+  ] as const)(
+    'marks a pending_remove removed without a 9001 when the room is %s',
+    async (_label, token) => {
+      const row = makeMembership({ relay_state: 'pending_remove' });
+      const h = setup({ room: makeRoom(), token: makeToken(token) });
+
+      expect(await h.service.publishForRow(row)).toBe(false);
+
+      expect(h.queue.add).not.toHaveBeenCalled();
+      expect(h.membershipRepo.update).toHaveBeenCalledWith(
+        { id: row.id, relay_state: 'pending_remove' },
+        { relay_state: 'removed' },
+      );
+      expect(h.membershipAccess.recordAccessTransition).toHaveBeenCalledWith(
+        row,
+        false,
+        'eligibility_lost',
+      );
+    },
+  );
+
+  it.each(['pending', 'failed'] as const)(
+    'holds a pending_remove in a %s room that went missing until its re-create',
+    async (nostr_room_state) => {
+      const row = makeMembership({ relay_state: 'pending_remove' });
+      const h = setup({
+        room: makeRoom(),
+        token: makeToken({
+          nostr_room_state,
+          room_id: null,
+          nostr_room_created_at: new Date(),
+        }),
+      });
+
+      expect(await h.service.publishForRow(row)).toBe(false);
+
+      expect(h.queue.add).not.toHaveBeenCalled();
+      expect(h.membershipRepo.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('records the loss once when another path already settled the row', async () => {
+    const row = makeMembership({ relay_state: 'pending_remove' });
+    const h = setup({
+      room: makeRoom(),
+      token: makeToken({ nostr_room_state: 'blocked' }),
+    });
+    h.membershipRepo.update.mockResolvedValue({ affected: 0 } as any);
+
+    await h.service.publishForRow(row);
+
+    expect(h.membershipAccess.recordAccessTransition).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['blocked', { nostr_room_state: 'blocked' }],
+    ['never created', { nostr_room_state: 'pending', room_id: null }],
+  ] as const)(
+    'scan settles removals in a %s room and skips its adds',
+    async (_label, token) => {
+      const add = makeMembership({ id: 1, relay_state: 'pending_add' });
+      const remove = makeMembership({
+        id: 2,
+        member_address: 'ak_other',
+        member_pubkey: 'b'.repeat(64),
+        relay_state: 'pending_remove',
+      });
+      const h = setup({ room: makeRoom(), token: makeToken(token) });
+      h.membershipRepo.createQueryBuilder = jest
+        .fn()
+        .mockReturnValue(queryBuilderReturning([[add, remove]]));
+
+      expect(await h.service.scanAndPublishPending()).toBe(0);
+
+      expect(h.queue.add).not.toHaveBeenCalled();
+      expect(h.membershipRepo.update).toHaveBeenCalledTimes(1);
+      expect(h.membershipRepo.update).toHaveBeenCalledWith(
+        { id: remove.id, relay_state: 'pending_remove' },
+        { relay_state: 'removed' },
+      );
+    },
+  );
+});
+
 describe('MembershipSyncService — onModuleInit relay gate', () => {
   it('relay NOT configured → does NOT register the periodic scan interval', () => {
     const h = setup(); // no relay creds on the injected config → dormant
@@ -1019,9 +1230,9 @@ describe('MembershipSyncService — onModuleInit relay gate', () => {
   });
 });
 
-describe('roomConfirmedCreated (room_id is the durable created-marker)', () => {
+describe('isConfirmedRoom (room_id is the durable created-marker)', () => {
   it('true when nostr_room_state === "created"', () => {
-    expect(roomConfirmedCreated({ nostr_room_state: 'created' })).toBe(true);
+    expect(isConfirmedRoom({ nostr_room_state: 'created' })).toBe(true);
   });
 
   it('true when room_id is set even if nostr_room_state was reset to "none"', () => {
@@ -1029,15 +1240,21 @@ describe('roomConfirmedCreated (room_id is the durable created-marker)', () => {
     // the relay), but a re-index / schema synchronize reset nostr_room_state back
     // to the default. The member must still be publishable.
     expect(
-      roomConfirmedCreated({ nostr_room_state: 'none', room_id: 'ct_abc' }),
+      isConfirmedRoom({ nostr_room_state: 'none', room_id: 'ct_abc' }),
     ).toBe(true);
   });
 
   it('false when neither signal is present (room not created yet)', () => {
+    expect(isConfirmedRoom({ nostr_room_state: 'none', room_id: null })).toBe(
+      false,
+    );
+    expect(isConfirmedRoom({ nostr_room_state: 'pending' })).toBe(false);
+    expect(isConfirmedRoom(null)).toBe(false);
+  });
+
+  it('false for a blocked room, whatever its room_id says', () => {
     expect(
-      roomConfirmedCreated({ nostr_room_state: 'none', room_id: null }),
+      isConfirmedRoom({ nostr_room_state: 'blocked', room_id: 'ct_abc' }),
     ).toBe(false);
-    expect(roomConfirmedCreated({ nostr_room_state: 'pending' })).toBe(false);
-    expect(roomConfirmedCreated(null)).toBe(false);
   });
 });

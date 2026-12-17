@@ -19,5 +19,7 @@ export interface PublishNip29Job {
     saleAddress?: string;
     /** Human reason this publish was enqueued (logging only). */
     reason?: string;
+    /** Retry the initial holder seed only after the room is verified. */
+    reseed?: boolean;
   };
 }

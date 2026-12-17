@@ -25,10 +25,12 @@ const build = () => {
     findOne: jest.fn().mockResolvedValue({ tip_height: 1000 }),
   };
   const holdersQueue = {
+    name: 'sync-token-holders',
     clean: jest.fn().mockResolvedValue([]),
     empty: jest.fn().mockResolvedValue(undefined),
   };
   const infoQueue = {
+    name: 'pull-token-price',
     clean: jest.fn().mockResolvedValue([]),
     empty: jest.fn().mockResolvedValue(undefined),
     addBulk: jest.fn().mockResolvedValue([]),
@@ -202,15 +204,21 @@ describe('FastPullTokensService.fastPullTokens', () => {
       jobs.map((job) => job.data.saleAddress),
     );
 
-  // Delayed jobs go with their data first: empty() alone would keep their
-  // job ids taken.
+  // Delayed and failed jobs go with their data first: empty() alone would
+  // keep their job ids taken.
   const expectQueuesEmptiedBeforeReplay = () => {
     const replayStart = (fetchJson as jest.Mock).mock.invocationCallOrder[0];
     for (const { clean, empty } of [deps.holdersQueue, deps.infoQueue]) {
-      expect(clean.mock.calls).toEqual([[0, 'delayed']]);
+      expect(clean.mock.calls).toEqual([
+        [0, 'delayed'],
+        [0, 'failed'],
+      ]);
       expect(clean.mock.invocationCallOrder[0]).toBeLessThan(
         empty.mock.invocationCallOrder[0],
       );
+      for (const order of clean.mock.invocationCallOrder) {
+        expect(order).toBeLessThan(replayStart);
+      }
       expect(empty.mock.invocationCallOrder[0]).toBeLessThan(replayStart);
     }
   };
@@ -633,15 +641,27 @@ describe('FastPullTokensService.fastPullTokens', () => {
       expect(deps.infoQueue.addBulk).toHaveBeenCalledWith([
         {
           data: { saleAddress: 'ct_touched' },
-          opts: { jobId: 'pullTokenInfo-ct_touched', removeOnComplete: true },
+          opts: {
+            jobId: 'pullTokenInfo-ct_touched',
+            removeOnComplete: true,
+            removeOnFail: true,
+          },
         },
         {
           data: { saleAddress: 'ct_new' },
-          opts: { jobId: 'pullTokenInfo-ct_new', removeOnComplete: true },
+          opts: {
+            jobId: 'pullTokenInfo-ct_new',
+            removeOnComplete: true,
+            removeOnFail: true,
+          },
         },
         {
           data: { saleAddress: 'ct_changed' },
-          opts: { jobId: 'pullTokenInfo-ct_changed', removeOnComplete: true },
+          opts: {
+            jobId: 'pullTokenInfo-ct_changed',
+            removeOnComplete: true,
+            removeOnFail: true,
+          },
         },
       ]);
       // Queued after the replay, so its marks are included.
@@ -993,6 +1013,24 @@ describe('FastPullTokensService.fastPullTokens', () => {
 
     await run('full');
 
+    expect(
+      deps.tokensService.createTokenFromRawTransaction,
+    ).toHaveBeenCalledTimes(3);
+  });
+
+  it('logs a failed-job cleanup that fails, and still re-reads every token', async () => {
+    deps.infoQueue.clean.mockImplementation(async (_grace, status) => {
+      if (status === 'failed') throw new Error('redis down');
+      return [];
+    });
+
+    await run('full');
+
+    expect(warnLog).toHaveBeenCalledWith(
+      'FastPullTokensService: failed to clean the failed jobs of pull-token-price: redis down',
+    );
+    expect(errorLog).not.toHaveBeenCalled();
+    expect(deps.infoQueue.empty).toHaveBeenCalled();
     expect(
       deps.tokensService.createTokenFromRawTransaction,
     ).toHaveBeenCalledTimes(3);

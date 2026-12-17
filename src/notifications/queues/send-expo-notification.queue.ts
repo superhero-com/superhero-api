@@ -1,7 +1,13 @@
 import { InjectQueue, Process, Processor } from '@nestjs/bull';
 import { Inject, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
 import { Job, Queue } from 'bull';
+import { Repository } from 'typeorm';
+import { Token } from '@/tokens/entities/token.entity';
+import { findConfirmedNotificationRoom } from '@/token-gated-rooms/notifications/notification-room';
+import { RoomMembershipNotification } from '@/token-gated-rooms/notifications/room-membership.notification';
+import { RoomMessageNotification } from '@/token-gated-rooms/notifications/room-message.notification';
 import { ExpoPushClient, ExpoPushMessage } from '../expo/expo-push.client';
 import { DeviceService } from '../services/device.service';
 import { NotificationRedisService } from '../services/notification-redis.service';
@@ -38,6 +44,8 @@ export class SendExpoNotificationQueue {
     private readonly config: ConfigType<typeof notificationsConfig>,
     @InjectQueue(EXPO_RECEIPT_QUEUE)
     private readonly receiptQueue: Queue<ReceiptJob>,
+    @InjectRepository(Token)
+    private readonly tokenRepo: Repository<Token>,
   ) {}
 
   @Process({ concurrency: 5 })
@@ -81,6 +89,22 @@ export class SendExpoNotificationQueue {
 
     if (messages.length === 0) {
       return;
+    }
+
+    const payload = content.data;
+    if (
+      payload?.type === RoomMessageNotification.META.type ||
+      (payload?.type === RoomMembershipNotification.META.type &&
+        payload.change === 'added')
+    ) {
+      const { saleAddress } = payload;
+      if (
+        typeof saleAddress !== 'string' ||
+        !saleAddress ||
+        !(await findConfirmedNotificationRoom(this.tokenRepo, saleAddress))
+      ) {
+        return;
+      }
     }
 
     const tickets = await this.expo.sendPushNotificationsAsync(messages);

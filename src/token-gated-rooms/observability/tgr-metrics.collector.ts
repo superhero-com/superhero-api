@@ -50,11 +50,13 @@ export interface RoomStateDistribution {
   created: number;
   failed: number;
   deleted: number;
+  blocked: number;
 }
 
 /** Thresholds used by the alert evaluator (resolved from env by the service). */
 export interface ResolvedThresholds {
   failedRoomRatio: number;
+  blockedRooms: number;
   driftRatio: number;
   reconcileStaleSeconds: number;
   relayDownAlertSeconds: number;
@@ -66,6 +68,7 @@ export interface ResolvedThresholds {
 /** Inputs to {@link evaluateAlerts} — already-computed gauge numbers. */
 export interface AlertInputs {
   roomFailed: number;
+  roomBlocked: number;
   roomTotal: number;
   driftCount: number;
   membershipTotal: number;
@@ -145,6 +148,17 @@ export function evaluateAlerts(
       severity: failedRatio > t.failedRoomRatio * 2 ? 'critical' : 'warning',
       value: Number(failedRatio.toFixed(4)),
       threshold: t.failedRoomRatio,
+    });
+  }
+
+  // blocked_rooms — warning: blocked rooms leave failed_room_ratio, and one is a
+  // squat or a burned id. The count persists, so critical would pin the status.
+  if (input.roomBlocked > t.blockedRooms) {
+    alerts.push({
+      rule: TGR_ALERT_RULES.BLOCKED_ROOMS,
+      severity: 'warning',
+      value: input.roomBlocked,
+      threshold: t.blockedRooms,
     });
   }
 
@@ -304,6 +318,7 @@ export function formatMetricsLogLine(report: TgrMetricsReport): string {
     `room_created=${report.roomState.created}`,
     `room_failed=${report.roomState.failed}`,
     `room_deleted=${report.roomState.deleted}`,
+    `room_blocked=${report.roomState.blocked}`,
     `drift_count=${report.drift.count}`,
     `drift_ratio=${report.drift.ratio}`,
     `reconcile_max_age_s=${report.reconcile.maxAgeSeconds}`,

@@ -18,12 +18,26 @@ import { IPriceDto } from '../dto/price.dto';
 // row yet, so it sorts last, not first, under `rank ASC`.
 export const UNRANKED_TOKEN_RANK = 2147483647;
 
+// Raw `token.*` selects ignore `select: false`.
+export function withoutHolderSyncColumns<T extends object>(row: T) {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { holder_trade_version, holder_repair_id, ...rest } = row as T &
+    Partial<Pick<Token, 'holder_trade_version' | 'holder_repair_id'>>;
+  return rest;
+}
+
 // Backs the home feed's token-creation source (`unlisted = false ORDER BY
 // created_at DESC`), which previously had no covering index on this table.
 @Index('IDX_TOKEN_UNLISTED_CREATED_AT', ['unlisted', 'created_at'])
 // Expression index on UPPER(symbol) for trend-mention lookups; TypeORM can't
 // declare it, so migration 1718900000039 creates it.
 @Index('IDX_TOKEN_UPPER_SYMBOL', { synchronize: false })
+@Index('idx_token_pending_holder_repair', ['sale_address'], {
+  where: 'holder_repair_id IS NOT NULL',
+})
+@Index('idx_token_room_holder_scan', ['sale_address'], {
+  where: 'has_nostr_room AND holder_repair_id IS NULL',
+})
 @Entity({ name: 'token' })
 export class Token {
   @PrimaryColumn()
@@ -59,6 +73,12 @@ export class Token {
     default: 0,
   })
   holders_count: number;
+
+  @Column({ type: 'bigint', default: 0, select: false })
+  holder_trade_version: string;
+
+  @Column({ type: 'uuid', nullable: true, select: false })
+  holder_repair_id: string | null;
 
   @Index()
   @Column({
@@ -239,8 +259,9 @@ export class Token {
    * `nostr_room_state` machine (plan §4.7):
    *   none → pending → created; pending → failed; failed → pending (retry, capped
    *   backoff); pending stale >24h w/o ACK → re-publish (stays pending); relay
-   *   `"Group already exists"` → created; community deleted → deleted (TERMINAL,
-   *   relay blocks recreate of a 9008-deleted id).
+   *   `"Group already exists"` for our own group → created; a group that can never
+   *   be ours → blocked (until ops clears it); community deleted → deleted
+   *   (TERMINAL, relay blocks recreate of a 9008-deleted id).
    * Transition enforcement is Task 09 — see
    * `@/token-gated-rooms/enums/nostr-room-state.enum`.
    */
@@ -256,8 +277,8 @@ export class Token {
 
   /**
    * The NIP-29 group id (= `sale_address`) once the room is CONFIRMED created on
-   * the relay; NULL = no room yet. Source of truth for the provisioning cron
-   * (`room_id IS NULL` ⟺ not yet created). Set on the `9007` ok ACK
+   * the relay; NULL = no room yet, or a `blocked` one. The provisioning cron
+   * selects `room_id IS NULL` minus `blocked`. Set on the `9007` ok ACK
    * (`RoomBackfillService.onPublishAck`), the same place `has_nostr_room`/
    * `nostr_room_created_at` are stamped. Indexed (partial, `WHERE room_id IS NULL`)
    * for the roomless-token selection.

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThanOrEqual, Repository } from 'typeorm';
+import { IsNull, LessThanOrEqual, Repository } from 'typeorm';
 import tgrConfig from '../config/tgr.config';
 import { RoomMembership } from '../entities/room-membership.entity';
 import { RoomMembershipEvent } from '../entities/room-membership-event.entity';
@@ -153,8 +153,14 @@ export class MembershipAccessService {
     if (row.pending_revoke_since) {
       return; // already armed — keep the earliest arm time
     }
+    // A rebuy may already have requeued the add. The finalizer cancels the
+    // revoke if that add lands within the grace window.
     await this.membershipRepo.update(
-      { id: row.id },
+      {
+        id: row.id,
+        access_state: 'granted',
+        pending_revoke_since: IsNull(),
+      },
       {
         pending_revoke_since: new Date(),
         pending_revoke_reason: reason || 'access_lost',
@@ -185,14 +191,18 @@ export class MembershipAccessService {
     let cancelled = 0;
     for (const row of due) {
       try {
+        const observed = {
+          id: row.id,
+          access_state: row.access_state,
+          relay_state: row.relay_state,
+          pending_revoke_since: row.pending_revoke_since,
+        };
         if (row.relay_state === 'added' || row.access_state !== 'granted') {
-          // Re-added during the grace window, or already resolved elsewhere —
-          // clear the arm silently.
-          await this.membershipRepo.update(
-            { id: row.id },
-            { pending_revoke_since: null, pending_revoke_reason: null },
-          );
-          if (row.relay_state === 'added') {
+          const { affected } = await this.membershipRepo.update(observed, {
+            pending_revoke_since: null,
+            pending_revoke_reason: null,
+          });
+          if (affected && row.relay_state === 'added') {
             cancelled += 1;
           }
           continue;
@@ -200,17 +210,12 @@ export class MembershipAccessService {
 
         const reason = row.pending_revoke_reason || 'access_lost';
         const now = new Date();
-        // Atomic compare-and-set (mirror the grant path): only flip a still-`granted`
-        // row so overlapping finalizer runs can't emit two `access_revoked` rows/pushes.
-        const result = await this.membershipRepo.update(
-          { id: row.id, access_state: 'granted' },
-          {
-            access_state: 'none',
-            access_changed_at: now,
-            pending_revoke_since: null,
-            pending_revoke_reason: null,
-          },
-        );
+        const result = await this.membershipRepo.update(observed, {
+          access_state: 'none',
+          access_changed_at: now,
+          pending_revoke_since: null,
+          pending_revoke_reason: null,
+        });
         if (!result.affected) {
           continue; // lost the race — already resolved elsewhere
         }

@@ -15,6 +15,7 @@ import { ReorgEvictionService } from '../services/reorg-eviction.service';
 import { CommunityRoomStateSyncService } from './community-room-state-sync.service';
 import { CommunityRoomStatePlugin } from './community-room-state.plugin';
 import { PublishNip29Module } from '../queues/publish-nip29.module';
+import { RoomEligibilityModule } from '../room-eligibility.module';
 
 /**
  * Community-room state indexer module (Task 04, MAIN process).
@@ -43,6 +44,7 @@ import { PublishNip29Module } from '../queues/publish-nip29.module';
     ]),
     AeModule,
     PublishNip29Module,
+    RoomEligibilityModule,
   ],
   providers: [
     RoomStateService,

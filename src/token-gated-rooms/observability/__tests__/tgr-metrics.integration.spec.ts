@@ -170,6 +170,41 @@ d('TGR metrics surface (integration)', () => {
     expect(report.alerts.some((a) => a.rule === 'stale_reconcile')).toBe(false);
   });
 
+  it('excludes blocked memberships from alerts and both sides of drift, preserving raw counts', async () => {
+    await tokenRepo.save(makeTokenRow('blocked', 'blocked'));
+    await membershipRepo.save([
+      makeMembershipRow('blocked', 'ak_a', 'pending_add', null),
+      makeMembershipRow('blocked', 'ak_b', 'pending_remove', new Date(0)),
+    ]);
+
+    const blocked = await service.collect();
+    expect(blocked.drift).toEqual({ count: 0, ratio: 0, membershipTotal: 0 });
+    expect(blocked.reconcile).toEqual({ staleCount: 0, maxAgeSeconds: 0 });
+    expect(blocked.alerts.map((alert) => alert.rule)).toEqual([
+      'blocked_rooms',
+    ]);
+
+    await tokenRepo.save(makeTokenRow('owned', 'created'));
+    const recent = new Date();
+    await membershipRepo.save([
+      makeMembershipRow('owned', 'ak_a', 'pending_add', recent),
+      makeMembershipRow('owned', 'ak_b', 'added', recent),
+      makeMembershipRow('owned', 'ak_c', 'removed', recent),
+      makeMembershipRow('owned', 'ak_d', 'added', recent),
+    ]);
+    const mixed = await service.collect();
+    expect(mixed.relayState).toEqual({
+      pending_add: 2,
+      added: 2,
+      pending_remove: 1,
+      removed: 1,
+    });
+    expect(mixed.drift).toEqual({ count: 1, ratio: 0.25, membershipTotal: 4 });
+    expect(mixed.reconcile.staleCount).toBe(0);
+    expect(mixed.reconcile.maxAgeSeconds).toBeLessThan(60);
+    expect(mixed.alerts.map((alert) => alert.rule)).toContain('drift_ratio');
+  });
+
   it('a stale last_reconciled_at fires the stale_reconcile alert', async () => {
     const old = new Date(Date.now() - 90_000 * 1000); // ~25h ago
     await tokenRepo.save([tokenRepo.create(makeTokenRow('ct_s', 'created'))]);

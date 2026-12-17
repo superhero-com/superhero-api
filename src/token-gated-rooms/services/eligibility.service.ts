@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { ConfigType } from '@nestjs/config';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { BigNumber } from 'bignumber.js';
 import { CommunityRoom } from '../entities/community-room.entity';
 import {
@@ -18,6 +18,8 @@ import {
   TGR_COMMUNITY_UPSERTED,
   TGR_ELIGIBILITY_CHANGED,
   TGR_LINK_CHANGED,
+  TGR_ROOM_CREATED,
+  TgrRoomCreatedPayload,
   TgrBalanceChangedPayload,
   TgrCommunityUpsertedPayload,
   TgrEligibilityChangedPayload,
@@ -153,6 +155,12 @@ export class EligibilityService {
     }
   }
 
+  @OnEvent(TGR_ROOM_CREATED, { async: true, promisify: true })
+  async onRoomCreated(payload: TgrRoomCreatedPayload): Promise<void> {
+    // The initial holder seed may have been interrupted while creation was pending.
+    if (payload?.reseed) await this.onCommunityUpserted(payload);
+  }
+
   /**
    * A community-room desired-state row was created/updated (Task 04). Its
    * `min_token_threshold`, `moderators`, `muted`, or `deleted` may have changed →
@@ -163,7 +171,7 @@ export class EligibilityService {
     payload: TgrCommunityUpsertedPayload,
   ): Promise<void> {
     const saleAddress = payload?.saleAddress;
-    if (!saleAddress) {
+    if (!saleAddress || payload.membershipRecomputed) {
       return;
     }
     try {
@@ -291,8 +299,17 @@ export class EligibilityService {
    *
    * MAIN-process bootstrap/seed path; consumed by `onCommunityUpserted`.
    */
-  async recomputeRoomFromHolders(saleAddress: string): Promise<number> {
-    const room = await this.communityRoomRepo.findOne({
+  async recomputeRoomFromHolders(
+    saleAddress: string,
+    manager?: EntityManager,
+  ): Promise<number> {
+    const rooms =
+      manager?.getRepository(CommunityRoom) ?? this.communityRoomRepo;
+    const balances =
+      manager?.getRepository(TokenBalance) ?? this.tokenBalanceRepo;
+    const memberships =
+      manager?.getRepository(RoomMembership) ?? this.membershipRepo;
+    const room = await rooms.findOne({
       where: { sale_address: saleAddress },
     });
     if (!room) {
@@ -303,7 +320,7 @@ export class EligibilityService {
 
     // 1) All holders of the room's AEX9 token — load balances ONCE into a map so
     //    the per-member recompute below never re-reads token_balance (perf).
-    const holders = await this.tokenBalanceRepo.find({
+    const holders = await balances.find({
       where: { token_address: room.token_address },
       select: { holder_address: true, balance: true },
     });
@@ -319,7 +336,7 @@ export class EligibilityService {
     // 2) Existing membership rows (handle drops / mutes / unlinks on re-run) —
     //    load FULL rows ONCE into a map so the recompute passes them as `existing`
     //    instead of re-reading per member.
-    const existingRows = await this.membershipRepo.find({
+    const existingRows = await memberships.find({
       where: { sale_address: saleAddress },
     });
     const membershipByAddress = new Map<string, RoomMembership>();
@@ -335,9 +352,9 @@ export class EligibilityService {
 
     // 4) Batch-resolve pubkeys for the WHOLE room roster in one IN(...) read
     //    instead of one findOne per member (identity.getPubkeyForAddress).
-    const pubkeyByAddress = await this.identity.getPubkeysForAddresses([
-      ...addresses,
-    ]);
+    const pubkeyByAddress = manager
+      ? await this.identity.getPubkeysForAddresses([...addresses], manager)
+      : await this.identity.getPubkeysForAddresses([...addresses]);
 
     let flips = 0;
     for (const address of addresses) {
@@ -349,6 +366,7 @@ export class EligibilityService {
         membershipByAddress.get(address) ?? null,
         balanceByAddress.get(address) ?? new BigNumber(0),
         pubkeyByAddress.get(address) ?? null,
+        manager,
       );
       if (flipped) {
         flips += 1;
@@ -373,6 +391,7 @@ export class EligibilityService {
     existing?: RoomMembership | null,
     balanceRaw?: BigNumber.Value | null,
     pubkeyOverride?: string | null,
+    manager?: EntityManager,
   ): Promise<boolean> {
     // `existing === undefined` ⇒ not provided, load it. `existing === null` ⇒ the
     // caller already loaded the full room roster and this member has NO row (the
@@ -474,6 +493,7 @@ export class EligibilityService {
       memberPubkey,
       relayState,
       existing: current,
+      manager,
     });
 
     // Notify membership-sync (Task 10) whenever there is something to publish, not
@@ -486,11 +506,40 @@ export class EligibilityService {
     // concurrent IdentityService link handler may already have written).
     const publishableAdd =
       eligible && !!memberPubkey && relayState === 'pending_add';
-    if (flipped || publishableAdd) {
+    if (!manager && (flipped || publishableAdd)) {
       this.emitEligibilityChanged(room.sale_address, memberAddress, eligible);
     }
 
     return flipped;
+  }
+
+  async restoreRemovedMember(row: RoomMembership): Promise<boolean> {
+    const relayState = this.nextRelayState(
+      row.eligible,
+      !!row.member_pubkey,
+      row.role,
+      {
+        prevState: row.relay_state,
+      },
+    );
+    if (
+      row.relay_state !== 'removed' ||
+      !row.member_pubkey ||
+      relayState !== 'pending_add'
+    ) {
+      return false;
+    }
+    const { affected } = await this.membershipRepo.update(
+      {
+        id: row.id,
+        eligible: row.eligible,
+        member_pubkey: row.member_pubkey,
+        role: row.role,
+        relay_state: row.relay_state,
+      },
+      { relay_state: relayState },
+    );
+    return !!affected;
   }
 
   // ── desired-state transitions (req §5) ─────────────────────────────────────
@@ -557,6 +606,7 @@ export class EligibilityService {
     memberPubkey: string | null;
     relayState: RoomMembershipRelayState;
     existing?: RoomMembership | null;
+    manager?: EntityManager;
   }): Promise<void> {
     const {
       saleAddress,
@@ -566,6 +616,7 @@ export class EligibilityService {
       memberPubkey,
       relayState,
       existing,
+      manager,
     } = args;
 
     if (existing) {
@@ -575,11 +626,14 @@ export class EligibilityService {
         { id: existing.id },
         memberPubkey ?? null,
         { eligible, role, relay_state: relayState },
+        manager,
       );
       return;
     }
 
-    await this.membershipRepo.insert({
+    const memberships =
+      manager?.getRepository(RoomMembership) ?? this.membershipRepo;
+    await memberships.insert({
       sale_address: saleAddress,
       member_address: memberAddress,
       eligible,

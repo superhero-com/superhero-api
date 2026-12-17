@@ -42,7 +42,8 @@ export const MANAGEMENT_CHANGED_EVENTS = new Set<string>([
  *
  *  - **community-created**: a BCL `create_community` tx on the factory. Detected
  *    via `LIVE_TX_EVENT` (approach (b) — no change to the BCL plugin): on match,
- *    resolve the `Token` by `sale_address` then `readAndUpsertRoomState`.
+ *    resolve the `Token` by `create_tx_hash` and, once it has its aex9 address,
+ *    `readAndUpsertRoomState`.
  *  - **management-changed**: a `CommunityManagement` contract call whose decoded
  *    log contains one of `MANAGEMENT_CHANGED_EVENTS`. The management address is
  *    NOT in the BCL filter, so we keep a refreshed allowlist of all known
@@ -186,9 +187,11 @@ export class CommunityRoomStatePlugin
    * The newly-created token's `sale_address` is NOT on the call tx (the call
    * targets the factory `contract_id`); the BCL plugin creates the `Token` from
    * the same tx and stamps `create_tx_hash = tx.hash`. We resolve by that hash.
-   * If the BCL plugin hasn't landed the row yet (it processes the same live tx
-   * asynchronously), the resumable backfill picks it up — community-created is
-   * never lost.
+   * A new token usually has no row yet (the BCL plugin handles the same live tx
+   * asynchronously) or no aex9 address yet, and `community_room.token_address`
+   * is NOT NULL. Its room then comes once the address is stored, from the buy
+   * listener (`onBalanceChanged`) or the provisioning cron, which both need a
+   * relay.
    */
   private async handleCommunityCreated(tx: Partial<Tx>): Promise<void> {
     const token = tx.hash
@@ -196,18 +199,16 @@ export class CommunityRoomStatePlugin
           where: { create_tx_hash: tx.hash },
         })
       : null;
-    if (!token) {
+    if (!token?.address) {
       this.logger.debug(
-        `community-created: token not yet present for tx ${tx.hash}; deferring to backfill`,
+        `community-created: ${token ? 'token aex9 address' : 'token'} not yet present for tx ${tx.hash}; leaving the room to provisioning`,
       );
       return;
     }
-    // Token-create auto-creates the room: readAndUpsertRoomState emits
-    // `tgr.community.upserted` on first insert, which the decoupled
-    // RoomBackfillService (relay 9007 create) + EligibilityService (member seed)
-    // consume. `room_id` is then stamped on the 9007 ok ACK. This is the canonical
-    // create path — the provisioning cron / buy-listener only cover retries (the
-    // room was never confirmed), so there is NO duplicate listener here.
+    // readAndUpsertRoomState emits `tgr.community.upserted` on first insert,
+    // which the decoupled RoomBackfillService (relay 9007 create) +
+    // EligibilityService (member seed) consume. `room_id` is then stamped on the
+    // 9007 ok ACK.
     await this.roomStateService.readAndUpsertRoomState(token);
     // A new community room means a new management address to watch.
     await this.refreshAllowlist(true);

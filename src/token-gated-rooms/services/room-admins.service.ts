@@ -95,7 +95,7 @@ export class RoomAdminsService {
 
   /**
    * React to a freshly-created/ACKed room (Task 09 emits `tgr.room.created` after
-   * the `9007`/`9002` land) and seed the configured admins. Idempotent — a
+   * our `9007` lands) and seed the configured admins. Idempotent — a
    * re-emit (e.g. backfill resume) re-enqueues the same `9000`s which the relay
    * treats as no-ops.
    */

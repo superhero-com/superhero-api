@@ -2,6 +2,9 @@ import {
   createGroup,
   deleteGroup,
   editMetadata,
+  type EditMetadataOptions,
+  firstHTag,
+  matchesRoomMetadata,
   NIP29_KIND,
   putUser,
   removeUser,
@@ -18,6 +21,25 @@ describe('nip29 builders', () => {
       expect(t.kind).toBe(9007);
       expect(t.tags).toEqual([['h', GID]]);
       expect(t.content).toBe('');
+    });
+
+    it('carries the room metadata the relay applies at creation', () => {
+      expect(
+        createGroup(GID, { name: '$FOO', about: 'a foo room', isPrivate: true })
+          .tags,
+      ).toEqual([
+        ['h', GID],
+        ['name', '$FOO'],
+        ['about', 'a foo room'],
+        ['private'],
+        ['closed'],
+      ]);
+      expect(createGroup(GID, { name: '$FOO' }).tags).toEqual([
+        ['h', GID],
+        ['name', '$FOO'],
+        ['public'],
+        ['closed'],
+      ]);
     });
   });
 
@@ -130,5 +152,108 @@ describe('nip29 builders', () => {
       expect(t.tags.some((tag) => tag[0] === 'previous')).toBe(false);
       expect(t.tags[0][0]).toBe('h'); // h-tag always first
     }
+  });
+});
+
+describe('firstHTag', () => {
+  it('returns the first h-tag value', () => {
+    expect(firstHTag({ tags: [['h', GID]] })).toBe(GID);
+  });
+  it('first h-tag wins when multiple', () => {
+    expect(
+      firstHTag({
+        tags: [
+          ['h', 'ct_a'],
+          ['h', 'ct_b'],
+        ],
+      }),
+    ).toBe('ct_a');
+  });
+  it('ignores non-h tags before the h-tag, a d tag included', () => {
+    expect(
+      firstHTag({
+        tags: [
+          ['d', 'ct_d'],
+          ['e', 'x'],
+          ['h', GID],
+        ],
+      }),
+    ).toBe(GID);
+  });
+  it('undefined when no h-tag', () => {
+    expect(firstHTag({ tags: [['e', 'x']] })).toBeUndefined();
+    expect(firstHTag({ tags: [] })).toBeUndefined();
+    expect(firstHTag({})).toBeUndefined();
+  });
+  it('an empty first h-tag decides, like the relay: no later h is used', () => {
+    expect(firstHTag({ tags: [['h', '']] })).toBeUndefined();
+    expect(firstHTag({ tags: [['h'], ['h', GID]] })).toBeUndefined();
+    expect(
+      firstHTag({
+        tags: [
+          ['h', ''],
+          ['h', GID],
+        ],
+      }),
+    ).toBeUndefined();
+  });
+});
+
+describe('matchesRoomMetadata', () => {
+  const desired = { name: '$FOO', about: 'about', isPrivate: true };
+  const served = (...flags: string[][]) => [
+    ['d', GID],
+    ['name', '$FOO'],
+    ['about', 'about'],
+    ...flags,
+  ];
+
+  const unknown = { ...desired, isPrivate: null };
+  const cases: Array<
+    [string, string[][] | null, EditMetadataOptions, boolean]
+  > = [
+    ['accepts matching tags', served(['private'], ['closed']), desired, true],
+    [
+      'accepts either visibility when unknown',
+      served(['public'], ['closed']),
+      unknown,
+      true,
+    ],
+    ['rejects no tags', null, desired, false],
+    [
+      'rejects the other visibility',
+      served(['public'], ['closed']),
+      desired,
+      false,
+    ],
+    ['rejects no visibility', served(['closed']), unknown, false],
+    [
+      'rejects both visibilities',
+      served(['private'], ['public'], ['closed']),
+      unknown,
+      false,
+    ],
+    ['rejects a room that is not closed', served(['private']), desired, false],
+    [
+      'rejects open next to closed',
+      served(['private'], ['closed'], ['open']),
+      desired,
+      false,
+    ],
+    [
+      'rejects another name',
+      served(['private'], ['closed']),
+      { ...desired, name: '$BAR' },
+      false,
+    ],
+    [
+      'rejects another about',
+      served(['private'], ['closed']),
+      { ...desired, about: 'x' },
+      false,
+    ],
+  ];
+  it.each(cases)('%s', (_label, tags, wanted, expected) => {
+    expect(matchesRoomMetadata(tags, wanted)).toBe(expected);
   });
 });

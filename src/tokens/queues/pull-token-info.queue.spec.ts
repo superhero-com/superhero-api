@@ -4,7 +4,11 @@ import { PullTokenInfoQueue } from './pull-token-info.queue';
 describe('PullTokenInfoQueue', () => {
   const saleAddress = 'ct_sale' as any;
   let holdersQueue: { add: jest.Mock };
-  let tokenService: { getToken: jest.Mock; syncTokenPrice: jest.Mock };
+  let tokenService: {
+    getToken: jest.Mock;
+    syncTokenPrice: jest.Mock;
+    hasStoredHolders: jest.Mock;
+  };
   let tokenRefreshState: {
     markVersion: jest.Mock;
     clearMark: jest.Mock;
@@ -38,7 +42,11 @@ describe('PullTokenInfoQueue', () => {
 
   beforeEach(() => {
     holdersQueue = { add: jest.fn().mockResolvedValue(undefined) };
-    tokenService = { getToken: jest.fn(), syncTokenPrice: jest.fn() };
+    tokenService = {
+      getToken: jest.fn(),
+      syncTokenPrice: jest.fn(),
+      hasStoredHolders: jest.fn().mockResolvedValue(false),
+    };
     tokenRefreshState = {
       markVersion: jest.fn().mockResolvedValue(null),
       clearMark: jest.fn().mockResolvedValue(true),
@@ -76,7 +84,24 @@ describe('PullTokenInfoQueue', () => {
     );
 
     expect(tokenService.syncTokenPrice).toHaveBeenCalled();
+    expect(tokenService.hasStoredHolders).toHaveBeenCalledWith(
+      expect.objectContaining({ sale_address: saleAddress }),
+    );
     expect(holdersQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('queues the holders sync to prune rows a token with no supply still stores', async () => {
+    tokenService.hasStoredHolders.mockResolvedValue(true);
+
+    await run(
+      { total_supply: '0', holders_count: 0 },
+      { total_supply: new BigNumber(0) },
+    );
+
+    expect(holdersQueue.add).toHaveBeenCalledWith(
+      { saleAddress },
+      expect.objectContaining({ jobId: `syncTokenHolders-${saleAddress}` }),
+    );
   });
 
   it.each([
@@ -113,6 +138,8 @@ describe('PullTokenInfoQueue', () => {
       { saleAddress },
       expect.objectContaining({ jobId: `syncTokenHolders-${saleAddress}` }),
     );
+    // The row lookup is only for tokens that would otherwise be skipped.
+    expect(tokenService.hasStoredHolders).not.toHaveBeenCalled();
   });
 
   describe('refresh marks', () => {
@@ -174,6 +201,22 @@ describe('PullTokenInfoQueue', () => {
         '41',
       );
       expect(holdersQueue.add).not.toHaveBeenCalled();
+    });
+
+    // The prune can still keep the rows, so only the sync may clear the mark.
+    it('hands the mark to the holders sync that prunes a token with no supply', async () => {
+      tokenService.hasStoredHolders.mockResolvedValue(true);
+
+      await run(
+        { total_supply: '0', holders_count: 0 },
+        { total_supply: new BigNumber(0) },
+      );
+
+      expect(holdersQueue.add).toHaveBeenCalledWith(
+        { saleAddress, clearMarkVersion: '41' },
+        expect.anything(),
+      );
+      expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
     });
 
     it('keeps the mark when a failed read skips the holders sync', async () => {

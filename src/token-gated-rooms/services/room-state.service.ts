@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { BigNumber } from 'bignumber.js';
 import { Contract, Encoded, NodeInvocationError } from '@aeternity/aepp-sdk';
 import { AeSdkService } from '@/ae/ae-sdk.service';
 import { Token } from '@/tokens/entities/token.entity';
 import { CommunityRoom } from '../entities/community-room.entity';
+import { isConfirmedRoom } from '../enums/nostr-room-state.enum';
+import { EligibilityService } from './eligibility.service';
 import { TGR_COMMUNITY_UPSERTED, TgrCommunityUpsertedPayload } from '../events';
 import CommunityFactoryACI from '@/plugins/bcl/contract/aci/CommunityFactory.aci.json';
 import CommunityManagementACI from '@/plugins/bcl/contract/aci/CommunityManagement.aci.json';
@@ -107,13 +109,17 @@ export class RoomStateService {
     private readonly communityRoomRepository: Repository<CommunityRoom>,
     private readonly aeSdkService: AeSdkService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly eligibilityService?: EligibilityService,
   ) {}
 
   /**
    * Resolve management → read state → map → diff → upsert → emit. Single source
    * of truth used by the plugin and the backfill. Returns whether it emitted.
    */
-  async readAndUpsertRoomState(token: Token): Promise<RoomStateUpsertResult> {
+  async readAndUpsertRoomState(
+    token: Token,
+    { recoverMembership = false }: { recoverMembership?: boolean } = {},
+  ): Promise<RoomStateUpsertResult> {
     if (!token?.sale_address) {
       throw new Error('readAndUpsertRoomState: token.sale_address is required');
     }
@@ -122,31 +128,33 @@ export class RoomStateService {
       where: { sale_address: token.sale_address },
     });
 
-    // A read never deletes a room: the contracts can't delete a community, and
-    // the relay never recreates a 9008'd group. A failed read throws and writes
-    // nothing; a row already flagged deleted just stays as it is.
-    const alreadyDeletedCommunity =
-      !!existing?.is_community && !!existing.deleted;
+    if (existing?.deleted) {
+      return this.terminalNoop(token, existing);
+    }
+    const recover =
+      recoverMembership ||
+      existing?.state_synced_at === null ||
+      (!existing && (isConfirmedRoom(token) || !!token.nostr_room_created_at));
 
     let managementAddress: Encoded.ContractAddress | undefined;
     try {
-      managementAddress = await this.resolveManagement(token.sale_address);
+      managementAddress = await this.readWithTimeout(
+        this.resolveManagement(token.sale_address),
+        token.sale_address,
+      );
     } catch (error: unknown) {
-      if (alreadyDeletedCommunity) {
-        return this.terminalNoop(token, existing as CommunityRoom);
-      }
       // The factory fails the call ("Maps: Key does not exist") for a sale with
       // no community. A timeout or a dry-run error says nothing about the sale.
-      if (!(error instanceof NodeInvocationError)) {
+      if (
+        !(error instanceof NodeInvocationError) ||
+        error.message !== 'Invocation failed: "Maps: Key does not exist"'
+      ) {
         throw error;
       }
       managementAddress = undefined;
     }
 
     if (!managementAddress) {
-      if (alreadyDeletedCommunity) {
-        return this.terminalNoop(token, existing as CommunityRoom);
-      }
       if (existing?.is_community) {
         // The factory never drops an entry, so either the create tx was
         // reorged out or the factory address is wrong.
@@ -154,37 +162,36 @@ export class RoomStateService {
           `factory has no community for ${token.sale_address}, tracked as one; room left unchanged`,
         );
       }
-      // Not a community ([TG] token).
-      return this.applyDefaults(token, existing);
-    }
-
-    let state: CommunityManagementState;
-    try {
-      state = await this.readManagementState(managementAddress);
-    } catch (error: unknown) {
-      if (alreadyDeletedCommunity) {
-        return this.terminalNoop(token, existing as CommunityRoom);
+      if (recover) {
+        const sale = await this.readWithTimeout(
+          this.aeSdkService.sdk.api.getContract(token.sale_address),
+          token.sale_address,
+        );
+        if (sale.id !== token.sale_address || !sale.active) {
+          throw new Error(
+            `Sale ${token.sale_address} is not active on the configured chain`,
+          );
+        }
       }
-      throw error;
+      return this.applyDefaults(token, existing, recover);
     }
 
-    return this.persistCommunityState(token, state, existing);
+    const state = await this.readWithTimeout(
+      this.readManagementState(managementAddress),
+      token.sale_address,
+    );
+    return this.persistCommunityState(token, state, existing, recover);
   }
 
   /**
    * Upsert a non-community `[TG]` token's room with public defaults (D8). Still
    * emits `tgr.community.upserted` on first insert / any change.
    */
-  async applyDefaults(
+  private async applyDefaults(
     token: Token,
-    existing?: CommunityRoom | null,
+    existing: CommunityRoom | null,
+    recoverMembership: boolean,
   ): Promise<RoomStateUpsertResult> {
-    const prior =
-      existing ??
-      (await this.communityRoomRepository.findOne({
-        where: { sale_address: token.sale_address },
-      }));
-
     const ownerAddress = token.owner_address ?? token.creator_address ?? '';
     const desired: Partial<CommunityRoom> = {
       sale_address: token.sale_address,
@@ -199,7 +206,7 @@ export class RoomStateService {
       deleted: false,
     };
 
-    return this.writeAndMaybeEmit(token, desired, prior);
+    return this.writeAndMaybeEmit(token, desired, existing, recoverMembership);
   }
 
   /**
@@ -209,7 +216,11 @@ export class RoomStateService {
     token: Token,
     state: CommunityManagementState,
     existing: CommunityRoom | null,
+    recover: boolean,
   ): Promise<RoomStateUpsertResult> {
+    if (typeof state?.is_private !== 'boolean') {
+      throw new Error(`Missing community privacy for ${token.sale_address}`);
+    }
     const moderators = this.toStringArray(state.moderator_accounts);
     const muted = this.toStringArray(state.muted_user_ids);
     const threshold = new BigNumber(String(state.minimum_token_threshold));
@@ -219,7 +230,7 @@ export class RoomStateService {
       token_address: token.address,
       symbol: token.symbol,
       owner_address: state.owner,
-      is_private: !!state.is_private,
+      is_private: state.is_private,
       min_token_threshold: threshold,
       moderators,
       muted,
@@ -227,13 +238,9 @@ export class RoomStateService {
       deleted: false,
     };
 
-    return this.writeAndMaybeEmit(token, desired, existing);
+    return this.writeAndMaybeEmit(token, desired, existing, recover);
   }
 
-  /**
-   * Terminal state: an already-deleted community whose read failed or found
-   * nothing. Nothing to write, nothing to emit (deletion is terminal — task 10).
-   */
   private terminalNoop(
     token: Token,
     existing: CommunityRoom,
@@ -254,6 +261,7 @@ export class RoomStateService {
     token: Token,
     desired: Partial<CommunityRoom>,
     existing: CommunityRoom | null,
+    recover: boolean,
   ): Promise<RoomStateUpsertResult> {
     const isNew = !existing;
     const changed = this.diff(existing, desired);
@@ -280,12 +288,67 @@ export class RoomStateService {
       delete row.created_height;
     }
 
-    await this.communityRoomRepository.upsert(row as CommunityRoom, {
-      conflictPaths: ['sale_address'],
-    });
+    if (recover) {
+      const eligibility = this.eligibilityService;
+      if (!eligibility)
+        throw new Error(
+          'Room policy recovery requires eligibility recomputation',
+        );
+      const current = await this.communityRoomRepository.manager.transaction(
+        async (manager) => {
+          // Serialize policy recovery with live holder writes and concurrent recovery attempts.
+          const lockedToken = await manager.findOne(Token, {
+            where: { sale_address: token.sale_address },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!lockedToken)
+            throw new Error(
+              `Token ${token.sale_address} disappeared during policy recovery`,
+            );
+          const rooms = manager.getRepository(CommunityRoom);
+          const latest = await rooms.findOne({
+            where: { sale_address: token.sale_address },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (latest?.deleted || latest?.state_synced_at) return latest;
+
+          await rooms.upsert(
+            { ...row, state_synced_at: null } as CommunityRoom,
+            ['sale_address'],
+          );
+          await eligibility.recomputeRoomFromHolders(
+            token.sale_address,
+            manager,
+          );
+          await rooms.update(
+            {
+              sale_address: token.sale_address,
+              state_synced_at: IsNull(),
+              deleted: false,
+            },
+            { state_synced_at: now },
+          );
+          return null;
+        },
+      );
+      if (current) {
+        return current.deleted
+          ? this.terminalNoop(token, current)
+          : {
+              saleAddress: token.sale_address,
+              emitted: false,
+              isCommunity: current.is_community,
+              deleted: false,
+            };
+      }
+    } else {
+      await this.communityRoomRepository.upsert(row as CommunityRoom, {
+        conflictPaths: ['sale_address'],
+      });
+    }
 
     if (somethingChanged) {
-      this.emitUpserted(desired, changed);
+      this.emitUpserted(desired, changed, recover);
     }
 
     return {
@@ -299,9 +362,11 @@ export class RoomStateService {
   private emitUpserted(
     desired: Partial<CommunityRoom>,
     changed: TgrCommunityUpsertedDetail['changed'],
+    membershipRecomputed: boolean,
   ): void {
     const payload: TgrCommunityUpsertedDetail = {
       saleAddress: desired.sale_address as string,
+      ...(membershipRecomputed && { membershipRecomputed }),
       is_community: !!desired.is_community,
       is_private: !!desired.is_private,
       min_token_threshold: (
@@ -392,22 +457,20 @@ export class RoomStateService {
 
   /**
    * Public resolver used by the plugin's allowlist refresh: returns the
-   * `CommunityManagement` address for a sale, or `undefined` for `None`.
+   * `CommunityManagement` address for a sale.
    */
-  async resolveManagementAddress(
-    saleAddress: string,
-  ): Promise<string | undefined> {
+  async resolveManagementAddress(saleAddress: string): Promise<string> {
     return this.resolveManagement(saleAddress);
   }
 
   /**
    * Resolve a token sale's `CommunityManagement` address via the cheap per-key
-   * `get_community_management(sale)` entrypoint. Returns `undefined` for `None`
-   * (the token is not a gated community — a `[TG]` token).
+   * `get_community_management(sale)` entrypoint. The factory fails the call for
+   * a sale with no community (a `[TG]` token).
    */
   private async resolveManagement(
     saleAddress: string,
-  ): Promise<Encoded.ContractAddress | undefined> {
+  ): Promise<Encoded.ContractAddress> {
     const factory = await this.getContract(
       BCL_CONTRACT.contractAddress,
       CommunityFactoryACI,
@@ -415,7 +478,7 @@ export class RoomStateService {
     const { decodedResult } =
       await factory.get_community_management(saleAddress);
     if (!decodedResult) {
-      return undefined;
+      throw new Error(`missing community management for ${saleAddress}`);
     }
     return decodedResult as Encoded.ContractAddress;
   }
@@ -430,6 +493,26 @@ export class RoomStateService {
     );
     const { decodedResult } = await management.get_state();
     return decodedResult as CommunityManagementState;
+  }
+
+  private async readWithTimeout<T>(
+    read: Promise<T>,
+    saleAddress: string,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout;
+    try {
+      return await Promise.race([
+        read,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Policy read timed out for ${saleAddress}`)),
+            10_000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

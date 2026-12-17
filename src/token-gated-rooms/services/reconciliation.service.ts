@@ -13,10 +13,15 @@ import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { groupIdFor } from '../nostr/group-id';
 import { putUser, removeUser } from '../nostr/nip29';
 import { RELAY_WRITER, type RelayWriter } from '../nostr/relay-writer.contract';
+import {
+  reconciliationAgeQuery,
+  type ReconciliationAgeRow,
+} from '../observability/reconciliation-age';
 import { publishNip29JobOptions } from '../queues/publish-nip29.job-options';
 import { PUBLISH_NIP29_QUEUE } from '../queues/publish-nip29.processor';
 import type { PublishNip29Job } from '../queues/publish-nip29.types';
 import { RoomAdminsService } from './room-admins.service';
+import { EligibilityService } from './eligibility.service';
 
 /** Hours/day, for the SLA-coverage math (req §4/§9). */
 const HOURS_PER_DAY = 24;
@@ -126,6 +131,7 @@ export class ReconciliationService {
     private readonly retiredRepo: Repository<RoomRetiredPubkey>,
     @InjectRepository(CommunityRoom)
     private readonly communityRoomRepo: Repository<CommunityRoom>,
+    private readonly eligibilityService?: EligibilityService,
   ) {}
 
   /** Reset the rotating cursor (tests). */
@@ -270,6 +276,20 @@ export class ReconciliationService {
     const rows = await this.membershipRepo.find({
       where: { sale_address: saleAddress },
     });
+    const needsPolicy = rows.some(
+      (row) =>
+        row.member_pubkey &&
+        (row.role === 'admin' ||
+          (row.eligible &&
+            (row.relay_state === 'removed' ||
+              !relayMembers.has(row.member_pubkey)))),
+    );
+    const room = needsPolicy
+      ? await this.communityRoomRepo.findOne({
+          where: { sale_address: saleAddress },
+        })
+      : null;
+    const muted = new Set(room?.muted ?? []);
 
     const current = await this.currentHeightSafe();
 
@@ -278,14 +298,18 @@ export class ReconciliationService {
 
     // ── should-be-added: eligible + linked rows ABSENT from 39002 ──────────────
     for (const row of rows) {
-      if (!row.eligible) {
+      if (!row.eligible || room?.deleted || muted.has(row.member_address)) {
         continue;
       }
       if (!row.member_pubkey) {
         // §6.6 unlinked invariant: cannot be in 39002, NOT drift-to-add.
         continue;
       }
-      if (!relayMembers.has(row.member_pubkey)) {
+      if (row.relay_state === 'removed') {
+        if (await this.eligibilityService?.restoreRemovedMember(row)) {
+          toAdd.push(row);
+        }
+      } else if (!relayMembers.has(row.member_pubkey)) {
         toAdd.push(row);
       }
     }
@@ -381,7 +405,14 @@ export class ReconciliationService {
         await this.roomAdmins.convergeRoomAdmins(
           saleAddress,
           [...relayAdmins],
-          await this.moderatorPubkeys(saleAddress, rows),
+          rows
+            .filter(
+              (row) =>
+                row.role === 'admin' &&
+                row.member_pubkey &&
+                !muted.has(row.member_address),
+            )
+            .map((row) => row.member_pubkey),
         );
       } catch (error: any) {
         this.logger.error(
@@ -401,23 +432,11 @@ export class ReconciliationService {
     };
   }
 
-  /**
-   * Max staleness across active (created-room) memberships, in milliseconds — the
-   * age of the OLDEST `last_reconciled_at` (req §5). Task 15 alerts when this
-   * exceeds the SLA (e.g. > 24h ⇒ the rotation is starving). A `null`
-   * `last_reconciled_at` (never reconciled) is treated as maximally stale and
-   * returned as `Infinity`. Returns `0` when there are no rows.
-   */
+  /** Never-reconciled memberships count as infinitely stale unless blocked. */
   async maxStalenessMs(): Promise<number> {
-    const oldest = await this.membershipRepo
-      .createQueryBuilder('m')
-      .select('MIN(m.last_reconciled_at)', 'oldest')
-      .addSelect(
-        'COUNT(*) FILTER (WHERE m.last_reconciled_at IS NULL)',
-        'never',
-      )
-      .addSelect('COUNT(*)', 'total')
-      .getRawOne<{ oldest: Date | null; never: string; total: string }>();
+    const oldest = await reconciliationAgeQuery(
+      this.membershipRepo,
+    ).getRawOne<ReconciliationAgeRow>();
 
     const total = Number(oldest?.total ?? 0);
     if (total === 0) {
@@ -467,26 +486,6 @@ export class ReconciliationService {
       );
       return null;
     }
-  }
-
-  /** Muted moderators are left out, so they lose relay admin in the room. */
-  private async moderatorPubkeys(
-    saleAddress: string,
-    rows: RoomMembership[],
-  ): Promise<string[]> {
-    const moderators = rows.filter(
-      (row) => row.role === 'admin' && row.member_pubkey,
-    );
-    if (moderators.length === 0) {
-      return [];
-    }
-    const room = await this.communityRoomRepo.findOne({
-      where: { sale_address: saleAddress },
-    });
-    const muted = new Set(room?.muted ?? []);
-    return moderators
-      .filter((row) => !muted.has(row.member_address))
-      .map((row) => row.member_pubkey);
   }
 
   /** Read tip height via SyncState (`id='global'`); `null` on any failure. */

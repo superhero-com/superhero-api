@@ -32,6 +32,21 @@ export function decimal(value: unknown): string {
   return text;
 }
 
+// The SDK formats node errors as "<path> error: <reason>". A 404 on this
+// endpoint can also mean the supplied block is missing.
+function missingGraphAccount(error: unknown): boolean {
+  const e = error as {
+    statusCode?: number;
+    response?: { parsedBody?: { reason?: string } };
+    details?: { reason?: string };
+    message?: string;
+  };
+  if (e?.statusCode !== 404) return false;
+  const reason = e.response?.parsedBody?.reason ?? e.details?.reason;
+  if (reason != null) return reason === 'Account not found';
+  return /(?:^|error: )Account not found(?: \(\d+\))?$/.test(e.message ?? '');
+}
+
 export function encodeGraphCursor(cursor: GraphCursor): string {
   return Buffer.from(JSON.stringify(cursor)).toString('base64url');
 }
@@ -228,9 +243,35 @@ export class SocialGraphReader {
     const c = await this.instance();
     const block = await this.node.getTopHeader();
     const policy = await c.get_policy({ top: block.hash, callStatic: true });
+    const simulationContext = {
+      ...this.identity,
+      block_hash: block.hash,
+      height: decimal(block.height),
+      advisory: true,
+      config_version: decimal(policy.decodedResult[1]),
+    };
+    const rejectForFunds = (balance: bigint) => {
+      const belowMinimum =
+        action === 'follow' &&
+        balance < BigInt(decimal(policy.decodedResult[0].minimum_balance));
+      return {
+        ...simulationContext,
+        simulation: 'rejected',
+        reason: belowMinimum ? 'LOW_BALANCE' : 'INSUFFICIENT_NETWORK_FUNDS',
+        // Older web clients infer a follow cap from an unrecognized 409.
+        suggested_http_status: belowMinimum ? 409 : 422,
+        gas_used: null,
+      };
+    };
     // Do not use SDK $call here: it funds the caller during dry-run. A call request
     // retains the real caller balance and has no signer or broadcast path.
-    const account = await this.node.getAccountByPubkeyAndHash(from, block.hash);
+    let account: Awaited<ReturnType<Node['getAccountByPubkeyAndHash']>>;
+    try {
+      account = await this.node.getAccountByPubkeyAndHash(from, block.hash);
+    } catch (error) {
+      if (!missingGraphAccount(error)) throw error;
+      return rejectForFunds(0n);
+    }
     if (account.kind === 'generalized')
       throw new ServiceUnavailableException(
         'Generalized-account precheck requires wallet authentication context',
@@ -255,10 +296,15 @@ export class SocialGraphReader {
         },
       ],
     });
-    const call =
-      result.results?.length === 1 && result.results[0].result === 'ok'
-        ? result.results[0].callObj
-        : undefined;
+    const dryRun = result.results?.length === 1 ? result.results[0] : undefined;
+    // The node's wording when the caller cannot pay the call's fee and gas.
+    if (
+      dryRun?.type === 'contract_call' &&
+      dryRun.result === 'error' &&
+      dryRun.reason === 'Internal error:\n  insufficient_funds\n'
+    )
+      return rejectForFunds(account.balance);
+    const call = dryRun?.result === 'ok' ? dryRun.callObj : undefined;
     if (!call || !['ok', 'revert'].includes(call.returnType))
       throw new ServiceUnavailableException(
         'Graph simulation unavailable; retry with the wallet before signing',
@@ -278,14 +324,10 @@ export class SocialGraphReader {
         'Unrecognized graph simulation result',
       );
     return {
-      ...this.identity,
-      block_hash: block.hash,
-      height: decimal(block.height),
-      advisory: true,
+      ...simulationContext,
       simulation: reason ? 'rejected' : 'passed',
       reason,
       suggested_http_status: reason ? statuses[reason] : null,
-      config_version: decimal(policy.decodedResult[1]),
       gas_used: decimal(call.gasUsed),
     };
   }

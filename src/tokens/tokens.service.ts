@@ -1,7 +1,17 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
-import { In, IsNull, Not, Raw, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+  EntityManager,
+  FindOptionsWhere,
+  In,
+  IsNull,
+  MoreThan,
+  Not,
+  Raw,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
 import { AeSdkService } from '@/ae/ae-sdk.service';
@@ -30,7 +40,11 @@ import moment from 'moment';
 import { TokenHolder } from './entities/token-holders.entity';
 import { TokenEligibilityCounts } from './entities/token-eligibility-counts.entity';
 import { TokenTradeEligibilityCounts } from './entities/token-trade-eligibility-counts.entity';
-import { Token, UNRANKED_TOKEN_RANK } from './entities/token.entity';
+import {
+  Token,
+  UNRANKED_TOKEN_RANK,
+  withoutHolderSyncColumns,
+} from './entities/token.entity';
 import {
   PULL_TOKEN_INFO_QUEUE,
   UPDATE_TRENDING_SCORES_QUEUE,
@@ -138,6 +152,11 @@ export interface TokenTrendingEligibilityBreakdown {
     trades: boolean;
     eligible: boolean;
   };
+}
+
+interface TokenHoldersProjection {
+  expectedToken: FindOptionsWhere<Token>;
+  write: (manager: EntityManager, aex9Address: string) => Promise<void>;
 }
 
 export class RetryableTokenHoldersSyncError extends Error {
@@ -678,11 +697,6 @@ export class TokensService {
           saleAddress,
         );
         const tokenContractInstance = await instance?.tokenContractInstance();
-        // bctsl-sdk 1.1.0 never caches this, so each metaInfo() re-read the
-        // token address and reloaded the contract; neither ever changes.
-        if (instance) {
-          instance.tokenContractInstance = async () => tokenContractInstance;
-        }
 
         this.contracts[saleAddress] = {
           ...(this.contracts[saleAddress] || {}),
@@ -974,7 +988,7 @@ export class TokensService {
       .filter((row) => row.sale_address !== null)
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       .map(({ total_items, current_rank, ...item }) => ({
-        ...item,
+        ...withoutHolderSyncColumns(item),
         rank: current_rank,
       }));
 
@@ -1023,7 +1037,7 @@ export class TokensService {
         )
       : [];
     const items = rows.map(({ current_rank, ...item }) => ({
-      ...item,
+      ...withoutHolderSyncColumns(item),
       rank: current_rank,
     }));
 
@@ -1258,6 +1272,9 @@ export class TokensService {
       jobId: `pullTokenInfo-${saleAddress}`,
       lifo,
       removeOnComplete: true,
+      // A kept failed job holds its id, so Bull would drop every later pull of
+      // this token, the daily refresh included. Stalled jobs end up failed too.
+      removeOnFail: true,
     });
   }
 
@@ -1446,20 +1463,26 @@ export class TokensService {
     }
   }
 
-  // Returns the authoritative holder set it persisted (`null` on any skip) so a
-  // caller can seed a second projection — the `token_balance` ledger — from the
-  // same pull rather than re-reading the chain. Existing callers ignore it.
+  /**
+   * Whether a row with a balance is stored for the token, whatever
+   * holders_count says. Sells leave rows at 0, which nothing lists.
+   */
+  async hasStoredHolders(token: Token): Promise<boolean> {
+    if (!token.address) {
+      return false;
+    }
+    return this.tokenHoldersRepository.existsBy({
+      aex9_address: token.address,
+      balance: MoreThan(0),
+    });
+  }
+
+  // `retry` means a trade landed during the read, so the skipped write still
+  // owes the holder list a sync. `null` is any other skip.
   async loadAndSaveTokenHoldersFromMdw(
     saleAddress: Encoded.ContractAddress,
-  ): Promise<{
-    aex9Address: string;
-    holders: Array<{
-      id: string;
-      aex9_address: string;
-      address: string;
-      balance: BigNumber;
-    }>;
-  } | null> {
+    projection?: TokenHoldersProjection,
+  ): Promise<'written' | 'retry' | null> {
     const token = await this.getToken(saleAddress, true);
     if (!token) {
       this.logger.warn(
@@ -1477,10 +1500,19 @@ export class TokensService {
       return null;
     }
 
-    const { holders: totalHolders, truncated } = await this._loadHoldersData(
-      token,
-      aex9Address,
-    );
+    const snapshotToken = await this.tokensRepository.findOne({
+      select: { holder_trade_version: true, total_supply: true },
+      where: { sale_address: token.sale_address, address: aex9Address },
+    });
+    if (!snapshotToken) {
+      return null;
+    }
+
+    const {
+      holders: totalHolders,
+      truncated,
+      contractRead,
+    } = await this._loadHoldersData(token, aex9Address);
 
     if (truncated) {
       this.logger.warn(
@@ -1496,108 +1528,144 @@ export class TokensService {
       new Map(totalHolders.map((holder) => [holder.id, holder])).values(),
     ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-    if (uniqueHolders.length > 0) {
-      const context = {
-        saleAddress,
-        aex9Address,
-        holderCount: uniqueHolders.length,
-      };
-      const holderIds = uniqueHolders.map((holder) => holder.id);
-
-      // Upsert-then-prune in one transaction, rather than deleting every row
-      // for the token and re-inserting it. The old shape rewrote the whole
-      // holder set on every sync even when nothing had changed (4.9M inserts
-      // against 4.9M deletes on mainnet), and because the two statements were
-      // not atomic, readers between them saw the token with zero holders.
-      // Upserting first also means the set is never smaller than it should be.
-      const wrote = await this.tokenHoldersRepository.manager.transaction(
-        async (manager) => {
-          // Non-blocking by design. Overlapping syncs of one token take holder
-          // row locks in an order that shifts between reads, so their writes can
-          // cycle; the try- variant never waits, so it can neither tie up a pool
-          // connection nor become an edge in a lock cycle. The xact scope
-          // releases it on commit and on rollback alike, and being server-side
-          // it also covers the window where the queue's Redis lock has expired
-          // or been released early while this sync is still running.
-          const [lock] = await manager.query(
-            'SELECT pg_try_advisory_xact_lock($1::int4, hashtext($2)) AS locked',
-            [TokensService.HOLDER_SYNC_LOCK_NS, aex9Address],
-          );
-          if (!lock?.locked) {
-            return false;
-          }
-
-          for (
-            let start = 0;
-            start < uniqueHolders.length;
-            start += this.holderUpsertChunkRows
-          ) {
-            const chunk = uniqueHolders.slice(
-              start,
-              start + this.holderUpsertChunkRows,
-            );
-            await runWithDatabaseIssueLogging({
-              logger: this.logger,
-              stage: 'token holders upsert',
-              context,
-              operation: () =>
-                manager.getRepository(TokenHolder).upsert(chunk, {
-                  conflictPaths: ['id'],
-                  skipUpdateIfNoValuesChanged: true,
-                }),
-            });
-          }
-          await runWithDatabaseIssueLogging({
-            logger: this.logger,
-            stage: 'token holders prune',
-            context,
-            // `<> ALL($2::text[])` rather than `NOT IN (:...ids)`: a popular
-            // token's holder set would otherwise become thousands of bind params.
-            operation: () =>
-              manager.query(
-                `DELETE FROM token_holder WHERE aex9_address = $1 AND id <> ALL($2::text[])`,
-                [aex9Address, holderIds],
-              ),
-          });
-
-          return true;
-        },
-      );
-
-      // Nothing was persisted, so leave holders_count alone rather than
-      // writing a total that does not match the rows on disk. The sync that
-      // holds the lock is writing the same token and will set it.
-      if (!wrote) {
-        this.logger.warn(
-          `SyncTokenHoldersQueue: another sync holds the write lock for ${aex9Address}, skipping holder write`,
+    // Deleting every row needs three sources to agree: the contract read, mdw
+    // (the set is only empty when mdw was too) and the stored supply. A failed
+    // read stores a supply of 0, and a lagging node can read a token empty.
+    if (!uniqueHolders.length) {
+      const supply = new BigNumber(snapshotToken.total_supply);
+      const doubt = !contractRead
+        ? 'the contract could not be read'
+        : !supply.isZero()
+          ? `its supply is ${supply.toFixed()}`
+          : null;
+      if (doubt) {
+        // Debug, because it repeats: FixHoldersService re-syncs a token with
+        // supply every 5 min, and each pull re-syncs one with stored holders.
+        this.logger.debug(
+          `SyncTokenHoldersQueue: no holders found for ${aex9Address} but ${doubt}, keeping the stored holders`,
         );
         return null;
       }
     }
-    await runWithDatabaseIssueLogging({
-      logger: this.logger,
-      stage: 'token holders count update',
-      context: {
-        saleAddress,
-        aex9Address,
-        holderCount: uniqueHolders.length,
-      },
-      // Most syncs find the count unchanged; the guard keeps those from
-      // writing a new row version.
-      operation: () =>
-        this.tokensRepository.update(
-          {
-            sale_address: token.sale_address,
-            holders_count: Raw(
-              (column) => `${column} IS DISTINCT FROM :holdersCount`,
-              { holdersCount: uniqueHolders.length },
-            ),
-          },
-          { holders_count: uniqueHolders.length },
-        ),
-    });
 
-    return { aex9Address, holders: uniqueHolders };
+    const context = {
+      saleAddress,
+      aex9Address,
+      holderCount: uniqueHolders.length,
+    };
+    const holderIds = uniqueHolders.map((holder) => holder.id);
+
+    // Upsert-then-prune in one transaction, rather than deleting every row
+    // for the token and re-inserting it. The old shape rewrote the whole
+    // holder set on every sync even when nothing had changed (4.9M inserts
+    // against 4.9M deletes on mainnet), and because the two statements were
+    // not atomic, readers between them saw the token with zero holders.
+    // Upserting first also means the set is never smaller than it should be.
+    const outcome = await this.tokenHoldersRepository.manager.transaction(
+      async (manager): Promise<'written' | 'locked' | 'retry'> => {
+        // Non-blocking by design. Overlapping syncs of one token take holder
+        // row locks in an order that shifts between reads, so their writes can
+        // cycle; the try- variant never waits, so it can neither tie up a pool
+        // connection nor become an edge in a lock cycle. The xact scope
+        // releases it on commit and on rollback alike, and being server-side
+        // it also covers the window where the queue's Redis lock has expired
+        // or been released early while this sync is still running.
+        const [lock] = await manager.query(
+          'SELECT pg_try_advisory_xact_lock($1::int4, hashtext($2)) AS locked',
+          [TokensService.HOLDER_SYNC_LOCK_NS, aex9Address],
+        );
+        if (!lock?.locked) {
+          return 'locked';
+        }
+
+        // Trades lock the token before changing holder rows. Check the version
+        // under that same lock to detect trades committed during the chain read.
+        const tokenRepository = manager.getRepository(Token);
+        const current = await tokenRepository.findOne({
+          select: { holder_trade_version: true },
+          where: {
+            ...projection?.expectedToken,
+            sale_address: token.sale_address,
+            address: aex9Address,
+          },
+          lock: { mode: 'for_no_key_update', onLocked: 'skip_locked' },
+        });
+        if (
+          !current ||
+          current.holder_trade_version !== snapshotToken.holder_trade_version
+        ) {
+          return 'retry';
+        }
+
+        for (
+          let start = 0;
+          start < uniqueHolders.length;
+          start += this.holderUpsertChunkRows
+        ) {
+          const chunk = uniqueHolders.slice(
+            start,
+            start + this.holderUpsertChunkRows,
+          );
+          await runWithDatabaseIssueLogging({
+            logger: this.logger,
+            stage: 'token holders upsert',
+            context,
+            operation: () =>
+              manager.getRepository(TokenHolder).upsert(chunk, {
+                conflictPaths: ['id'],
+                skipUpdateIfNoValuesChanged: true,
+              }),
+          });
+        }
+        await runWithDatabaseIssueLogging({
+          logger: this.logger,
+          stage: 'token holders prune',
+          context,
+          // `<> ALL($2::text[])` rather than `NOT IN (:...ids)`: a popular
+          // token's holder set would otherwise become thousands of bind params.
+          // An empty set removes every row, as it must once no holder is left.
+          operation: () =>
+            manager.query(
+              `DELETE FROM token_holder WHERE aex9_address = $1 AND id <> ALL($2::text[])`,
+              [aex9Address, holderIds],
+            ),
+        });
+
+        await runWithDatabaseIssueLogging({
+          logger: this.logger,
+          stage: 'token holders count update',
+          context,
+          operation: () =>
+            tokenRepository.update(
+              {
+                sale_address: token.sale_address,
+                holders_count: Raw(
+                  (column) => `${column} IS DISTINCT FROM :holdersCount`,
+                  { holdersCount: uniqueHolders.length },
+                ),
+              },
+              { holders_count: uniqueHolders.length },
+            ),
+        });
+        await projection?.write(manager, aex9Address);
+        return 'written';
+      },
+    );
+
+    if (outcome === 'locked') {
+      this.logger.debug(
+        `SyncTokenHoldersQueue: another sync holds the write lock for ${aex9Address}, skipping holder write`,
+      );
+      return null;
+    }
+    if (outcome === 'retry') {
+      this.logger.debug(
+        `SyncTokenHoldersQueue: token ${aex9Address} changed during the read, skipping holder write`,
+      );
+      return 'retry';
+    }
+
+    return 'written';
   }
 
   async _loadHoldersData(
@@ -1611,19 +1679,27 @@ export class TokensService {
       balance: BigNumber;
     }>;
     truncated: boolean;
+    // Whether balances() was read, even when it found no holders.
+    contractRead: boolean;
   }> {
-    const _holders = await this._loadHoldersFromContract(token, aex9Address);
-    if (_holders.length > 0) {
-      return { holders: _holders, truncated: false };
+    const contractHolders = await this._loadHoldersFromContract(
+      token,
+      aex9Address,
+    );
+    if (contractHolders?.length) {
+      return { holders: contractHolders, truncated: false, contractRead: true };
     }
     this.logger.warn(
       `SyncTokenHoldersQueue: falling back to middleware balances for ${aex9Address}`,
     );
-    return this.loadData(
+    const mdwHolders = await this.loadData(
       token,
       aex9Address,
       `${ACTIVE_NETWORK.middlewareUrl}/v3/aex9/${aex9Address}/balances?by=amount&limit=100`,
     );
+    // Not `!== null`: without strictNullChecks a stray `return;` would compile
+    // and count as a read, which can let the sync delete every row.
+    return { ...mdwHolders, contractRead: Array.isArray(contractHolders) };
   }
 
   async loadData(
@@ -1698,6 +1774,8 @@ export class TokensService {
     return { holders: totalHolders, truncated: false };
   }
 
+  // null when balances() could not be read, so an empty array always means a
+  // read that found no holders.
   async _loadHoldersFromContract(token: Token, aex9Address: string) {
     const contractNotReadyMaxAttempts = this.contractNotPresentMaxAttempts;
     const totalRetryAttempts = Math.max(
@@ -1716,7 +1794,7 @@ export class TokensService {
           this.logger.warn(
             `SyncTokenHoldersQueue->_loadHoldersFromContract: contract instance unavailable for ${aex9Address}, switching to middleware`,
           );
-          return [];
+          return null;
         }
 
         const holderBalances = await this.withTimeout(
@@ -1734,7 +1812,7 @@ export class TokensService {
           .filter((item) => item.balance.gt(0))
           .sort((a, b) => b.balance.minus(a.balance).toNumber());
 
-        return holders || [];
+        return holders;
       } catch (error: any) {
         const isOutOfGasError = this.isOutOfGasError(error);
         const isContractNotReadyError = this.isContractNotReadyError(error);
@@ -1744,7 +1822,7 @@ export class TokensService {
           this.logger.warn(
             `SyncTokenHoldersQueue->_loadHoldersFromContract: out of gas for ${aex9Address}, switching to middleware`,
           );
-          return [];
+          return null;
         }
 
         if (isContractNotReadyError) {
@@ -1779,11 +1857,11 @@ export class TokensService {
           error,
           error.stack,
         );
-        return [];
+        return null;
       }
     }
 
-    return [];
+    return null;
   }
 
   private isContractNotReadyError(error: unknown): boolean {

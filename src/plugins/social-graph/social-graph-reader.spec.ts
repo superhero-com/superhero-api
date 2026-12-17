@@ -22,6 +22,114 @@ const cursor = {
 
 describe('Social graph read boundaries', () => {
   afterEach(() => jest.restoreAllMocks());
+  it('distinguishes missing-account funding from the contract minimum at the same block', async () => {
+    const account = jest.fn();
+    const dry = jest.fn();
+    const reader = new SocialGraphReader(
+      {
+        getTopHeader: async () => ({ hash: top, height: 10 }),
+        getAccountByPubkeyAndHash: account,
+        protectedDryRunTxs: dry,
+      } as any,
+      identity,
+    );
+    const policy = jest.fn().mockResolvedValue({
+      decodedResult: [{ minimum_balance: 1n }, 3n, null],
+    });
+    (reader as any).contract = Promise.resolve({ get_policy: policy });
+    const check = (action = 'follow') =>
+      reader.precheck(action, 'ak_a', 'ak_b');
+    const missing = {
+      statusCode: 404,
+      response: { parsedBody: { reason: 'Account not found' } },
+    };
+    account.mockRejectedValue(missing);
+    await expect(check()).resolves.toMatchObject({
+      reason: 'LOW_BALANCE',
+      suggested_http_status: 409,
+      gas_used: null,
+    });
+    expect(account).toHaveBeenCalledWith('ak_a', top);
+    expect(policy).toHaveBeenCalledWith({ top, callStatic: true });
+    await expect(check('unfollow')).resolves.toMatchObject({
+      reason: 'INSUFFICIENT_NETWORK_FUNDS',
+      suggested_http_status: 422,
+    });
+    account.mockRejectedValueOnce({
+      statusCode: 404,
+      message: 'v3/accounts/ak_a/hash/kh_abc error: Account not found',
+    });
+    await expect(check()).resolves.toMatchObject({ reason: 'LOW_BALANCE' });
+    account.mockRejectedValueOnce({
+      statusCode: 404,
+      response: { parsedBody: { reason: 'Block not found' } },
+    });
+    await expect(check()).rejects.toMatchObject({ status: 503 });
+    account.mockRejectedValueOnce({ ...missing, statusCode: 503 });
+    await expect(check()).rejects.toMatchObject({ status: 503 });
+    policy.mockResolvedValue({ decodedResult: [{ minimum_balance: 0n }, 4n] });
+    await expect(check()).resolves.toMatchObject({
+      reason: 'INSUFFICIENT_NETWORK_FUNDS',
+      suggested_http_status: 422,
+      config_version: '4',
+      gas_used: null,
+    });
+    expect(dry).not.toHaveBeenCalled();
+  });
+  it('reports the follow minimum before network funds when the caller cannot pay the dry-run', async () => {
+    const dry = jest.fn().mockResolvedValue({
+      results: [
+        {
+          type: 'contract_call',
+          result: 'error',
+          reason: 'Internal error:\n  insufficient_funds\n',
+        },
+      ],
+    });
+    const reader = new SocialGraphReader(
+      {
+        getTopHeader: async () => ({ hash: top, height: 10 }),
+        getAccountByPubkeyAndHash: async () => ({
+          kind: 'basic',
+          nonce: 3,
+          balance: 5n,
+        }),
+        protectedDryRunTxs: dry,
+      } as any,
+      identity,
+    );
+    const policy = jest.fn().mockResolvedValue({
+      decodedResult: [{ minimum_balance: 6n }, 3n, null],
+    });
+    (reader as any).contract = Promise.resolve({
+      _name: 'SocialContract',
+      _calldata: { encode: () => 'cb_encoded' },
+      get_policy: policy,
+    });
+    const check = (action = 'follow') =>
+      reader.precheck(action, 'ak_a', 'ak_b');
+    await expect(check()).resolves.toMatchObject({
+      simulation: 'rejected',
+      reason: 'LOW_BALANCE',
+      suggested_http_status: 409,
+      gas_used: null,
+    });
+    await expect(check('block')).resolves.toMatchObject({
+      reason: 'INSUFFICIENT_NETWORK_FUNDS',
+      suggested_http_status: 422,
+    });
+    policy.mockResolvedValue({
+      decodedResult: [{ minimum_balance: 5n }, 4n, null],
+    });
+    await expect(check()).resolves.toMatchObject({
+      reason: 'INSUFFICIENT_NETWORK_FUNDS',
+      suggested_http_status: 422,
+      config_version: '4',
+      gas_used: null,
+    });
+    expect(dry).toHaveBeenCalledTimes(3);
+  });
+
   it('refreshes adjustable policy while pinning every component to one block and keeping integers exact', async () => {
     const amount = 2n ** 100n;
     const config = {

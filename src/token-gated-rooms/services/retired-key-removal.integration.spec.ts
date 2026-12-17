@@ -199,6 +199,7 @@ d('a replaced nostr key loses its room seat (integration)', () => {
       moderators,
       muted: [],
       deleted: false,
+      state_synced_at: new Date(),
     });
     await repo(Account).save({ address: MEMBER, links: { nostr: OLD_KEY } });
     await setBalance('5000');

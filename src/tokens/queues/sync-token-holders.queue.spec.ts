@@ -6,6 +6,14 @@ jest.mock('@/utils/stabilization-metrics', () => ({
   recordSyncTokenHoldersDuration: jest.fn(),
 }));
 
+function deferredSync() {
+  let finish: (stored: unknown) => void;
+  const promise = new Promise((resolve) => {
+    finish = resolve;
+  });
+  return { promise, finish };
+}
+
 describe('SyncTokenHoldersQueue', () => {
   const saleAddress = 'ct_testAddress' as any;
   let tokenService: { loadAndSaveTokenHoldersFromMdw: jest.Mock };
@@ -16,6 +24,7 @@ describe('SyncTokenHoldersQueue', () => {
   };
   let tokenRefreshState: {
     clearMark: jest.Mock;
+    mark: jest.Mock;
     holdersSnapshot: jest.Mock;
     recordShadowHit: jest.Mock;
   };
@@ -33,6 +42,7 @@ describe('SyncTokenHoldersQueue', () => {
     };
     tokenRefreshState = {
       clearMark: jest.fn().mockResolvedValue(true),
+      mark: jest.fn().mockResolvedValue(1),
       holdersSnapshot: jest.fn(),
       recordShadowHit: jest.fn().mockResolvedValue(undefined),
     };
@@ -41,6 +51,11 @@ describe('SyncTokenHoldersQueue', () => {
       tokenHoldersLockService as any,
       tokenRefreshState as any,
     );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
   });
 
   it('clears timeout handle when sync completes quickly', async () => {
@@ -74,25 +89,19 @@ describe('SyncTokenHoldersQueue', () => {
   });
 
   it('joins in-flight sync for the same token and avoids overlap', async () => {
-    let resolveFirst: (stored: unknown) => void = () => undefined;
-    const firstPromise = new Promise((resolve) => {
-      resolveFirst = resolve;
-    });
-
-    tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(firstPromise);
+    const lock = deferredSync();
+    tokenHoldersLockService.acquireLock.mockReturnValue(lock.promise);
+    const { promise, finish } = deferredSync();
+    tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
 
     const firstJob = queue.process({ data: { saleAddress } } as any);
-    await Promise.resolve();
     const secondJob = queue.process({
       data: { saleAddress, clearMarkVersion: '42' },
     } as any);
-    await Promise.resolve();
 
-    expect(tokenService.loadAndSaveTokenHoldersFromMdw).toHaveBeenCalledTimes(
-      1,
-    );
-
-    resolveFirst({ aex9Address: 'ct_aex9', holders: [] });
+    expect(tokenHoldersLockService.acquireLock).toHaveBeenCalledTimes(1);
+    lock.finish('lock-owner');
+    finish({ aex9Address: 'ct_aex9', holders: [] });
     await Promise.all([firstJob, secondJob]);
 
     expect(tokenService.loadAndSaveTokenHoldersFromMdw).toHaveBeenCalledTimes(
@@ -126,19 +135,14 @@ describe('SyncTokenHoldersQueue', () => {
     expect(joinResult).toBeInstanceOf(Error);
     expect((joinResult as Error).message).toMatch(/timeout/);
     expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
-
-    jest.useRealTimers();
   });
 
-  it('after main sync times out, the retry joins the still-running sync and the lock stays held', async () => {
+  it('clears the owner mark once after a timed-out sync succeeds', async () => {
     jest.useFakeTimers();
     (queue as any).jobTimeoutMs = 10;
 
-    let resolveFirst: (stored: unknown) => void = () => undefined;
-    const firstPromise = new Promise((resolve) => {
-      resolveFirst = resolve;
-    });
-    tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(firstPromise);
+    const { promise, finish } = deferredSync();
+    tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
     const data = { saleAddress, clearMarkVersion: '41' };
 
     const firstJobPromise = queue
@@ -155,14 +159,12 @@ describe('SyncTokenHoldersQueue', () => {
     );
     expect(tokenHoldersLockService.acquireLock).toHaveBeenCalledTimes(1);
 
-    resolveFirst({ aex9Address: 'ct_aex9', holders: [] });
+    finish({ aex9Address: 'ct_aex9', holders: [] });
     await retryJobPromise;
     expect(tokenHoldersLockService.releaseLock).toHaveBeenCalledTimes(1);
-    expect((queue as any).inFlightSyncs.size).toBe(0);
-    // Neither job saw the store complete as its own; the next day re-reads.
-    expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
-
-    jest.useRealTimers();
+    expect(tokenRefreshState.clearMark.mock.calls).toEqual([
+      [saleAddress, '41'],
+    ]);
   });
 
   it('starts a fresh sync once the running one has outlived the lock TTL', async () => {
@@ -170,14 +172,14 @@ describe('SyncTokenHoldersQueue', () => {
     (queue as any).jobTimeoutMs = 10;
     tokenHoldersLockService.lockTtlMs = 30;
 
-    let resolveSecond: () => void = () => undefined;
+    const first = deferredSync();
+    const second = deferredSync();
+    tokenHoldersLockService.acquireLock
+      .mockResolvedValueOnce('old-owner')
+      .mockResolvedValueOnce('new-owner');
     tokenService.loadAndSaveTokenHoldersFromMdw
-      .mockReturnValueOnce(new Promise<void>(() => {}))
-      .mockReturnValueOnce(
-        new Promise<void>((resolve) => {
-          resolveSecond = resolve;
-        }),
-      );
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
 
     const firstJobPromise = queue
       .process({ data: { saleAddress } } as any)
@@ -191,10 +193,20 @@ describe('SyncTokenHoldersQueue', () => {
       2,
     );
 
-    resolveSecond();
-    await secondJobPromise;
+    first.finish(null);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(tokenHoldersLockService.releaseLock.mock.calls).toEqual([
+      [saleAddress, 'old-owner'],
+    ]);
 
-    jest.useRealTimers();
+    const joiner = queue.process({ data: { saleAddress } } as any);
+    second.finish(null);
+    await Promise.all([secondJobPromise, joiner]);
+    expect(tokenHoldersLockService.acquireLock).toHaveBeenCalledTimes(2);
+    expect(tokenHoldersLockService.releaseLock.mock.calls).toEqual([
+      [saleAddress, 'old-owner'],
+      [saleAddress, 'new-owner'],
+    ]);
   });
 
   it('releases distributed lock when sync throws', async () => {
@@ -210,6 +222,19 @@ describe('SyncTokenHoldersQueue', () => {
       saleAddress,
       'lock-owner',
     );
+  });
+
+  it('marks the token if Redis lock acquisition fails', async () => {
+    tokenHoldersLockService.acquireLock.mockRejectedValue(
+      new Error('Redis unavailable'),
+    );
+
+    await expect(
+      queue.process({ data: { saleAddress } } as any),
+    ).rejects.toThrow('Redis unavailable');
+
+    expect(tokenRefreshState.mark).toHaveBeenCalledWith([saleAddress]);
+    expect(tokenHoldersLockService.releaseLock).not.toHaveBeenCalled();
   });
 
   it('schedules a delayed retry for contract-not-ready sync failures', async () => {
@@ -228,7 +253,7 @@ describe('SyncTokenHoldersQueue', () => {
       expect.objectContaining({
         jobId: `syncTokenHolders-retry-${saleAddress}`,
         delay: 60_000,
-        attempts: 1,
+        attempts: 3,
       }),
     );
     expect(tokenHoldersLockService.releaseLock).toHaveBeenCalledWith(
@@ -253,6 +278,221 @@ describe('SyncTokenHoldersQueue', () => {
       expect.anything(),
     );
     expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
+  });
+
+  describe('writes skipped by a trade during the read', () => {
+    beforeEach(() => {
+      tokenService.loadAndSaveTokenHoldersFromMdw.mockResolvedValue('retry');
+    });
+
+    it('schedules a delayed retry that keeps the mark', async () => {
+      const add = jest.fn().mockResolvedValue(undefined);
+
+      await queue.process({
+        data: { saleAddress, clearMarkVersion: '41' },
+        queue: { add },
+      } as any);
+
+      expect(add).toHaveBeenCalledWith(
+        { saleAddress, clearMarkVersion: '41', tradeRetries: 1 },
+        expect.objectContaining({
+          jobId: `syncTokenHolders-trade-retry-${saleAddress}-1`,
+          delay: 30_000,
+          attempts: 3,
+          backoff: { type: 'fixed', delay: 240_000 },
+        }),
+      );
+      expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
+    });
+
+    it('gives each retry its own job id', async () => {
+      const add = jest.fn().mockResolvedValue(undefined);
+
+      await queue.process({
+        data: { saleAddress, tradeRetries: 2 },
+        queue: { add },
+      } as any);
+
+      expect(add).toHaveBeenCalledWith(
+        { saleAddress, tradeRetries: 3 },
+        expect.objectContaining({
+          jobId: `syncTokenHolders-trade-retry-${saleAddress}-3`,
+        }),
+      );
+    });
+
+    it('stops after the retry limit', async () => {
+      const add = jest.fn();
+
+      await queue.process({
+        data: { saleAddress, tradeRetries: 3 },
+        queue: { add },
+      } as any);
+
+      expect(add).not.toHaveBeenCalled();
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith([saleAddress]);
+      expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 2])(
+      'schedules one late retry after the owner timed out with %i joiners',
+      async (joinerCount) => {
+        jest.useFakeTimers();
+        (queue as any).jobTimeoutMs = 10;
+
+        const { promise, finish } = deferredSync();
+        tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
+        const ownerAdd = jest.fn().mockResolvedValue(undefined);
+        const joinerAdd = jest.fn();
+        const data = { saleAddress, clearMarkVersion: '41' };
+        const owner = queue.process({ data, queue: { add: ownerAdd } } as any);
+        const ownerTimedOut = expect(owner).rejects.toThrow('timeout');
+        await jest.advanceTimersByTimeAsync(10);
+        await ownerTimedOut;
+
+        const joiners = Array.from({ length: joinerCount }, () =>
+          queue.process({ data, queue: { add: joinerAdd } } as any),
+        );
+        finish('retry');
+        await Promise.all(joiners);
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(
+          tokenService.loadAndSaveTokenHoldersFromMdw,
+        ).toHaveBeenCalledTimes(1);
+        expect(ownerAdd).toHaveBeenCalledTimes(1);
+        expect(ownerAdd).toHaveBeenCalledWith(
+          { ...data, tradeRetries: 1 },
+          expect.objectContaining({
+            jobId: `syncTokenHolders-trade-retry-${saleAddress}-1`,
+            delay: 30_000,
+          }),
+        );
+        expect(joinerAdd).not.toHaveBeenCalled();
+        expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
+        expect(tokenHoldersLockService.releaseLock).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('fails a contended recovery job so Bull can retry the same attempt', async () => {
+      tokenHoldersLockService.acquireLock.mockResolvedValueOnce(null);
+      const add = jest.fn().mockResolvedValue(undefined);
+      const job = {
+        id: `syncTokenHolders-trade-retry-${saleAddress}-1`,
+        data: { saleAddress, tradeRetries: 1 },
+        queue: { add },
+        attemptsMade: 0,
+        opts: { attempts: 3 },
+      } as any;
+
+      await expect(queue.process(job)).rejects.toThrow('lock is busy');
+      expect(add).not.toHaveBeenCalled();
+      expect(
+        tokenService.loadAndSaveTokenHoldersFromMdw,
+      ).not.toHaveBeenCalled();
+
+      await queue.process({ ...job, attemptsMade: 1 });
+      expect(add).toHaveBeenCalledWith(
+        { saleAddress, tradeRetries: 2 },
+        expect.objectContaining({
+          jobId: `syncTokenHolders-trade-retry-${saleAddress}-2`,
+        }),
+      );
+    });
+
+    it('keeps a delayed retry alive when a different local job owns its sync', async () => {
+      const { promise, finish } = deferredSync();
+      tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
+      const add = jest.fn().mockResolvedValue(undefined);
+      const owner = queue.process({
+        id: `syncTokenHolders-${saleAddress}`,
+        data: { saleAddress },
+        queue: { add },
+      } as any);
+      const retryJob = {
+        id: `syncTokenHolders-trade-retry-${saleAddress}-1`,
+        data: { saleAddress, tradeRetries: 1 },
+        queue: { add },
+        attemptsMade: 0,
+        opts: { attempts: 3 },
+      } as any;
+
+      await expect(queue.process(retryJob)).rejects.toThrow('lock is busy');
+      expect(tokenHoldersLockService.acquireLock).toHaveBeenCalledTimes(1);
+
+      finish('retry');
+      await owner;
+      expect(add).toHaveBeenCalledTimes(1);
+      expect(add).toHaveBeenCalledWith(
+        { saleAddress, tradeRetries: 1 },
+        expect.objectContaining({ jobId: retryJob.id }),
+      );
+    });
+
+    it('keeps an exhausted contended retry eligible for a refresh', async () => {
+      tokenHoldersLockService.acquireLock.mockResolvedValue(null);
+      const add = jest.fn();
+
+      await expect(
+        queue.process({
+          data: { saleAddress, tradeRetries: 1 },
+          queue: { add },
+          attemptsMade: 2,
+          opts: { attempts: 3 },
+        } as any),
+      ).rejects.toThrow('lock is busy');
+
+      expect(add).not.toHaveBeenCalled();
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith([saleAddress]);
+    });
+
+    it.each([
+      [0, false],
+      [2, true],
+    ])(
+      'marks a recovery left running by a timeout after %i attempts: %s',
+      async (attemptsMade, marked) => {
+        jest.useFakeTimers();
+        (queue as any).jobTimeoutMs = 10;
+        tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(
+          deferredSync().promise,
+        );
+
+        const job = queue.process({
+          data: { saleAddress, tradeRetries: 1 },
+          queue: { add: jest.fn() },
+          attemptsMade,
+          opts: { attempts: 3 },
+        } as any);
+        const timedOut = expect(job).rejects.toThrow('timeout');
+        await jest.advanceTimersByTimeAsync(10);
+        await timedOut;
+
+        expect(tokenRefreshState.mark).toHaveBeenCalledTimes(marked ? 1 : 0);
+      },
+    );
+
+    it('marks the token if a late retry cannot be enqueued', async () => {
+      jest.useFakeTimers();
+      (queue as any).jobTimeoutMs = 10;
+      const { promise, finish } = deferredSync();
+      tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
+      const add = jest.fn().mockRejectedValue(new Error('Redis unavailable'));
+
+      const owner = queue.process({
+        data: { saleAddress },
+        queue: { add },
+      } as any);
+      const ownerTimedOut = expect(owner).rejects.toThrow('timeout');
+      await jest.advanceTimersByTimeAsync(10);
+      await ownerTimedOut;
+      finish('retry');
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(add).toHaveBeenCalledTimes(1);
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith([saleAddress]);
+      expect(tokenHoldersLockService.releaseLock).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('refresh marks', () => {

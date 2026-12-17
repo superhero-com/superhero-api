@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { Token } from '@/tokens/entities/token.entity';
 import { NotificationService } from '@/notifications/core/notification.service';
 import { DeviceService } from '@/notifications/services/device.service';
+import { findConfirmedNotificationRoom } from '../notifications/notification-room';
 import { RoomMessageNotification } from '../notifications/room-message.notification';
 import { RoomPreferencesService } from '../services/room-preferences.service';
 import {
@@ -33,7 +34,7 @@ import {
  *      per-room `room_notification_preference.muted` OR the type-level
  *      `room-messages` switch) so a mute toggled between enqueue and delivery is
  *      still honored before we build the notification;
- *   3. re-resolve the room symbol (never trust the queued snapshot);
+ *   3. check room confirmation and re-resolve the room symbol;
  *   4. dispatch the coalesced {@link RoomMessageNotification} via
  *      {@link NotificationService} (which re-applies its own type-level chokepoint).
  *
@@ -92,8 +93,13 @@ export class RoomMessageNotifyProcessor {
       return;
     }
 
-    // (3) Best-effort fresh room label (fall back to the queued symbol).
-    const freshSymbol = (await this.resolveSymbol(sale_address)) ?? symbol;
+    const room = await findConfirmedNotificationRoom(
+      this.tokenRepo,
+      sale_address,
+    );
+    if (!room) {
+      return;
+    }
 
     // (4) Dispatch the coalesced push. `messageKey` keys the dedup key off this
     // coalescing window so successive windows for the same (room, recipient) are
@@ -102,7 +108,7 @@ export class RoomMessageNotifyProcessor {
       { address: recipient as Encoded.AccountAddress },
       new RoomMessageNotification({
         saleAddress: sale_address,
-        symbol: freshSymbol,
+        symbol: room.symbol ?? symbol,
         messageKey: this.messageKey(window_started_at, sample_event_id),
       }),
     );
@@ -122,20 +128,5 @@ export class RoomMessageNotifyProcessor {
       return `w${windowStartedAt}`;
     }
     return sampleEventId || undefined;
-  }
-
-  /** Resolve the token symbol for nicer copy; undefined when unknown. */
-  private async resolveSymbol(
-    saleAddress: string,
-  ): Promise<string | undefined> {
-    try {
-      const token = await this.tokenRepo.findOne({
-        where: { sale_address: saleAddress },
-        select: { sale_address: true, symbol: true },
-      });
-      return token?.symbol ?? undefined;
-    } catch {
-      return undefined;
-    }
   }
 }

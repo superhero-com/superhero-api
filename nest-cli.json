@@ -8,6 +8,10 @@
       { "include": "shorts/releases/**/*.json", "outDir": "dist" },
       { "include": "profile-media/image-worker.cjs", "outDir": "dist" },
       { "include": "profile-media/image-worker.cjs", "outDir": "dist/src" },
+      {
+        "include": "token-gated-rooms/nostr/room-metadata.cjs",
+        "outDir": "dist"
+      },
       { "include": "../views/**/*", "outDir": "dist/views" },
       { "include": "profile/contract/*.json", "outDir": "dist" },
       { "include": "profile/contract/*.json", "outDir": "dist/src" }

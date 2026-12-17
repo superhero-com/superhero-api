@@ -3,11 +3,12 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigType } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Queue } from 'bull';
-import { In, Not, Repository } from 'typeorm';
+import { In, IsNull, LessThanOrEqual, Not, Or, Repository } from 'typeorm';
 import { Token } from '@/tokens/entities/token.entity';
 import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
 import tgrConfig from '../config/tgr.config';
 import { RoomMembership } from '../entities/room-membership.entity';
+import { removalNeedsNoPublish } from '../enums/nostr-room-state.enum';
 import { groupIdFor } from '../nostr/group-id';
 import { removeUser } from '../nostr/nip29';
 import { publishNip29JobOptions } from '../queues/publish-nip29.job-options';
@@ -22,6 +23,11 @@ import { RoomAdminsService } from './room-admins.service';
  * gate (`flushDueEvictions`) — req §6/§7.
  */
 const SYNC_STATE_ID = 'global';
+
+interface EvictionTarget {
+  groupId: string;
+  removalNeedsNoPublish: boolean;
+}
 
 /**
  * Reorg-gated membership eviction (Task 11, plan §6.5). Splits the eviction of a
@@ -131,27 +137,18 @@ export class ReorgEvictionService {
     let buffered = 0;
     for (const saleAddress of sales) {
       try {
-        // Candidates: published, now-ineligible, non-admin. (An admin row is
-        // exempt from balance eviction, §6.7 — Task 08 owns admin convergence.)
-        const candidates = await this.membershipRepo.find({
-          where: {
+        // Pin held rows to added so the pending-removal scan leaves them alone.
+        const { affected } = await this.membershipRepo.update(
+          {
             sale_address: saleAddress,
             eligible: false,
             role: Not('admin'),
             relay_state: In(['added', 'pending_remove']),
+            held_until_height: Or(IsNull(), LessThanOrEqual(heldUntil)),
           },
-        });
-        for (const row of candidates) {
-          await this.membershipRepo.update(
-            { id: row.id },
-            // Pin back to `added`: the member must remain in `39002` for the whole
-            // hold window (a `pending_remove` would otherwise be picked up by the
-            // Task 10 publish-pending scan and evicted immediately — the buffer is
-            // the whole point). The hold gates the flush, not the relay_state.
-            { held_until_height: heldUntil, relay_state: 'added' },
-          );
-          buffered += 1;
-        }
+          { held_until_height: heldUntil, relay_state: 'added' },
+        );
+        buffered += affected ?? 0;
       } catch (error: any) {
         this.logger.error(
           `bufferEvictions(${saleAddress}) failed: ${error?.message ?? error}`,
@@ -203,13 +200,14 @@ export class ReorgEvictionService {
   /**
    * Flush evictions whose reorg hold has passed (req §7) — WORKER process (it
    * publishes). Selects `room_membership WHERE held_until_height IS NOT NULL AND
-   * held_until_height <= currentHeight AND eligible=false AND role <> 'admin'`; for
+   * held_until_height <= currentHeight`; for
    * each due row:
    *   - if it is `eligible=true` again (a follow-up reorg restored it) → CANCEL:
    *     clear `held_until_height`, leave `relay_state` (`added`), publish nothing;
-   *   - else enqueue `9001` `removeUser` via `worker:publish-nip29`, flip the row
-   *     to `pending_remove`, and clear `held_until_height`. The ACK seam (Task 10
-   *     `onPublishAck`) then drives `pending_remove → removed`.
+   *   - else flip the row to `pending_remove`, clear `held_until_height`, and
+   *     enqueue `9001` `removeUser` via `worker:publish-nip29`. The ACK seam (Task
+   *     10 `onPublishAck`) then drives `pending_remove → removed`. A room that
+   *     {@link removalNeedsNoPublish} gets no `9001`.
    *
    * The depth gate is enforced by the `held_until_height <= currentHeight`
    * predicate: a removal whose hold has NOT passed is simply not selected (req §7).
@@ -236,7 +234,7 @@ export class ReorgEvictionService {
     let cursorId = 0;
     let published = 0;
     let cancelled = 0;
-    const groupIds = new Map<string, string>();
+    const rooms = new Map<string, EvictionTarget>();
 
     for (;;) {
       const due = await this.membershipRepo
@@ -244,8 +242,6 @@ export class ReorgEvictionService {
         .where('m.id > :cursor', { cursor: cursorId })
         .andWhere('m.held_until_height IS NOT NULL')
         .andWhere('m.held_until_height <= :current', { current })
-        .andWhere('m.eligible = false')
-        .andWhere("m.role <> 'admin'")
         .orderBy('m.id', 'ASC')
         .limit(limit)
         .getMany();
@@ -257,57 +253,42 @@ export class ReorgEvictionService {
       for (const row of due) {
         cursorId = Math.max(cursorId, row.id);
         try {
-          // Re-confirm at flush time (a reorg may have re-org'd back, req §7).
-          const fresh = await this.membershipRepo.findOne({
-            where: { id: row.id },
-          });
-          if (!fresh || fresh.held_until_height === null) {
-            continue; // raced with another flush / a cancel
-          }
-          if (fresh.eligible) {
-            // Eligibility restored before the hold passed → cancel the eviction.
-            await this.membershipRepo.update(
-              { id: fresh.id },
-              { held_until_height: null },
-            );
-            cancelled += 1;
-            continue;
-          }
-          // Still ineligible. A configured admin is never balance-evicted (§6.7) —
-          // belt-and-braces over the `role` predicate (handles a moderator whose
-          // pubkey is in TG_ROOM_ADMINS but role row not yet promoted).
-          if (this.roomAdmins?.isConfiguredAdmin(fresh.member_pubkey)) {
-            await this.membershipRepo.update(
-              { id: fresh.id },
-              { held_until_height: null },
-            );
-            cancelled += 1;
-            continue;
-          }
-          if (!fresh.member_pubkey) {
-            // Nothing to remove on the relay (never published) — just clear hold.
-            await this.membershipRepo.update(
-              { id: fresh.id },
-              { held_until_height: null },
-            );
-            cancelled += 1;
+          const unchanged = {
+            id: row.id,
+            eligible: row.eligible,
+            role: row.role,
+            member_pubkey: row.member_pubkey ?? IsNull(),
+            relay_state: row.relay_state,
+            held_until_height: row.held_until_height,
+          };
+          if (
+            row.eligible ||
+            row.role === 'admin' ||
+            !row.member_pubkey ||
+            this.roomAdmins?.isConfiguredAdmin(row.member_pubkey) ||
+            !['added', 'pending_remove'].includes(row.relay_state)
+          ) {
+            const { affected } = await this.membershipRepo.update(unchanged, {
+              held_until_height: null,
+            });
+            cancelled += affected ?? 0;
             continue;
           }
 
-          const groupId = await this.resolveGroupId(
-            fresh.sale_address,
-            groupIds,
-          );
+          const room = await this.resolveRoom(row.sale_address, rooms);
+          // Before queueing: the publish worker drops a 9001 for a held row. If
+          // queueing fails, membership-sync's scan sends the pending_remove.
+          const { affected } = await this.membershipRepo.update(unchanged, {
+            relay_state: 'pending_remove',
+            held_until_height: null,
+          });
+          if (!affected || room.removalNeedsNoPublish) {
+            continue; // membership-sync's scan records it as removed
+          }
           await this.enqueueRemove(
-            groupId,
-            fresh.sale_address,
-            fresh.member_pubkey,
-          );
-          // Flip to pending_remove + clear the hold so it is not re-flushed; the
-          // Task 10 ACK seam drives pending_remove → removed on the relay ACK.
-          await this.membershipRepo.update(
-            { id: fresh.id },
-            { relay_state: 'pending_remove', held_until_height: null },
+            room.groupId,
+            row.sale_address,
+            row.member_pubkey,
           );
           published += 1;
         } catch (error: any) {
@@ -334,11 +315,11 @@ export class ReorgEvictionService {
 
   // ── helpers ─────────────────────────────────────────────────────────────────
 
-  /** Resolve + memoize the NIP-29 group id for a sale (D3 verbatim). */
-  private async resolveGroupId(
+  /** Resolve + memoize a sale's NIP-29 group id (D3 verbatim) and room state. */
+  private async resolveRoom(
     saleAddress: string,
-    cache: Map<string, string>,
-  ): Promise<string> {
+    cache: Map<string, EvictionTarget>,
+  ): Promise<EvictionTarget> {
     const cached = cache.get(saleAddress);
     if (cached) {
       return cached;
@@ -346,12 +327,15 @@ export class ReorgEvictionService {
     const token = await this.tokenRepo.findOne({
       where: { sale_address: saleAddress },
     });
-    const groupId = groupIdFor({
-      sale_address: saleAddress,
-      nostr_group_id: token?.nostr_group_id,
-    });
-    cache.set(saleAddress, groupId);
-    return groupId;
+    const room = {
+      groupId: groupIdFor({
+        sale_address: saleAddress,
+        nostr_group_id: token?.nostr_group_id,
+      }),
+      removalNeedsNoPublish: removalNeedsNoPublish(token),
+    };
+    cache.set(saleAddress, room);
+    return room;
   }
 
   /** Enqueue one `9001` remove-user onto `worker:publish-nip29` (Task 07 path). */
