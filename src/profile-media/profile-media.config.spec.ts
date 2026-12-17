@@ -1,6 +1,7 @@
 import { AccountMemory, encode, Encoding } from '@aeternity/aepp-sdk';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { NETWORKS } from '../configs/network';
 import { ProfileMediaChain } from './profile-media-chain.service';
 import {
   profileMediaConfig,
@@ -11,7 +12,7 @@ import { PROFILE_MEDIA_CLEANUP_BUCKET } from './profile-media-source-cleanup.ser
 import { ProfileMediaStorage } from './profile-media-storage.service';
 import { ProfileMediaWorkerModule } from './profile-media-worker.module';
 
-describe('profile media credentials', () => {
+describe('profile media configuration', () => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', {
       NODE_ENV: 'production',
@@ -21,11 +22,66 @@ describe('profile media credentials', () => {
         Buffer.alloc(32, 1),
         Encoding.ContractAddress,
       ),
-      PROFILE_MEDIA_ORIGIN: 'https://web.example',
-      PROFILE_MEDIA_PUBLIC_URL: 'https://api.example/profile-images',
     });
   });
   afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    [
+      'ae_mainnet',
+      'mainnet-production',
+      'https://superhero.com',
+      'https://api.superhero.com',
+    ],
+    [
+      'ae_mainnet',
+      'mainnet-development',
+      'https://dev.superhero.chat',
+      'https://api.dev.superhero.chat',
+    ],
+    [
+      'ae_uat',
+      'testnet-development',
+      'https://superhero.stream',
+      'https://superhero.stream',
+    ],
+  ] as const)(
+    'uses the shared node and public origins for %s / %s',
+    (network, environment, origin, api) => {
+      process.env.AE_NETWORK_ID = network;
+      process.env.SHORTS_SERVICE_ENVIRONMENT = environment;
+      process.env.SHORTS_SERVICE_URL = 'https://storage.example';
+      jest.replaceProperty(NETWORKS[network], 'url', 'https://node.example');
+      expect(profileMediaConfig()).toMatchObject({
+        node: 'https://node.example',
+        origin,
+        publicUrl: `${api}/profile-images`,
+      });
+    },
+  );
+
+  it('keeps the configured website and API origins separate on a custom deployment', () => {
+    process.env.SHORTS_WEB_ORIGIN = 'https://web.example/';
+    process.env.SUPERHERO_API_URL = 'https://api.example/';
+    expect(profileMediaConfig()).toMatchObject({
+      origin: 'https://web.example',
+      publicUrl: 'https://api.example/profile-images',
+    });
+  });
+
+  it.each(['SHORTS_WEB_ORIGIN', 'SUPERHERO_API_URL'])(
+    'validates %s as a trusted HTTPS origin in production',
+    (name) => {
+      for (const value of [
+        'http://example.com',
+        'https://example.com/path',
+        'https://user@example.com',
+      ]) {
+        process.env[name] = value;
+        expect(profileMediaConfig).toThrow(/endpoint/);
+      }
+    },
+  );
 
   it('validates the provider without IPFS credentials and returns only its public address', () => {
     const account = AccountMemory.generate();

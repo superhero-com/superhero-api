@@ -4,6 +4,7 @@ import {
   isAddressValid,
   isEncoded,
 } from '@aeternity/aepp-sdk';
+import { NETWORKS } from '../configs/network';
 import { shortsSecretValue } from '../shorts/shorts-environment';
 
 export const PROFILE_MEDIA_CONFIG = Symbol('PROFILE_MEDIA_CONFIG');
@@ -56,6 +57,18 @@ function endpoint(value: string, path?: string) {
   return url.href.replace(/\/$/, '');
 }
 
+// The wallet signs the website origin. Never derive it from request headers.
+function deploymentOrigins(network: ProfileMediaConfig['network']) {
+  if (network === 'ae_uat')
+    return { web: 'https://superhero.stream', api: 'https://superhero.stream' };
+  if (process.env.SHORTS_SERVICE_ENVIRONMENT === 'mainnet-development')
+    return {
+      web: 'https://dev.superhero.chat',
+      api: 'https://api.dev.superhero.chat',
+    };
+  return { web: 'https://superhero.com', api: 'https://api.superhero.com' };
+}
+
 export function profileMediaConfig(): ProfileMediaConfig {
   if (process.env.PROFILE_MEDIA_ENABLED !== 'true')
     return { enabled: false } as ProfileMediaConfig;
@@ -64,7 +77,7 @@ export function profileMediaConfig(): ProfileMediaConfig {
   const storageContract =
     process.env.PROFILE_MEDIA_STORAGE_CONTRACT || contract;
   if (
-    !['ae_mainnet', 'ae_uat'].includes(network) ||
+    (network !== 'ae_mainnet' && network !== 'ae_uat') ||
     !isAddressValid(contract, Encoding.ContractAddress) ||
     !isAddressValid(storageContract, Encoding.ContractAddress)
   )
@@ -88,21 +101,17 @@ export function profileMediaConfig(): ProfileMediaConfig {
     maxStoredBytes > 1073741824
   )
     throw new Error('Invalid profile media storage budget');
+  const { web, api } = deploymentOrigins(network);
+  const apiOrigin = endpoint(process.env.SUPERHERO_API_URL || api, '/');
   return {
     maxStoredBytes,
     enabled: true,
-    network: network as ProfileMediaConfig['network'],
+    network,
     contract: contract as `ct_${string}`,
     storageContract: storageContract as `ct_${string}`,
-    node: endpoint(
-      process.env.PROFILE_MEDIA_NODE ||
-        (network === 'ae_uat'
-          ? 'https://testnet.aeternity.io'
-          : 'https://mainnet.aeternity.io'),
-      '/',
-    ),
-    origin: endpoint(process.env.PROFILE_MEDIA_ORIGIN || '', '/'),
-    publicUrl: endpoint(process.env.PROFILE_MEDIA_PUBLIC_URL || ''),
+    node: NETWORKS[network].url,
+    origin: endpoint(process.env.SHORTS_WEB_ORIGIN || web, '/'),
+    publicUrl: `${apiOrigin}/profile-images`,
     scope: `${network}:${contract}`,
   };
 }

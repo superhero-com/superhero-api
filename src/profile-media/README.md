@@ -27,7 +27,9 @@ To recover after reloading or session expiry, poll `GET /writes/:id/status?addre
 
 ## Runtime configuration
 
-Apply `ProfileAndPostMedia1792954800001` before enabling the module. Configure `PROFILE_MEDIA_ENABLED=true`, `AE_NETWORK_ID`, `PROFILE_MEDIA_CONTRACT` (AddressLink), `PROFILE_MEDIA_ORIGIN` (exact website origin) and `PROFILE_MEDIA_PUBLIC_URL` (the dedicated `/profile-images` base). `PROFILE_MEDIA_NODE` defaults to the selected network's node. Supply credentials as inline environment values from the deployment secret manager. Replace any previous credential file settings and restart the affected process after rotating a secret.
+Apply `ProfileAndPostMedia1792954800001` before enabling the module. Configure `PROFILE_MEDIA_ENABLED=true`, `AE_NETWORK_ID` and `PROFILE_MEDIA_CONTRACT` (AddressLink). Supply credentials as inline environment values from the deployment secret manager. Replace any previous credential file settings and restart the affected process after rotating a secret.
+
+The API uses the shared node for `AE_NETWORK_ID`. The website origin in wallet challenges and the public API origin default to the production site on mainnet, the development site for `SHORTS_SERVICE_ENVIRONMENT=mainnet-development`, and `https://superhero.stream` on testnet. Image URLs use the public API origin plus `/profile-images`. Custom deployments can supply the existing `SHORTS_WEB_ORIGIN` and `SUPERHERO_API_URL` runtime values as exact HTTPS origins. Check `GET /api/profile-media/config` against the website and its image route before accepting uploads.
 
 | Process | Credentials |
 | --- | --- |
