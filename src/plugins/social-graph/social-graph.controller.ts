@@ -292,6 +292,16 @@ export class SocialGraphController {
   @ApiResponse({ status: 204, description: 'Advisory simulation passed.' })
   @ApiResponse({ status: 409, description: 'Contract rejected the action.' })
   @ApiResponse({
+    status: 422,
+    description:
+      'The caller has too little AE to pay any network fee. A 204 does not mean the fee is covered.',
+    example: {
+      statusCode: 422,
+      error: 'INSUFFICIENT_NETWORK_FUNDS',
+      message: 'INSUFFICIENT_NETWORK_FUNDS',
+    },
+  })
+  @ApiResponse({
     status: 503,
     description: 'Simulation unavailable; never treat this as approval.',
   })
