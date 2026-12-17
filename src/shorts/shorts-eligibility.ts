@@ -33,6 +33,7 @@ export function officialContentPolicy(
   demoAutoApprove = false,
 ) {
   const allowed =
+    !short.adminHidden &&
     short.publication !== 'withdrawn' &&
     communityGuidelines(short, demoAutoApprove).status === 'eligible';
   // Discovery may later be narrower than serving. Neither may bypass safety.
@@ -60,5 +61,6 @@ export function creatorContent(short: ShortRecord, demoAutoApprove = false) {
         ? 'approved'
         : short.moderation,
     guidelines,
+    visibility: short.adminHidden ? 'hidden' : 'unrestricted',
   };
 }

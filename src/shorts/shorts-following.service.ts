@@ -131,6 +131,7 @@ export class ShortsFollowingService {
           SELECT id,created_at FROM shorts_content
           WHERE network=$5 AND contract=$6 AND creator=f.to_address
           AND body->>'publication'='published' AND body->>'moderation'='approved'
+          AND body->'adminHidden' IS DISTINCT FROM 'true'::jsonb
           AND ($7::bigint IS NULL OR (created_at,id)<($7,$8))
           ORDER BY created_at DESC,id DESC LIMIT $9
         ) c WHERE ${this.eligible}
