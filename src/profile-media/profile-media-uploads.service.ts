@@ -1,3 +1,4 @@
+import { ProfileMediaRemote } from './profile-media-remote.service';
 import {
   BadRequestException,
   ConflictException,
@@ -19,10 +20,10 @@ import {
   MediaRole,
   mediaRole,
   IMAGE_MAX_BYTES,
+  IMAGE_PART_BYTES,
 } from './profile-media.config';
 
 export const PROFILE_MEDIA_OBJECTS = Symbol('PROFILE_MEDIA_OBJECTS');
-export const IMAGE_PART_BYTES = 1024 * 1024;
 interface Part {
   object: PrivateObjectRef;
   iv: string;
@@ -38,6 +39,7 @@ export class ProfileMediaUploads {
     @Inject(PROFILE_MEDIA_OBJECTS)
     readonly objects: ShortsPrivateObjectsService,
     @Inject(PROFILE_MEDIA_CONFIG) readonly config: ProfileMediaConfig,
+    private readonly remote: ProfileMediaRemote,
   ) {}
   scope() {
     return {
@@ -89,6 +91,8 @@ export class ProfileMediaUploads {
       !/^[a-f0-9]{64}$/.test(sha256)
     )
       throw new BadRequestException('Invalid image upload');
+    if (!this.objects || !(await this.remote.healthy()))
+      throw new ServiceUnavailableException('Image storage unavailable');
     this.objects.assertDirectUploadsConfigured();
     const id = randomUUID();
     await this.db.transaction(async (db) => {

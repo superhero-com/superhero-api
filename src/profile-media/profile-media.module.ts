@@ -1,3 +1,7 @@
+import { ProfileMediaEdgeController } from './profile-media-edge.controller';
+import { ProfileMediaAssets } from './profile-media-assets.service';
+import { ProfileMediaCleanup } from './profile-media-cleanup.service';
+import { ProfileMediaCoordinator } from './profile-media-coordinator.service';
 import { PostMediaService } from './post-media.service';
 import { Module } from '@nestjs/common';
 import { ProfileMediaCoreModule } from './profile-media-core.module';
@@ -11,8 +15,11 @@ import {
 } from './profile-media.controller';
 
 @Module({
-  imports: [ProfileMediaCoreModule.forApi()],
+  imports: [ProfileMediaCoreModule],
   providers: [
+    ProfileMediaAssets,
+    ProfileMediaCleanup,
+    ProfileMediaCoordinator,
     ProfileMediaChain,
     ProfileMediaService,
     PostMediaService,
@@ -20,7 +27,7 @@ import {
     ProfileMediaGate,
     ProfileMediaSession,
   ],
-  controllers: [ProfileMediaController],
+  controllers: [ProfileMediaController, ProfileMediaEdgeController],
   exports: [ProfileMediaService],
 })
 export class ProfileMediaModule {}

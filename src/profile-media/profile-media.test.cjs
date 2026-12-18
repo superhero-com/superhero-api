@@ -16,15 +16,12 @@ const request = require('supertest');
 const sharp = require('sharp');
 const { ProfileMediaModule } = require('./profile-media.module');
 const { ProfileMediaChain } = require('./profile-media-chain.service');
-const { profileImageHash } = require('./profile-media-storage.service');
+const profileImageHash = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
 const { ProfileMediaAuth } = require('./profile-media-auth.service');
-const { ProfileMediaEncoder } = require('./profile-media-encoder.service');
+const {ProfileMediaRemote}=require('./profile-media-remote.service');
 const { ProfileMediaDatabase } = require('./profile-media-database.service');
 const { ProfileMediaUploads, PROFILE_MEDIA_OBJECTS } = require('./profile-media-uploads.service');
-const { ProfileMediaWorker } = require('./profile-media-worker.service');
-const { ProfileMediaAssets } = require('./profile-media-assets.service');
-const { ProfileMediaEdgeController } = require('./profile-media-edge.controller');
-const { ProfileMediaGate } = require('./profile-media.controller');
+const { ProfileMediaCoordinator } = require('./profile-media-coordinator.service');
 const { imageReference, profileImageReference } = require('./image-reference');
 const { verifyAeAddressSignature } = require('../profile/services/profile-signature.util');
 const { PROFILE_MEDIA_CONFIG } = require('./profile-media.config');
@@ -34,7 +31,7 @@ const url = process.env.PROFILE_MEDIA_TEST_DATABASE_URL;
 const alice = AccountMemory.generate(), bob = AccountMemory.generate();
 const config = { enabled: true, maxStoredBytes: 268435456, scope: 'profile-media-test', network: 'ae_uat', contract: 'ct_test',
   origin: 'https://profiles.example', publicUrl: 'https://profiles.example/profile-images' };
-let source, app, edge, worker, db, schema, png, token, otherToken, getCount = 0;
+let source, app, worker, db, schema, png, token, otherToken, getCount = 0;
 const assets = new Map(), links = new Map(), writes = new Map(), encrypted = new Map();
 let settled = false;
 const chain = { providerAddress: alice.address, ensureProviders: async () => ({}),
@@ -52,12 +49,38 @@ const chain = { providerAddress: alice.address, ensureProviders: async () => ({}
     links.set(row.address, { ...links.get(row.address), [row.role]: row.cid });
     return 'confirmed';
   } };
-const storage = {
-  prepare: async (files) => ({ cid: `bafy${profileImageHash(Buffer.concat(files.map((f) => f.data))).slice(0,55).replace(/[0189]/g,'a')}`,
-    files: files.map((file) => ({ name: file.name, bytes: file.data.length, sha256: profileImageHash(file.data) })) }),
-  pin: async (files) => { const result = await storage.prepare(files); assets.set(result.cid, files); return result; },
-  read: async (cid, file) => assets.get(cid).find((row) => row.name === file.name).data,
-};
+// Simulate the signed transfer peer. No input bytes are passed by the API.
+const storage = new ProfileMediaRemote(config,{
+  config:{origin:'https://shorts.example'},
+  async request(target,body){
+    assert.equal(target,'/internal/media/profile-images/v1');
+    assert.equal(body.storageContract,config.contract);
+    const ticket='b'.repeat(64);
+    if(body.operation==='health')return {version:1,ready:true};
+    if(body.operation==='prepare'){
+      const {job}=body;
+      assert.ok(job.parts.every(p=>!p.iv && !p.checksum && p.key.includes('profile-'+job.id)));
+      const bytes=Buffer.concat(await Promise.all(job.parts.map(p=>objects.get({network:config.network,contract:config.contract},p))));
+      if(profileImageHash(bytes)!==job.sha256||bytes.toString('ascii',0,4)==='<svg')
+        throw new (require('@nestjs/common').BadRequestException)();
+      const cid='bafy'+profileImageHash(job.address+job.role+job.sha256).slice(0,55).replace(/[0189]/g,'a');
+      const files=['image.webp','thumb.webp','manifest.json'].map(name=>({name,bytes:100,sha256:profileImageHash(name)}));
+      return {version:1,cid,files,ticket};
+    }
+    if(body.operation==='discard')return {version:1,discarded:true};
+    if(body.operation==='pin'){
+      assert.equal(body.ticket,ticket);
+      const [row]=await db.query('SELECT ready FROM profile_media_assets WHERE scope=$1 AND cid=$2',[config.scope,body.cid]);
+      assert.equal(row.ready,false);
+      assets.set(body.cid,true);
+      return {version:1,cid:body.cid,verified:true};
+    }
+    assert.equal(body.operation,'delivery');
+    assert.ok(assets.get(body.cid));
+    assert.ok(['image.webp','thumb.webp'].includes(body.file.name));
+    return {version:1,keyId:'development',ticket};
+  },
+});
 const objects = new ShortsPrivateObjectsService({ endpoint: 'https://internal.example.com', uploadEndpoint: 'https://uploads.example.com',
   region: 'us-east-1', bucket: 'private-images', prefix: 'private', forcePathStyle: true,
   credentials: { accessKeyId: 'only-test', secretAccessKey: 'not-a-real-credential' },
@@ -86,22 +109,18 @@ before(async () => {
   const module = await Test.createTestingModule({ imports: [TestDatabaseModule, ProfileMediaModule] })
     .overrideProvider(PROFILE_MEDIA_CONFIG).useValue(config)
     .overrideProvider(ProfileMediaChain).useValue(chain)
+    .overrideProvider(ProfileMediaRemote).useValue(storage)
     .overrideProvider(PROFILE_MEDIA_OBJECTS).useValue(objects).compile();
-  app = module.createNestApplication(); app.setGlobalPrefix('api');
+  app = module.createNestApplication(); app.setGlobalPrefix('api',{exclude:['profile-images/health','profile-images/images/:cid/:file']});
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }));
   await app.init();
   db = app.get(ProfileMediaDatabase);
-  const processor = new ProfileMediaAssets(db, storage, new ProfileMediaEncoder(), config);
-  worker = new ProfileMediaWorker(db, app.get(ProfileMediaAuth), app.get(ProfileMediaUploads), processor);
-  const edgeModule = await Test.createTestingModule({ controllers: [ProfileMediaEdgeController], providers: [ProfileMediaGate,
-    { provide: ProfileMediaAssets, useValue: processor }, { provide: ProfileMediaDatabase, useValue: { query: (...args) => db.query(...args) } },
-    { provide: ProfileMediaAuth, useValue: app.get(ProfileMediaAuth) }, { provide: PROFILE_MEDIA_CONFIG, useValue: config } ] }).compile();
-  edge = edgeModule.createNestApplication(); await edge.init();
+  worker = app.get(ProfileMediaCoordinator);
   png = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#08ab99' } }).png().toBuffer();
 });
-after(async () => { if (edge) await edge.close(); if (app) await app.close(); objects.onModuleDestroy(); if (source) { await source.query(`DROP SCHEMA ${schema} CASCADE`); await source.destroy(); } });
+after(async () => { if (app) await app.close(); objects.onModuleDestroy(); if (source) { await source.query(`DROP SCHEMA ${schema} CASCADE`); await source.destroy(); } });
 const api = () => request(app.getHttpServer());
-const images = () => request(edge.getHttpServer());
+const images = api;
 const path = '/api/profile-media';
 const post = (route, data, session = token) => api().post(`${path}${route}`).set('Authorization', `Bearer ${session}`).send(data);
 async function login(wallet) {
@@ -139,21 +158,7 @@ async function upload(input, role = 'avatar', session = token, declaredHash = pr
 }
 const status = id => api().get(`${path}/uploads/${id}`).set('Authorization', `Bearer ${token}`).expect(200);
 
-test('decoder strips metadata, enforces dimensions and rejects SVG, malformed and oversized inputs', async () => {
-  const encoder = new ProfileMediaEncoder();
-  const input = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#abc' } }).withMetadata().png().toBuffer();
-  const result = await encoder.encode(input, 'avatar');
-  const metadata = await sharp(result.image).metadata();
-  assert.equal(metadata.width, metadata.height); assert.equal(metadata.format, 'webp'); assert.equal(metadata.exif, undefined);
-  assert.ok(result.image.length < input.length);
-  const cover = await encoder.encode(input, 'cover'); assert.ok(Math.abs(cover.width / cover.height - 8 / 3) < 0.01);
-  for (const bytes of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), input.subarray(0,80), Buffer.alloc(10485761)])
-    await assert.rejects(encoder.encode(bytes, 'avatar'));
-  const tiny = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#000' } }).png().toBuffer();
-  await assert.rejects(encoder.encode(tiny, 'cover'));
-});
-
-test('JSON control plane uses HEAD only; separate worker compresses and edge serves after wallet confirmation', { skip: !url }, async () => {
+test('API sends references only and redirects to Shorts after wallet confirmation', { skip: !url }, async () => {
   token = await login(alice); otherToken = await login(bob);
   await api().post(`${path}/upload/avatar`).set('Authorization', `Bearer ${token}`).attach('file', png, 'avatar.png').expect(404);
   await api().post(`${path}/uploads`).set('Authorization', `Bearer ${token}`).attach('file', png, 'avatar.png').expect(400);
@@ -185,9 +190,10 @@ test('JSON control plane uses HEAD only; separate worker compresses and edge ser
   assert.equal(batch.body[0].avatar_preview_ref, imageReference(cid,true));
   assert.equal(links.get(alice.address).avatar,profileImageReference(cid));
   assert.equal(batch.body[0].avatarurl, `${config.publicUrl}/images/${cid}/image.webp`);
-  const image = await images().get(`/profile-images/images/${cid}/image.webp`).expect(200);
-  assert.equal(image.headers['content-type'], 'image/webp');
-  assert.equal((await sharp(image.body).metadata()).format, 'webp');
+  const image = await images().get(`/profile-images/images/${cid}/image.webp`).expect(302);
+  assert.equal(image.headers.location, 'https://shorts.example/profile-images/development/'+'b'.repeat(64));
+  assert.equal(image.headers['cache-control'],'no-store');
+  await api().get('/profile-images/health').expect(200,{ready:true});
   await images().get(`/profile-images/images/${cid}/manifest.json`).expect(404);
   await api().post(`${path}/reports`).expect(404);
   const remove = await post('/claim', { role: 'avatar', cid: null }).expect(201);
@@ -200,8 +206,7 @@ test('multi-part source resumes after a worker lease expires; invalid bytes neve
   await db.query("UPDATE profile_media_uploads SET state='processing',lease_until=now()-interval '1 second',attempts=1 WHERE id=$1", [id]);
   await worker.process();
   const complete = (await status(id)).body; assert.equal(complete.status, 'ready');
-  const metadata = await sharp(assets.get(complete.cid)[0].data).metadata();
-  assert.ok(Math.abs(metadata.width / metadata.height - 8 / 3) < 0.01);
+  assert.ok(assets.has(complete.cid));
   const bad = await upload(Buffer.from('<svg/>'));
   await worker.process(); assert.equal((await status(bad)).body.status, 'failed');
   const mismatch = await upload(png, 'avatar', token, 'a'.repeat(64));
@@ -265,9 +270,7 @@ test('four direct-uploaded post images preserve aspect ratio, enforce ownership 
     await worker.process();
     const result = (await status(id)).body;
     assert.equal(result.status,'ready'); cids.push(result.cid);
-    const image = await images().get(`/profile-images/images/${result.cid}/image.webp`).expect(200);
-    const meta = await sharp(image.body).metadata();
-    assert.equal(meta.width,1200+i*100); assert.equal(meta.height,800); assert.equal(meta.exif,undefined);
+    await images().get(`/profile-images/images/${result.cid}/image.webp`).expect(302);
     await post('/claim',{role:'avatar',cid:result.cid},session).expect(400);
   }
   await post('/attachments',{cids},otherToken).expect(400);
@@ -284,31 +287,6 @@ test('four direct-uploaded post images preserve aspect ratio, enforce ownership 
   const rows=await db.query('SELECT ready,last_linked_at,cleanup_requested_at FROM profile_media_assets WHERE cid=ANY($1)',[cids]);
   assert.equal(rows.length,4); assert.ok(rows.every(row=>row.ready && row.last_linked_at && !row.cleanup_requested_at));
 });
-
-test('post encoding bounds large images without cropping or enlarging them', async () => {
-  const encoder = new ProfileMediaEncoder();
-  for (const [width,height,expected] of [[4096,2048,[2048,1024]],[400,800,[400,800]],[2048,4096,[1024,2048]]]) {
-    const input=await sharp({create:{width,height,channels:3,background:'#7ab'}}).png().toBuffer();
-    const result=await encoder.encode(input,'post');
-    assert.deepEqual([result.width,result.height],expected);
-    const thumb=await sharp(result.thumb).metadata();
-    assert.ok(thumb.width<=640 && thumb.height<=640);
-  }
-  await assert.rejects(encoder.encode(Buffer.from('<svg/>'),'post'));
-});
-
-test('detailed photos retain a large display image and a bounded small preview for every role', async () => {
-  const encoder = new ProfileMediaEncoder();
-  const input = await sharp(randomBytes(2048 * 2048 * 3), { raw: { width: 2048, height: 2048, channels: 3 } }).jpeg({ quality: 90 }).toBuffer();
-  for (const [role, dimensions] of [['post',[2048,2048]],['avatar',[1024,1024]],['cover',[1920,720]]]) {
-    const result = await encoder.encode(input, role);
-    assert.deepEqual([result.width,result.height],dimensions);
-    assert.ok(result.thumb.length <= 48 * 1024);
-    assert.ok(result.thumb.length < result.image.length / 4);
-    assert.equal((await sharp(result.thumb).metadata()).exif, undefined);
-  }
-});
-
 
 test('avatar and cover claims sign underscore values and expose colon-based API references', { skip: !url }, async () => {
   for (const role of ['avatar','cover']) {
@@ -355,4 +333,23 @@ test('a signature prepared with a namespace unsupported by the identity contract
   assert.match(result.body.message, /review and sign again/);
   const state = await api().get(`${path}/writes/${claim.body.id}/status?address=${alice.address}`).expect(200);
   assert.equal(state.body.status, 'failed');
+});
+
+test('an unreachable image worker fails closed without disabling other API routes', {skip:!url},async()=>{
+ const request=storage.transport.request;
+ try{
+  storage.transport.request=async()=>{throw new Error('offline');};
+  storage.lastHealth=undefined;
+  await api().get(path+'/config').expect(200,{enabled:false});
+  await api().get('/profile-images/health').expect(503);
+  await post('/uploads',{role:'avatar',bytes:png.length,sha256:profileImageHash(png)}).expect(503);
+ }finally{storage.transport.request=request;storage.lastHealth=undefined;}
+});
+
+test('missing provider registration disables the image module without crashing the API', async()=>{
+ const {ProfileMediaService}=require('./profile-media.service');
+ const config={enabled:true};
+ const service=new ProfileMediaService({}, {}, {ensureProviders:async()=>{throw new Error('unregistered');}},config);
+ await service.onApplicationBootstrap();
+ assert.equal(config.enabled,false);
 });

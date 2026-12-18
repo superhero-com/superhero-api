@@ -8,12 +8,10 @@ import {
 
 async function main() {
   const command = process.argv[2];
-  if (
-    !['key', 'status', 'register', 'deploy', 'cleanup-policy'].includes(command)
-  )
-    throw new Error('Use key, status, register, deploy, or cleanup-policy');
+  if (!['key', 'status', 'register', 'deploy'].includes(command))
+    throw new Error('Use key, status, register or deploy');
   const app = await NestFactory.createApplicationContext(
-    ['key', 'cleanup-policy'].includes(command)
+    ['key'].includes(command)
       ? ProfileMediaKeyModule
       : ProfileMediaOperationsModule,
     { logger: false },
@@ -22,13 +20,11 @@ async function main() {
     const operation = app.get(ProfileMediaOperations);
     console.log(
       JSON.stringify(
-        command === 'cleanup-policy'
-          ? await operation.cleanupPolicy()
-          : command === 'key'
-            ? operation.key()
-            : command === 'deploy'
-              ? await operation.deploy()
-              : await operation.providers(command === 'register'),
+        command === 'key'
+          ? operation.key()
+          : command === 'deploy'
+            ? await operation.deploy()
+            : await operation.providers(command === 'register'),
       ),
     );
   } finally {

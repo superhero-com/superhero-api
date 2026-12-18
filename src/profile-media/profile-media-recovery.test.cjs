@@ -34,6 +34,7 @@ test('reload recovery reads only scoped completion status without a wallet sessi
     { provide: ProfileMediaService, useValue: service },
     { provide: ProfileMediaAuth, useValue: auth },
     { provide: ProfileMediaUploads, useValue: {} },
+    { provide: require('./profile-media-remote.service').ProfileMediaRemote, useValue: {} },
     { provide: PROFILE_MEDIA_CONFIG, useValue: config },
   ] }).compile();
   const app = module.createNestApplication();

@@ -1,3 +1,4 @@
+import { ProfileMediaRemote } from './profile-media-remote.service';
 import {
   BadRequestException,
   Body,
@@ -46,12 +47,12 @@ export class ProfileMediaGate implements CanActivate {
   private readonly client?: ReturnType<typeof shortsClientIdentity>;
   constructor(
     private readonly auth: ProfileMediaAuth,
-    @Inject(PROFILE_MEDIA_CONFIG) config: ProfileMediaConfig,
+    @Inject(PROFILE_MEDIA_CONFIG) private readonly config: ProfileMediaConfig,
   ) {
     if (config.enabled) this.client = shortsClientIdentity();
   }
   async canActivate(context: ExecutionContext) {
-    if (!this.client)
+    if (!this.config.enabled || !this.client)
       throw new ServiceUnavailableException('Profile images are unavailable');
     await this.auth.rate(
       `ip:${this.client(context.switchToHttp().getRequest<Request>())}`,
@@ -81,11 +82,12 @@ export class ProfileMediaController {
     private readonly posts: PostMediaService,
     private readonly auth: ProfileMediaAuth,
     private readonly uploads: ProfileMediaUploads,
+    private readonly remote: ProfileMediaRemote,
     @Inject(PROFILE_MEDIA_CONFIG) private readonly config: ProfileMediaConfig,
   ) {}
   @Get('config')
-  configRead() {
-    return this.config.enabled
+  async configRead() {
+    return this.config.enabled && (await this.remote.healthy())
       ? {
           enabled: true,
           network: this.config.network,

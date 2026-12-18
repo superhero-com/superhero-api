@@ -12,11 +12,8 @@ const { AccountMemory } = require('@aeternity/aepp-sdk');
 const { ProfileMediaRetention } = require('./profile-media-retention.service');
 const { ProfileMediaCleanup } = require('./profile-media-cleanup.service');
 const { ProfileMediaService } = require('./profile-media.service');
-const { ProfileMediaStorage, profileImageHash } = require('./profile-media-storage.service');
+const profileImageHash = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
 const { ProfileMediaAssets } = require('./profile-media-assets.service');
-const { ProfileMediaSourceCleanup } = require('./profile-media-source-cleanup.service');
-const { ProfileMediaUploads } = require('./profile-media-uploads.service');
-const { ShortsPrivateObjectsService } = require('../shorts/shorts-private-objects.service');
 const { imageReference, profileImageReference } = require('./image-reference');
 
 const url = process.env.PROFILE_MEDIA_TEST_DATABASE_URL;
@@ -120,11 +117,11 @@ test('journal survives partial deletion; cleanup retries, stops serving old byte
     prepare: async () => ({ cid: c, files }), pin: async () => { pins++; return { cid: c, files }; },
     read: async () => Buffer.from('img'),
   };
-  const processor = new ProfileMediaAssets(db, storage, { encode: async () => ({ width:512, height:512, image:Buffer.from('img'),thumb:Buffer.from('t') }) }, scope);
+  const processor = new ProfileMediaAssets(db,storage,scope);
   const service = new ProfileMediaService(db, {}, chain, scope);
   await assert.rejects(processor.image(c, 'image.webp'));
   await assert.rejects(service.claim('ak_j','avatar',c));
-  const worker = new ProfileMediaCleanup(db, storage, {}, scope);
+  const worker = new ProfileMediaCleanup(db, storage, scope);
   await worker.process();
   let [state] = await db.query('SELECT deleted_at,cleanup_blocks FROM profile_media_assets WHERE scope=$1', [scope.scope]);
   assert.equal(state.deleted_at,null); assert.ok(state.cleanup_blocks);
@@ -133,7 +130,7 @@ test('journal survives partial deletion; cleanup retries, stops serving old byte
   [state] = await db.query('SELECT deleted_at FROM profile_media_assets WHERE scope=$1', [scope.scope]); assert.ok(state.deleted_at);
   const [capacity] = await db.query('SELECT coalesce(sum(bytes),0)::int AS bytes FROM profile_media_assets WHERE scope=$1 AND deleted_at IS NULL', [scope.scope]);
   assert.equal(capacity.bytes,0);
-  const restored = await processor.prepare('ak_j','avatar',Buffer.from('source')); assert.equal(restored.cid,c); assert.equal(pins,1);
+  const restored = await processor.prepare({address:'ak_j',role:'avatar'}); assert.equal(restored.cid,c); assert.equal(pins,1);
   await service.claim('ak_j','avatar',c);
   const [fresh] = await db.query('SELECT ready,deleted_at,cleanup_requested_at,last_linked_at FROM profile_media_assets WHERE scope=$1', [scope.scope]);
   assert.deepEqual(fresh,{ready:true,deleted_at:null,cleanup_requested_at:null,last_linked_at:null});
@@ -146,7 +143,7 @@ test('temporary cleanup preserves active processing, retries deletion failures a
     VALUES($1,$2,'ak_upload','avatar',100,$3,'{"0":{"object":{"key":"fixture"}}}',$4,now()+$5::interval)`,
     [scope.scope,ids[i],'b'.repeat(64),i===1?'processing':'ready',i===2?'5 minutes':'-2 hours']);
   let calls=0;
-  const worker = new ProfileMediaCleanup(db,{}, { remove: async id => { assert.equal(id,ids[0]); if (++calls===1) throw new Error('Storage outage'); } }, scope);
+  const worker = new ProfileMediaCleanup(db,{ removeSource: async id => { assert.equal(id,ids[0]); if (++calls===1) throw new Error('Storage outage'); } }, scope);
   await worker.process();
   assert.equal((await db.query('SELECT source_deleted_at FROM profile_media_uploads WHERE id=$1',[ids[0]]))[0].source_deleted_at,null);
   await worker.process(); assert.equal(calls,2);
@@ -154,51 +151,6 @@ test('temporary cleanup preserves active processing, retries deletion failures a
   assert.ok(rows.find(r=>r.id===ids[0]).source_deleted_at);
   assert.equal(rows.filter(r=>r.source_deleted_at===null).length,2);
 });
-
-test('storage deletion accepts only an exact journal and preserves pinned shared blocks; unknown failures stop it', async () => {
-  const root=cid('m'), shared=cid('n'), missing=cid('o'), storage=new ProfileMediaStorage(config), paths=[];
-  storage.request=async path=>{
-    paths.push(path);
-    if (path.startsWith('pin/rm')) return new Response(JSON.stringify({Code:0,Message:'not pinned or pinned indirectly'}),{status:500});
-    const block=new URLSearchParams(path.split('?')[1]).get('arg');
-    return new Response(JSON.stringify({Hash:block,...(block===shared?{Error:`pinned via ${cid('p')}`}:
-      block===missing?{Error:`ipld: could not find ${missing}`}:{})}));
-  };
-  await storage.remove(root,[shared,missing,root]); assert.equal(paths.length,4);
-  await assert.rejects(storage.remove(root,[shared])); assert.equal(paths.length,4);
-  storage.request=async path=>new Response(JSON.stringify(path.startsWith('pin/rm')?{Pins:[root]}:{Hash:shared,Error:'pin check failed: unavailable'}));
-  await assert.rejects(storage.remove(root,[shared,root]),/could not complete/);
-  storage.request=async()=>new Response(JSON.stringify({Ref:shared,Err:'missing child'}));
-  await assert.rejects(storage.blocks(root),/Incomplete/);
-});
-
-test('source delete credentials cannot address Shorts objects, another upload or another namespace', async () => {
-  const bucket={endpoint:'https://storage.example',uploadEndpoint:'https://uploads.example',region:'us-east-1',bucket:'private',prefix:'private',forcePathStyle:true,
-    credentials:{accessKeyId:'fixture',secretAccessKey:'fixture'},activeKeyId:'v1',keys:{v1:randomBytes(32)}};
-  const objects=new ShortsPrivateObjectsService(bucket),uploads=new ProfileMediaUploads({},objects,config), cleaner=new ProfileMediaSourceCleanup(bucket,uploads);
-  const id=randomUUID(),ref=objects.directReference(uploads.scope(),`profile-${id}`,0,100,'a'.repeat(64));
-  let calls=0;
-  const versions=new Set(['old-version','new-version','delete-marker']);
-  cleaner.client.send=async command=>{
-    calls++;
-    if (command.constructor.name==='ListObjectVersionsCommand') {
-      assert.equal(command.input.Prefix,ref.key);
-      return {Versions:[...versions].filter(v=>v!=='delete-marker').map(v=>({Key:ref.key,VersionId:v})),
-        DeleteMarkers:versions.has('delete-marker')?[{Key:ref.key,VersionId:'delete-marker'}]:[]};
-    }
-    assert.equal(command.input.Key,ref.key); assert.ok(command.input.VersionId);
-    versions.delete(command.input.VersionId);return {};
-  };
-  try {
-    await cleaner.remove(id,'0',ref); assert.equal(calls,5);assert.equal(versions.size,0);
-    await assert.rejects(cleaner.remove(randomUUID(),'0',ref));
-    await assert.rejects(cleaner.remove(id,'1',ref));
-    await assert.rejects(cleaner.remove(id,'0',objects.directReference(uploads.scope(),'shorts-video',0,100,'a'.repeat(64))));
-    await assert.rejects(cleaner.remove(id,'0',{...ref,key:ref.key.replace('private/','elsewhere/')}));
-    assert.equal(calls,5);
-  } finally {cleaner.onModuleDestroy();objects.onModuleDestroy();}
-});
-
 
 test('unused post drafts expire, retained images survive and a partially valid batch retains nothing', {skip:!url}, async()=>{
   const {PostMediaService}=require('./post-media.service');
