@@ -10,6 +10,7 @@ import {
   GoneException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   OnApplicationBootstrap,
 } from '@nestjs/common';
@@ -58,10 +59,18 @@ export class ProfileMediaService implements OnApplicationBootstrap {
 
   async onApplicationBootstrap() {
     if (this.config.enabled) {
-      await this.chain.ensureProviders();
-      await this.db.query(
-        'SELECT ready,deleted_at FROM profile_media_assets LIMIT 0',
-      );
+      try {
+        await this.chain.ensureProviders();
+        await this.db.query(
+          'SELECT ready,deleted_at FROM profile_media_assets LIMIT 0',
+        );
+      } catch {
+        this.config.enabled = false;
+        Logger.error(
+          'Profile images disabled. Verify AddressLink provider ownership and the image schema before restarting.',
+          ProfileMediaService.name,
+        );
+      }
     }
   }
 

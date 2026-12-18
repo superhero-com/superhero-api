@@ -8,11 +8,6 @@ import { NETWORKS } from '../configs/network';
 import { shortsSecretValue } from '../shorts/shorts-environment';
 
 export const PROFILE_MEDIA_CONFIG = Symbol('PROFILE_MEDIA_CONFIG');
-export const PROFILE_MEDIA_IPFS = Symbol('PROFILE_MEDIA_IPFS');
-export interface ProfileMediaIpfs {
-  api: string;
-  token: string;
-}
 export type ImageRole = 'avatar' | 'cover';
 export type MediaRole = ImageRole | 'post';
 export interface ProfileMediaConfig {
@@ -26,6 +21,7 @@ export interface ProfileMediaConfig {
   maxStoredBytes: number;
   scope: string;
 }
+export const IMAGE_PART_BYTES = 1024 * 1024;
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 export const imageRole = (value: unknown): value is ImageRole =>
   value === 'avatar' || value === 'cover';
@@ -125,21 +121,4 @@ export function profileMediaProviderAccount() {
   if (!isEncoded(key, Encoding.AccountSecretKey))
     throw new Error('PROFILE_MEDIA_PROVIDER_KEY must be an AE secret key');
   return new AccountMemory(key);
-}
-
-/** Only the image worker talks to IPFS. Empty overrides inherit Shorts settings. */
-export function profileMediaIpfsConfig(
-  config: ProfileMediaConfig,
-): ProfileMediaIpfs | null {
-  if (!config.enabled) return null;
-  const tokenName = process.env.PROFILE_MEDIA_IPFS_TOKEN
-    ? 'PROFILE_MEDIA_IPFS_TOKEN'
-    : 'SHORTS_IPFS_TOKEN';
-  return {
-    api: endpoint(
-      process.env.PROFILE_MEDIA_IPFS_API || process.env.SHORTS_IPFS_API || '',
-      '/api/v0',
-    ),
-    token: shortsSecretValue(process.env[tokenName], tokenName, true),
-  };
 }

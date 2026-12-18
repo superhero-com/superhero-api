@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { ProfileMediaChain } from './profile-media-chain.service';
 import aci from '../plugins/address-links/aci/AddressLink.aci.json';
-import { privateBucketConfig } from '../shorts/shorts-private-objects.service';
 import {
   PROFILE_MEDIA_CONFIG,
   profileMediaConfig,
@@ -14,43 +13,6 @@ import {
 @Injectable()
 export class ProfileMediaOperations {
   constructor(@Optional() private readonly chain?: ProfileMediaChain) {}
-  async cleanupPolicy() {
-    const config = profileMediaConfig();
-    if (!config.enabled) throw new Error('Profile media must be configured');
-    const bucket = await privateBucketConfig();
-    const namespace = createHash('sha256')
-      .update(
-        JSON.stringify([
-          config.network,
-          config.storageContract || config.contract,
-        ]),
-      )
-      .digest('hex');
-    return {
-      Version: '2012-10-17',
-      Statement: [
-        {
-          Effect: 'Allow',
-          Action: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
-          Resource: [
-            `arn:aws:s3:::${bucket.bucket}/${bucket.prefix}/${namespace}/profile-*/direct-part/*`,
-          ],
-        },
-        {
-          Effect: 'Allow',
-          Action: ['s3:ListBucketVersions'],
-          Resource: [`arn:aws:s3:::${bucket.bucket}`],
-          Condition: {
-            StringLike: {
-              's3:prefix': [
-                `${bucket.prefix}/${namespace}/profile-*/direct-part/*`,
-              ],
-            },
-          },
-        },
-      ],
-    };
-  }
   async deploy() {
     if (!this.chain?.config.enabled || this.chain.config.network !== 'ae_uat')
       throw new Error('Explicit testnet profile configuration is required');
