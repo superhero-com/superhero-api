@@ -1,9 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { SHORTS_TOPICS } from './shorts-labels.service';
 
 export const STUDIO_PAGE_SIZE = 20;
 export interface StudioQuery {
   q: string;
+  /** Topics whose translated name matched `q` in the client. */
+  topics: string[];
   status: 'all' | 'published' | 'draft' | 'withdrawn';
   sort: 'newest' | 'oldest' | 'likes' | 'likes-asc' | 'views' | 'views-asc';
   days: number;
@@ -16,6 +19,7 @@ export interface StudioPosition {
 }
 export function studioQuery(input: Record<string, unknown>): StudioQuery {
   const q = input.q === undefined ? '' : input.q;
+  const topics = [input.searchTopic ?? []].flat();
   const status = input.status ?? 'all',
     sort = input.sort ?? 'newest';
   const days = input.days === undefined ? 28 : Number(input.days);
@@ -23,6 +27,7 @@ export function studioQuery(input: Record<string, unknown>): StudioQuery {
     typeof q !== 'string' ||
     q.length > 100 ||
     q.includes('\0') ||
+    topics.some((topic) => typeof topic !== 'string') ||
     !['all', 'published', 'draft', 'withdrawn'].includes(status as string) ||
     !['newest', 'oldest', 'likes', 'likes-asc', 'views', 'views-asc'].includes(
       sort as string,
@@ -36,6 +41,9 @@ export function studioQuery(input: Record<string, unknown>): StudioQuery {
   }
   return {
     q: q.trim(),
+    topics: q.trim()
+      ? SHORTS_TOPICS.filter((topic) => topics.includes(topic))
+      : [],
     status: status as StudioQuery['status'],
     sort: sort as StudioQuery['sort'],
     days,
@@ -45,7 +53,14 @@ export function studioQuery(input: Record<string, unknown>): StudioQuery {
 export function studioCursor(scope: unknown[], query: StudioQuery) {
   const binding = createHash('sha256')
     .update(
-      JSON.stringify([...scope, query.q, query.status, query.sort, query.days]),
+      JSON.stringify([
+        ...scope,
+        query.q,
+        query.status,
+        query.sort,
+        query.days,
+        ...query.topics,
+      ]),
     )
     .digest('hex');
   const encode = (position: StudioPosition, direction: 'next' | 'previous') =>

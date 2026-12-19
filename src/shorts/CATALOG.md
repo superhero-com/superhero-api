@@ -154,7 +154,10 @@ When config advertises `studioPaging: true`, authenticated Studio clients use:
 All three require the signed creator session, select the wallet from that session,
 return `Cache-Control: no-store`, and share catalog admission. Query addresses and
 cursor contents cannot change ownership. Days must be 7, 28 or 90. Search is a
-literal case-insensitive substring of title/topic, at most 100 characters.
+literal case-insensitive substring of title/topic, at most 100 characters. A
+client that shows translated topic names repeats `searchTopic=<name>`, using the
+names from `config.topics`, for each topic whose translation matches `q`; videos in
+those topics are included too. Unknown names, and topics sent without `q`, are ignored.
 
 The read service queries existing `shorts_chain_events` written by the Shorts
 indexing plugin. It does not add a chain listener or fetch every video's state
@@ -175,7 +178,7 @@ and lifetime totals are returned. `1791763209001-ShortsPublishingAndCatalog` add
 chain-event lookup index. Global sorting/counting still has database cost; measure
 it with the expected data volume before raising upload admission.
 
-Cursors bind the wallet, deployment, search, status, sort and period. Reset to the
+Cursors bind the wallet, deployment, search, topics, status, sort and period. Reset to the
 first page when any of those change. Sort ties use creation time and ID. This is
 live pagination, not a multi-request snapshot: new uploads, views, Likes or rollbacks
 can move items across pages. Refresh or restart to see changes; do not infer totals

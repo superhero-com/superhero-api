@@ -113,7 +113,7 @@ export class ShortsStudioReadService {
           FROM owned o LEFT JOIN events e ON e.short_id=o.id LEFT JOIN plays p ON p.short_id=o.id
         ), filtered AS MATERIALIZED (
           SELECT *,${rank} AS rank FROM library WHERE ($7='all' OR status=$7)
-            AND ($8='' OR position(lower($8) in lower(coalesce(title,'')||' '||coalesce(topic,'')))>0)
+            AND ($8='' OR position(lower($8) in lower(coalesce(title,'')||' '||coalesce(topic,'')))>0 OR topic=ANY($15::text[]))
         ), page AS (
           SELECT * FROM filtered WHERE ($9::bigint IS NULL OR (rank,created_at,id) ${compare} ($9,$10::bigint,$11::varchar))
           ORDER BY rank ${order},created_at ${order},id ${order} LIMIT $12
@@ -146,6 +146,7 @@ export class ShortsStudioReadService {
             this.chain.state.contract,
             this.chain.release.previousContract,
           ].filter(Boolean),
+          query.topics,
         ],
       );
       const rows: (StudioRow & { rank: number; at: number; id: string })[] =
