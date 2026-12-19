@@ -1,3 +1,4 @@
+import { PublishedImages } from './published-images.service';
 import {
   BadRequestException,
   Inject,
@@ -21,6 +22,7 @@ export class ProfileMediaAssets {
     private readonly db: ProfileMediaDatabase,
     private readonly storage: ProfileMediaRemote,
     @Inject(PROFILE_MEDIA_CONFIG) readonly config: ProfileMediaConfig,
+    private readonly published: PublishedImages,
   ) {}
   async prepare(job: ImageJob) {
     const { address, role } = job;
@@ -64,6 +66,7 @@ export class ProfileMediaAssets {
       );
     });
     const asset = await this.asset(prepared.cid);
+    if (!asset) throw new NotFoundException('Image not found');
     if (
       asset.address !== address ||
       asset.role !== role ||
@@ -92,17 +95,24 @@ export class ProfileMediaAssets {
       'SELECT * FROM profile_media_assets WHERE scope=$1 AND cid=$2',
       [this.config.scope, cid],
     );
-    if (!rows.length) throw new NotFoundException('Image not found');
     return rows[0];
   }
 
   async image(cid: string, name: string) {
+    if (!['image.webp', 'thumb.webp'].includes(name))
+      throw new NotFoundException('Image not found');
     const asset = await this.asset(cid);
-    if (!asset.ready || !['image.webp', 'thumb.webp'].includes(name))
+    // A local row, including a tombstone or unfinished upload, always wins.
+    if (
+      asset &&
+      (!asset.ready ||
+        asset.deleted_at ||
+        asset.cleanup_requested_at ||
+        (asset.role !== 'post' && !asset.last_linked_at))
+    )
       throw new NotFoundException('Image not found');
-    if (asset.role !== 'post' && !asset.last_linked_at)
-      throw new NotFoundException('Image not found');
-    const file = asset.files.find((entry: any) => entry.name === name);
+    const entry = asset ?? (await this.published.recover(cid));
+    const file = entry?.files.find((item: any) => item.name === name);
     if (!file) throw new NotFoundException('Image not found');
     return this.storage.location(cid, file);
   }

@@ -1,3 +1,4 @@
+import { PublishedImages } from './published-images.service';
 import { ProfileMediaEdgeController } from './profile-media-edge.controller';
 import { ProfileMediaAssets } from './profile-media-assets.service';
 import { ProfileMediaCleanup } from './profile-media-cleanup.service';
@@ -17,6 +18,7 @@ import {
 @Module({
   imports: [ProfileMediaCoreModule],
   providers: [
+    PublishedImages,
     ProfileMediaAssets,
     ProfileMediaCleanup,
     ProfileMediaCoordinator,

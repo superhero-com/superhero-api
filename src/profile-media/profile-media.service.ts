@@ -1,3 +1,4 @@
+import { PublishedImages } from './published-images.service';
 import {
   imageReference,
   profileImageCid,
@@ -55,6 +56,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     private readonly auth: ProfileMediaAuth,
     private readonly chain: ProfileMediaChain,
     @Inject(PROFILE_MEDIA_CONFIG) readonly config: ProfileMediaConfig,
+    private readonly published: PublishedImages,
   ) {}
 
   async onApplicationBootstrap() {
@@ -353,22 +355,36 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     };
     const cids = [links.avatar, links.cover].filter(imageCid);
     if (!cids.length) return result;
-    const assets = await this.db.query(
-      `SELECT cid,address,role,ready FROM profile_media_assets WHERE scope=$1 AND cid=ANY($2::text[])`,
+    const assets = await this.db.query<
+      { cid: string; address: string; role: string; ready: boolean }[]
+    >(
+      `SELECT cid,address,role,ready AND cleanup_requested_at IS NULL AND deleted_at IS NULL AS ready
+       FROM profile_media_assets WHERE scope=$1 AND cid=ANY($2::text[])`,
       [this.config.scope, cids],
     );
-    for (const asset of assets) {
-      if (
-        !asset.ready ||
-        asset.address !== address ||
-        links[asset.role] !== asset.cid
-      )
-        continue;
-      // Covers external resubmission and recovery; chain state remains canonical.
-      await this.db.query(
-        'UPDATE profile_media_assets SET last_linked_at=COALESCE(last_linked_at,now()) WHERE scope=$1 AND cid=$2 AND ready',
-        [this.config.scope, asset.cid],
-      );
+    const resolved = await Promise.all(
+      cids.map(async (cid) => {
+        const local = assets.find((row) => row.cid === cid);
+        if (local && !local.ready) return;
+        const asset = local ?? (await this.published.recover(cid));
+        if (
+          !asset ||
+          !imageRole(asset.role) ||
+          asset.address !== address ||
+          links[asset.role] !== cid
+        )
+          return;
+        // Only the uploader's catalog tracks retention and cleanup.
+        if (local)
+          await this.db.query(
+            'UPDATE profile_media_assets SET last_linked_at=COALESCE(last_linked_at,now()) WHERE scope=$1 AND cid=$2 AND ready',
+            [this.config.scope, cid],
+          );
+        return asset;
+      }),
+    );
+    for (const asset of resolved) {
+      if (!asset) continue;
       const url = `${this.config.publicUrl}/images/${asset.cid}`;
       if (asset.role === 'avatar') {
         result.avatarurl = `${url}/image.webp`;

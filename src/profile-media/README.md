@@ -25,6 +25,14 @@ To recover after reloading or session expiry, poll `GET /writes/:id/status?addre
 
 `GET /profile-images/images/:cid/image.webp` and `/thumb.webp` are served by the separate image edge, with a 60-second cache lifetime. Only known, published catalog assets are served. Arbitrary CIDs, remote URLs and original files are unavailable. Each IPFS directory contains the normalized image, thumbnail and a manifest binding owner, role, network and contract. This avoids collisions between wallets under AddressLink's provider-level uniqueness constraint. New links store `ipfs_superhero_images_<cid>` in the `avatar` or `cover` provider collection. Existing bare-CID links remain supported, including retention checks and pending pre-upgrade signatures. Unlinking does not erase public blockchain history or downloaded bytes.
 
+## Recovering a published image
+
+On mainnet, a missing production entry can resolve through the development API's `GET /profile-images/published/:cid` route. Deploy the API to development first, then production. Both deployments must use the same AddressLink contract and have read access to the same IPFS content. Custom origins and testnet do not participate.
+
+The source returns the owner, role, network, contract and two WebP file descriptors only for a ready, retained image that is still published. Both APIs check for the exact reference in a visible post by the owner or the current avatar or cover link. Production caches metadata for up to one minute and rechecks local publication before issuing its own delivery ticket. A local entry always takes precedence, including a deleted or pending entry.
+
+Recovery is read-only. The original uploader's environment keeps the pin, quota and cleanup responsibility. No database migration or shared credentials are required. An unavailable source can prevent recovery on a cache miss while existing local images continue to work.
+
 ## Runtime configuration
 
 Apply `ProfileAndPostMedia1792954800001` before enabling the module. Configure `PROFILE_MEDIA_ENABLED=true`, `AE_NETWORK_ID` and `PROFILE_MEDIA_CONTRACT` (AddressLink). Supply credentials as inline environment values from the deployment secret manager. Replace any previous credential file settings and restart the affected process after rotating a secret.

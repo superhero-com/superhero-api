@@ -15,6 +15,7 @@ import {
   parseAllowedOrigins,
 } from './configs/allowed-origins';
 import { resolveTrustProxyValue } from './configs/trust-proxy';
+import { PROFILE_IMAGE_EDGE_PATHS } from './profile-media/profile-media-edge.controller';
 import { registerProcessGuards } from './process-guards';
 import { registerRootNotFoundHandler } from './root-not-found';
 import {
@@ -90,7 +91,7 @@ async function bootstrap() {
   }
 
   app.setGlobalPrefix('api', {
-    exclude: ['profile-images/health', 'profile-images/images/:cid/:file'],
+    exclude: PROFILE_IMAGE_EDGE_PATHS,
   });
   // The anonymous journey ingest reads its own raw body (beacons are
   // text/plain) and must answer 204 even for garbage, so it is parsed here,
