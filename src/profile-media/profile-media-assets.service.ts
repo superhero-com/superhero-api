@@ -6,51 +6,26 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ProfileMediaDatabase } from './profile-media-database.service';
+import { ProfileMediaRemote, ImageJob } from './profile-media-remote.service';
 import {
-  ProfileMediaStorage,
-  profileImageHash,
-} from './profile-media-storage.service';
-import { ProfileMediaEncoder } from './profile-media-encoder.service';
-import {
-  MediaRole,
   mediaRole,
   imageCid,
   PROFILE_MEDIA_CONFIG,
   ProfileMediaConfig,
 } from './profile-media.config';
 
-/** Byte processing and public delivery: instantiated only in the separate image worker. */
+/** Reserve catalog space before Shorts pins an image. No image bytes enter the API. */
 @Injectable()
 export class ProfileMediaAssets {
   constructor(
     private readonly db: ProfileMediaDatabase,
-    private readonly storage: ProfileMediaStorage,
-    private readonly encoder: ProfileMediaEncoder,
+    private readonly storage: ProfileMediaRemote,
     @Inject(PROFILE_MEDIA_CONFIG) readonly config: ProfileMediaConfig,
   ) {}
-  async prepare(address: string, role: MediaRole, input: Buffer) {
-    if (!mediaRole(role))
-      throw new BadRequestException('Choose avatar, cover or post');
-    const encoded = await this.encoder.encode(input, role);
-    const manifest = Buffer.from(
-      JSON.stringify({
-        version: 1,
-        network: this.config.network,
-        contract: this.config.contract,
-        owner: address,
-        role,
-        width: encoded.width,
-        height: encoded.height,
-        image: profileImageHash(encoded.image),
-        thumb: profileImageHash(encoded.thumb),
-      }),
-    );
-    const packageFiles = [
-      { name: 'image.webp', data: encoded.image },
-      { name: 'thumb.webp', data: encoded.thumb },
-      { name: 'manifest.json', data: manifest },
-    ];
-    const prepared = await this.storage.prepare(packageFiles);
+  async prepare(job: ImageJob) {
+    const { address, role } = job;
+    if (!mediaRole(role)) throw new BadRequestException('Invalid role');
+    const prepared = await this.storage.prepare(job);
     const bytes = prepared.files.reduce((sum, file) => sum + file.bytes, 0);
     await this.db.transaction(async (db) => {
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
@@ -89,22 +64,24 @@ export class ProfileMediaAssets {
       );
     });
     const asset = await this.asset(prepared.cid);
-    if (!asset.ready) {
-      const pinned = await this.storage.pin(packageFiles);
-      if (pinned.cid !== prepared.cid)
-        throw new ServiceUnavailableException('Image commitment mismatch');
-      // Verify exactly the stored normalized bytes before offering a link challenge.
-      await this.storage.read(pinned.cid, pinned.files[0]);
+    if (
+      asset.address !== address ||
+      asset.role !== role ||
+      asset.cleanup_requested_at ||
+      asset.deleted_at
+    )
+      throw new ServiceUnavailableException('Image commitment mismatch');
+    if (asset.ready) await this.storage.discard(prepared.cid, prepared.ticket);
+    else {
+      await this.storage.pin(prepared.cid, prepared.ticket);
       await this.db.query(
-        'UPDATE profile_media_assets SET ready=true WHERE scope=$1 AND cid=$2',
+        'UPDATE profile_media_assets SET ready=true WHERE scope=$1 AND cid=$2 AND cleanup_requested_at IS NULL AND deleted_at IS NULL',
         [this.config.scope, prepared.cid],
       );
     }
     return {
       cid: prepared.cid,
       role,
-      width: encoded.width,
-      height: encoded.height,
       bytes,
     };
   }
@@ -127,6 +104,6 @@ export class ProfileMediaAssets {
       throw new NotFoundException('Image not found');
     const file = asset.files.find((entry: any) => entry.name === name);
     if (!file) throw new NotFoundException('Image not found');
-    return { data: await this.storage.read(cid, file), etag: file.sha256 };
+    return this.storage.location(cid, file);
   }
 }

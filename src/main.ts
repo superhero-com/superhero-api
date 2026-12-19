@@ -89,7 +89,9 @@ async function bootstrap() {
     app.set('trust proxy', trustProxyValue);
   }
 
-  app.setGlobalPrefix('api');
+  app.setGlobalPrefix('api', {
+    exclude: ['profile-images/health', 'profile-images/images/:cid/:file'],
+  });
   // The anonymous journey ingest reads its own raw body (beacons are
   // text/plain) and must answer 204 even for garbage, so it is parsed here,
   // ahead of the app-wide JSON parser that Nest adds during init.

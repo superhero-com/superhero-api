@@ -1,57 +1,18 @@
 import { Injectable, Module, Optional } from '@nestjs/common';
-import { AccountMemory } from '@aeternity/aepp-sdk';
 import { open, readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { ProfileMediaChain } from './profile-media-chain.service';
 import aci from '../plugins/address-links/aci/AddressLink.aci.json';
-import { privateBucketConfig } from '../shorts/shorts-private-objects.service';
 import {
   PROFILE_MEDIA_CONFIG,
   profileMediaConfig,
-  profileMediaSecret,
+  profileMediaProviderAccount,
 } from './profile-media.config';
 
 @Injectable()
 export class ProfileMediaOperations {
   constructor(@Optional() private readonly chain?: ProfileMediaChain) {}
-  async cleanupPolicy() {
-    const config = profileMediaConfig();
-    if (!config.enabled) throw new Error('Profile media must be configured');
-    const bucket = await privateBucketConfig();
-    const namespace = createHash('sha256')
-      .update(
-        JSON.stringify([
-          config.network,
-          config.storageContract || config.contract,
-        ]),
-      )
-      .digest('hex');
-    return {
-      Version: '2012-10-17',
-      Statement: [
-        {
-          Effect: 'Allow',
-          Action: ['s3:DeleteObject', 's3:DeleteObjectVersion'],
-          Resource: [
-            `arn:aws:s3:::${bucket.bucket}/${bucket.prefix}/${namespace}/profile-*/direct-part/*`,
-          ],
-        },
-        {
-          Effect: 'Allow',
-          Action: ['s3:ListBucketVersions'],
-          Resource: [`arn:aws:s3:::${bucket.bucket}`],
-          Condition: {
-            StringLike: {
-              's3:prefix': [
-                `${bucket.prefix}/${namespace}/profile-*/direct-part/*`,
-              ],
-            },
-          },
-        },
-      ],
-    };
-  }
   async deploy() {
     if (!this.chain?.config.enabled || this.chain.config.network !== 'ae_uat')
       throw new Error('Explicit testnet profile configuration is required');
@@ -108,28 +69,8 @@ export class ProfileMediaOperations {
     }
     return { ...identity, address: record.address, txHash: record.txHash };
   }
-  async key() {
-    const path = process.env.PROFILE_MEDIA_PROVIDER_KEY_FILE || '';
-    if (!isAbsolute(path))
-      throw new Error('An absolute provider credential path is required');
-    let account: AccountMemory;
-    try {
-      account = new AccountMemory(
-        (await profileMediaSecret(path)) as `sk_${string}`,
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw new Error('Existing provider credential could not be read');
-      account = AccountMemory.generate();
-      const file = await open(path, 'wx', 0o600);
-      try {
-        await file.writeFile(account.secretKey);
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-    }
-    return { provider: account.address };
+  key() {
+    return { provider: profileMediaProviderAccount().address };
   }
   async providers(register: boolean) {
     if (!this.chain?.config.enabled)

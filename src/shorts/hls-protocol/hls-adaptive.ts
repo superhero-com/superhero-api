@@ -129,6 +129,18 @@ export function parseMaster(playlist: string): AdaptiveMaster {
   return { videos, audio };
 }
 
+// At the last cut another rendition can miss a keyframe by one frame.
+// Both end times also round by up to half a frame at their respective rates.
+// Bound the exception to 200 ms (three frames at the 15 fps split).
+function finalVideoCadence(fps: number, videos: AdaptiveVariant[]) {
+  let slack = 1 / fps;
+  for (const other of videos) {
+    if (other.frameRate !== fps)
+      slack = Math.max(slack, Math.min(0.2, 1.5 / other.frameRate + 0.5 / fps));
+  }
+  return slack + 0.005;
+}
+
 export function adaptiveAssets(
   playlist: string,
   playlists: Record<string, string>,
@@ -155,26 +167,24 @@ export function adaptiveAssets(
   );
   for (const track of tracks) {
     const media = mediaPlaylist(playlists[`${track}.m3u8`], track);
-    const cadence = track.startsWith('v')
-      ? 1 / master.videos.find((video) => video.track === track)!.frameRate +
-        0.005
-      : 0.05;
+    const video = master.videos.find((item) => item.track === track);
+    const cadence = video ? 1 / video.frameRate + 0.005 : 0.05;
+    const last = video
+      ? finalVideoCadence(video.frameRate, master.videos)
+      : cadence;
     if (
       media.target !== 2 ||
-      media.segments.some(
-        (segment, index) =>
-          segment.duration > 2 + cadence ||
-          (index < media.segments.length - 1 && segment.duration < 2 - cadence),
+      media.segments.some((segment, index) =>
+        index === media.segments.length - 1
+          ? segment.duration > 2 + last
+          : segment.duration > 2 + cadence || segment.duration < 2 - cadence,
       )
     )
       throw new Error('Invalid adaptive segment cadence');
     assets.push(`${track}.m3u8`, ...media.assets);
-    if (track.startsWith('v')) {
-      const fps = master.videos.find(
-        (video) => video.track === track,
-      )!.frameRate;
+    if (video) {
       const tolerance =
-        Math.max(1 / fps, 1 / master.videos[0].frameRate) + 0.005;
+        Math.max(1 / video.frameRate, 1 / master.videos[0].frameRate) + 0.005;
       if (
         media.segments.length !== reference.segments.length ||
         Math.abs(media.duration - reference.duration) > tolerance ||

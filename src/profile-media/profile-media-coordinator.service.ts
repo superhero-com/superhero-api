@@ -1,18 +1,14 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
 import { ProfileMediaAuth } from './profile-media-auth.service';
 import { ProfileMediaAssets } from './profile-media-assets.service';
 import { ProfileMediaDatabase } from './profile-media-database.service';
-import {
-  ProfileMediaUploads,
-  IMAGE_PART_BYTES,
-} from './profile-media-uploads.service';
-import { profileImageHash } from './profile-media-storage.service';
+import { ProfileMediaUploads } from './profile-media-uploads.service';
 
-/** The dedicated image container owns decoding, IPFS writes and byte delivery. */
+/** Keep durable queue leases on the API. Only object references go to Shorts. */
 @Injectable()
-export class ProfileMediaWorker implements OnModuleDestroy {
+export class ProfileMediaCoordinator implements OnModuleDestroy {
   private current?: Promise<void>;
   private stopping = false;
   constructor(
@@ -25,7 +21,9 @@ export class ProfileMediaWorker implements OnModuleDestroy {
   async tick() {
     if (this.stopping || this.current || !this.uploads.config.enabled) return;
     this.current = this.process()
-      .catch(() => {})
+      .catch(() => {
+        Logger.warn('Image queue check deferred', ProfileMediaCoordinator.name);
+      })
       .finally(() => {
         this.current = undefined;
       });
@@ -33,6 +31,11 @@ export class ProfileMediaWorker implements OnModuleDestroy {
   }
   async process() {
     const scope = this.uploads.config.scope;
+    const [pending] = await this.db.query(
+      "SELECT id FROM profile_media_uploads WHERE scope=$1 AND (state='queued' OR (state='processing' AND lease_until<now())) LIMIT 1",
+      [scope],
+    );
+    if (!pending) return;
     const slot = await this.auth.acquireUpload();
     try {
       await this.db.query(
@@ -51,30 +54,7 @@ export class ProfileMediaWorker implements OnModuleDestroy {
       );
       if (!job) return;
       try {
-        const signal = AbortSignal.timeout(60000);
-        const chunks: Buffer[] = [];
-        for (
-          let index = 0;
-          index < Math.ceil(job.bytes / IMAGE_PART_BYTES);
-          index++
-        ) {
-          const part = job.parts[index];
-          if (!part?.complete) throw new Error('Incomplete source');
-          chunks.push(
-            await this.uploads.objects.get(
-              this.uploads.scope(),
-              part.object,
-              signal,
-            ),
-          );
-        }
-        const bytes = Buffer.concat(chunks);
-        if (
-          bytes.length !== job.bytes ||
-          profileImageHash(bytes) !== job.sha256
-        )
-          throw new Error('Source mismatch');
-        const image = await this.assets.prepare(job.address, job.role, bytes);
+        const image = await this.assets.prepare(job);
         await this.db.query(
           `UPDATE profile_media_uploads SET state='ready',cid=$4,lease=NULL,lease_until=NULL,error=NULL,updated_at=now()
           WHERE scope=$1 AND id=$2 AND lease=$3 AND state='processing'`,

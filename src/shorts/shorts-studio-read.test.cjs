@@ -28,6 +28,18 @@ test('Studio filter/cursor validation binds deployment, creator, filters and per
   for (const cursor of ['', 'a'.repeat(769), `${c}=`, 'not-json']) assert.throws(() => studioCursor(scope, { ...q, cursor }), { status: 400 });
 });
 
+test('Studio search topics must be known, need a search and bind the cursor in any order', () => {
+  const scope = ['ae_uat'], position = { value: 5, at: 100, id: 'video' };
+  assert.deepEqual(studioQuery({ q: 'муз', searchTopic: 'Music' }).topics, ['Music']);
+  const q = studioQuery({ q: 'муз', searchTopic: ['Music', 'Unlisted', 'Art', 'Music'] });
+  assert.deepEqual([...q.topics].sort(), ['Art', 'Music']);
+  assert.deepEqual(studioQuery({ searchTopic: 'Music' }).topics, []);
+  for (const searchTopic of [{ a: 'Music' }, ['Music', 1], 1]) assert.throws(() => studioQuery({ q: 'муз', searchTopic }), { status: 400 });
+  const cursor = studioCursor(scope, q).encode(position, 'next');
+  assert.deepEqual(studioCursor(scope, { ...studioQuery({ q: 'муз', searchTopic: ['Art', 'Music'] }), cursor }).position, position);
+  assert.throws(() => studioCursor(scope, { ...studioQuery({ q: 'муз' }), cursor }), { status: 400 });
+});
+
 test('Studio read model: complete counts, global sorts, canonical rollback and bounded private HTTP', { skip: !process.env.SHORTS_TEST_PG_URL, timeout: 90000 }, async t => {
   const url = new URL(process.env.SHORTS_TEST_PG_URL); assert.ok(['127.0.0.1', 'localhost'].includes(url.hostname));
   const schema = `shorts_studio_${randomUUID().replaceAll('-', '')}`;
@@ -57,6 +69,7 @@ test('Studio read model: complete counts, global sorts, canonical rollback and b
   for (const r of rows) await db.query(`INSERT INTO shorts_content(network,contract,id,creator,created_at,body) VALUES($1,$2,$3,$4,$5,$6)`,
     [scope.network, scope.contract, r.id, r.creator, r.at, JSON.stringify({ id: r.id, creator: r.creator, createdAt: r.at,
       title: r.i === 100 ? 'Art 100% ready' : `Clip ${r.i}`, topic: 'Art', cid: 'bafyfixture', bytes: 10, duration: 10,
+      reviewedTopic: { 100: 'Music', 119: 'Gaming', 125: 'Music' }[r.i],
       publication: r.i % 3 === 1 ? undefined : 'published', moderation: r.i % 11 === 0 ? 'rejected' : 'approved',
       files: [{ name: 'private-source.mp4' }], privateMedia: { secret: 'private-key' }, reports: 0, views: [] })]);
   for (const r of rows) {
@@ -103,6 +116,13 @@ test('Studio read model: complete counts, global sorts, canonical rollback and b
     await assert.rejects(reader.page('ak_other', { cursor: draft.next, q: 'Art', status: 'draft' }), { status: 400 });
     await assert.rejects(reader.page('ak_creator', {}, { limit: 100 }), { status: 400 });
   });
+  await t.test('matched topics widen the search but not the status filter or the creator', async () => {
+    const search = { q: 'Clip 119', searchTopic: 'Music' };
+    const byTopic = await reader.page('ak_creator', search);
+    assert.deepEqual(byTopic.items.map(r => r.record.id), [rows[119].id, rows[100].id]); assert.equal(byTopic.total, 2);
+    const withdrawn = await reader.page('ak_creator', { ...search, status: 'withdrawn' });
+    assert.deepEqual(withdrawn.items.map(r => r.record.id), [rows[119].id]);
+  });
   await t.test('publication at the current tip appears immediately, but metadata alone or rolled back events stay drafts', async () => {
     const id = rows[1].id;
     const read = () => reader.page('ak_creator', {}, { ids: [id] });
@@ -144,6 +164,7 @@ test('Studio read model: complete counts, global sorts, canonical rollback and b
     const response = await get('/studio/content?address=ak_other'); assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');
     const page = await response.json(); assert.equal(page.items.length, 20); assert.equal(page.counts.all, 121);
     assert.ok(page.items.every(r => r.creator === 'ak_creator' && r.mine)); assert.ok(!JSON.stringify(page).includes('private-source')); assert.ok(!JSON.stringify(page).includes('private-key'));
+    const found = await (await get('/studio/content?q=муз&searchTopic=Music&searchTopic=Gaming')).json(); assert.deepEqual(found.items.map(r => r.id), [rows[119].id, rows[100].id]);
     const summary = await (await get('/studio/summary')).json(); assert.equal(summary.shorts.length, 4); assert.equal(summary.account.available, '1'); assert.equal(summary.library.all, 121);
     const detail = await (await get(`/studio/video/${rows[0].id}`)).json(); assert.equal(detail.video.id, rows[0].id);
     assert.equal((await get(`/studio/video/${rows[125].id}`)).status, 404);

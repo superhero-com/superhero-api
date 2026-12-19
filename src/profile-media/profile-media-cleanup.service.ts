@@ -1,14 +1,13 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { ProfileMediaDatabase } from './profile-media-database.service';
-import { ProfileMediaStorage } from './profile-media-storage.service';
-import { ProfileMediaSourceCleanup } from './profile-media-source-cleanup.service';
+import { ProfileMediaRemote } from './profile-media-remote.service';
 import {
   PROFILE_MEDIA_CONFIG,
   ProfileMediaConfig,
 } from './profile-media.config';
 
-/** Restartable deletion journal, running only in the dedicated image worker. */
+/** Keep the durable deletion journal here. Only Shorts can delete the bytes. */
 @Injectable()
 export class ProfileMediaCleanup implements OnModuleDestroy {
   private current?: Promise<void>;
@@ -16,8 +15,7 @@ export class ProfileMediaCleanup implements OnModuleDestroy {
   private readonly logger = new Logger(ProfileMediaCleanup.name);
   constructor(
     private readonly db: ProfileMediaDatabase,
-    private readonly storage: ProfileMediaStorage,
-    private readonly sources: ProfileMediaSourceCleanup,
+    private readonly storage: ProfileMediaRemote,
     @Inject(PROFILE_MEDIA_CONFIG) private readonly config: ProfileMediaConfig,
   ) {}
   @Cron('*/30 * * * * *')
@@ -85,7 +83,11 @@ export class ProfileMediaCleanup implements OnModuleDestroy {
       for (const upload of uploads) {
         try {
           for (const [index, part] of Object.entries(upload.parts))
-            await this.sources.remove(upload.id, index, (part as any).object);
+            await this.storage.removeSource(
+              upload.id,
+              index,
+              (part as any).object,
+            );
           await db.query(
             `UPDATE profile_media_uploads SET source_deleted_at=now(),
             state=CASE WHEN state='uploading' THEN 'failed' ELSE state END

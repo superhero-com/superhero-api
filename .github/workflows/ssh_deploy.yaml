@@ -54,6 +54,10 @@ jobs:
             [[ "$line" =~ ^[[:space:]]*# ]] && continue
             [[ -z "$line" ]]               && continue
             key="${line%%=*}"
+            # This deploys the API only. Keep image worker credentials on the worker.
+            case "$key" in
+              SHORTS_IPFS_*|PROFILE_MEDIA_IPFS_*|PROFILE_MEDIA_PORT|PROFILE_MEDIA_CLEANUP_S3_CREDENTIALS_JSON) continue ;;
+            esac
             # jq -e exits 1 when the result is null (key absent from both objects),
             # so the if/else cleanly separates found vs not-found with no sentinel.
             if value=$(jq -rne \
