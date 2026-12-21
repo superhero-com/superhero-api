@@ -8,11 +8,15 @@ import {
   ProfileMediaConfig,
 } from './profile-media.config';
 
-// Recheck this predicate under the asset row lock, shared with claim(). A queued
-// deletion makes ready=false before the worker can remove any bytes.
+// Recheck this predicate under the asset row lock, shared with claim() and the
+// articles API's cover check. A queued deletion makes ready=false before the
+// worker can remove any bytes. Article covers are kept by their reference row
+// alone, so a cover that loses it falls back to the 24-hour rule. Only post
+// images can be covers, so no reference holds back a replaced profile image.
 const eligible = `a.scope=$1 AND a.ready AND a.deleted_at IS NULL AND a.cleanup_requested_at IS NULL
   AND ((a.role IN ('avatar','cover') AND a.replaced_at < now()-interval '1 minute')
     OR (a.last_linked_at IS NULL AND a.created_at < now()-interval '24 hours'))
+  AND (a.role<>'post' OR NOT EXISTS (SELECT 1 FROM article_covers c WHERE c.scope=a.scope AND c.cid=a.cid))
   AND NOT EXISTS (SELECT 1 FROM profile_media_writes w WHERE w.scope=a.scope
     AND w.address=a.address AND w.role=a.role
     AND (w.state IN ('signed','submitted')

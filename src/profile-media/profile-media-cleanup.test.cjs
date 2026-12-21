@@ -2,6 +2,8 @@ const {
   ProfileMedia,
   PostImages,
   ProfileMediaCleanup: CleanupMigration,
+  Articles,
+  ArticleCovers,
 } = require('../shorts/testing/schema-migrations.cjs');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -31,7 +33,8 @@ before(async () => {
   const runner = db.createQueryRunner(); await runner.connect();
   await new ProfileMedia().up(runner);
   await new CleanupMigration().up(runner);
-  await new PostImages().up(runner); await runner.release();
+  await new PostImages().up(runner);
+  await new Articles().up(runner); await new ArticleCovers().up(runner); await runner.release();
 });
 after(async () => { if (db) { await db.query(`DROP SCHEMA ${schema} CASCADE`); await db.destroy(); } });
 const row = async c => (await db.query('SELECT * FROM profile_media_assets WHERE scope=$1 AND cid=$2', [config.scope, c]))[0];
@@ -191,4 +194,70 @@ test('cleanup preserves linked images for bare, colon and underscore identities'
     const [asset] = await db.query('SELECT ready,replaced_at,cleanup_requested_at FROM profile_media_assets WHERE scope=$1 AND cid=$2',[scope.scope,c]);
     assert.equal(asset.ready,true);assert.equal(asset.replaced_at,null);assert.equal(asset.cleanup_requested_at,null);
   }
+});
+
+test('article covers stay while an article names them; replaced, removed and abandoned ones expire', { skip: !url }, async () => {
+  const scope = { ...config, scope: 'article-covers' };
+  const links = { ...chain, links: async () => { throw new Error('Post retention must not query profile links'); } };
+  // Post uploads older than a day; `onChain` is also a post attachment.
+  for (const letter of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,created_at,last_linked_at)
+    VALUES($1,$2,'ak_writer','post','[]',100,true,now()-interval '2 days',$3)`, [scope.scope, cid(letter), letter === 'e' ? new Date() : null]);
+  const article = async (id, letter) => {
+    await db.query(`INSERT INTO articles(id,author_address,title,body,excerpt) VALUES($1,'ak_writer','t','b','e')`, [id]);
+    if (letter) await db.query('INSERT INTO article_covers(article_id,scope,cid) VALUES($1,$2,$3)', [id, scope.scope, cid(letter)]);
+  };
+  await article('kept', 'a');
+  await article('shared-1', 'b'); await article('shared-2', 'b');
+  await article('deleted', 'c');
+  await article('replaced', 'd');
+  // Replacing moves the reference; deleting an article cascades to it.
+  await db.query('UPDATE article_covers SET cid=$1 WHERE article_id=$2', [cid('g'), 'replaced']);
+  await db.query(`DELETE FROM articles WHERE id IN ('deleted','shared-1')`);
+  await new ProfileMediaRetention(db, links, scope).process();
+  const queued = async letter => !!(await db.query('SELECT cleanup_requested_at FROM profile_media_assets WHERE scope=$1 AND cid=$2', [scope.scope, cid(letter)]))[0].cleanup_requested_at;
+  for (const letter of ['a', 'b', 'e', 'g']) assert.equal(await queued(letter), false, `cover ${letter} must stay`);
+  // c lost its article, d was replaced, f was cropped and never saved.
+  for (const letter of ['c', 'd', 'f']) assert.equal(await queued(letter), true, `cover ${letter} must expire`);
+});
+
+test('an article reference to a profile image does not keep it once replaced', { skip: !url }, async () => {
+  const scope = { ...config, scope: 'article-cover-roles' };
+  // The API only keeps post images; the avatar and profile cover rows stand for a bad reference.
+  for (const [letter, role] of [['m', 'avatar'], ['n', 'cover'], ['o', 'post']]) {
+    await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,created_at,replaced_at)
+      VALUES($1,$2,'ak_writer',$3,'[]',100,true,now()-interval '2 days',now()-interval '2 minutes')`, [scope.scope, cid(letter), role]);
+    await db.query(`INSERT INTO articles(id,author_address,title,body,excerpt) VALUES($1,'ak_writer','t','b','e')`, [`by-${role}`]);
+    await db.query('INSERT INTO article_covers(article_id,scope,cid) VALUES($1,$2,$3)', [`by-${role}`, scope.scope, cid(letter)]);
+  }
+  await new ProfileMediaRetention(db, chain, scope).process();
+  const queued = async letter => !!(await db.query('SELECT cleanup_requested_at FROM profile_media_assets WHERE scope=$1 AND cid=$2', [scope.scope, cid(letter)]))[0].cleanup_requested_at;
+  assert.equal(await queued('m'), true, 'the replaced avatar must expire');
+  assert.equal(await queued('n'), true, 'the replaced profile cover must expire');
+  assert.equal(await queued('o'), false, 'the article image must stay');
+});
+
+test('a cover saved while retention waits for the image lock keeps the image', { skip: !url }, async () => {
+  const scope = { ...config, scope: 'article-cover-race' }, c = cid('h');
+  await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,created_at)
+    VALUES($1,$2,'ak_writer','post','[]',100,true,now()-interval '2 days')`, [scope.scope, c]);
+  await db.query(`INSERT INTO articles(id,author_address,title,body,excerpt) VALUES('race','ak_writer','t','b','e')`);
+  // The articles API share-locks the image, then writes the reference in the same transaction.
+  const holder = db.createQueryRunner(); await holder.connect(); await holder.startTransaction();
+  await holder.query('SELECT cid FROM profile_media_assets WHERE scope=$1 AND cid=$2 FOR SHARE', [scope.scope, c]);
+  let notify;
+  const waiting = new Promise(resolve => { notify = resolve; });
+  const wrapped = { query: (...args) => db.query(...args), createQueryRunner: () => {
+    const runner = db.createQueryRunner(), original = runner.query.bind(runner);
+    runner.query = (sql, params) => {
+      if (sql.includes('FOR UPDATE') && params?.[1] === c) notify();
+      return original(sql, params);
+    };
+    return runner;
+  } };
+  const work = new ProfileMediaRetention(wrapped, chain, scope).process();
+  await waiting;
+  await holder.query('INSERT INTO article_covers(article_id,scope,cid) VALUES($1,$2,$3)', ['race', scope.scope, c]);
+  await holder.commitTransaction(); await holder.release(); await work;
+  const [asset] = await db.query('SELECT ready,cleanup_requested_at FROM profile_media_assets WHERE scope=$1 AND cid=$2', [scope.scope, c]);
+  assert.equal(asset.ready, true); assert.equal(asset.cleanup_requested_at, null);
 });

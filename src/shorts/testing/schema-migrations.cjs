@@ -8,7 +8,7 @@ const directory = join(__dirname, '../../..', compiled ? 'dist' : 'src', 'migrat
 const suffix = compiled ? '.js' : '.ts';
 const schemaMigrations = {};
 for (const file of readdirSync(directory)) {
-  if (!/^\d+-(Shorts|ProfileAndPostMedia)/.test(file) || !file.endsWith(suffix) || file.endsWith('.d.ts')) continue;
+  if (!/^\d+-(Shorts|ProfileAndPostMedia|Article)/.test(file) || !file.endsWith(suffix) || file.endsWith('.d.ts')) continue;
   const [Migration] = Object.values(require(join(directory, file)));
   const migration = new Migration();
   const timestamp = Number(file.slice(0, 13));

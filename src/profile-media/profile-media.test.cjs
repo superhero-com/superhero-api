@@ -2,6 +2,8 @@ const {
   ProfileMedia,
   PostImages,
   ProfileMediaCleanup,
+  Articles,
+  ArticleCovers,
 } = require('../shorts/testing/schema-migrations.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -102,7 +104,8 @@ before(async () => {
   const runner = source.createQueryRunner(); await runner.connect();
   await new ProfileMedia().up(runner);
   await new ProfileMediaCleanup().up(runner);
-  await new PostImages().up(runner); await runner.release();
+  await new PostImages().up(runner);
+  await new Articles().up(runner); await new ArticleCovers().up(runner); await runner.release();
   class TestDatabaseModule {}
   Global()(TestDatabaseModule);
   Module({ providers: [{ provide: DataSource, useValue: source }], exports: [DataSource] })(TestDatabaseModule);

@@ -6,11 +6,16 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { ProfileCache } from '@/profile/entities/profile-cache.entity';
-import { imageCid } from '@/profile-media/profile-media.config';
+import {
+  imageCid,
+  PROFILE_MEDIA_CONFIG,
+  type ProfileMediaConfig,
+} from '@/profile-media/profile-media.config';
 import {
   ARTICLE_BODY_MAX_BYTES,
   ARTICLE_CREATE_PER_HOUR,
@@ -56,6 +61,11 @@ export interface ArticlePage {
 }
 
 const COVER_FILES = ['image.webp', 'thumb.webp'];
+const COVER_CID = /\/images\/(bafy[a-z2-7]{55})\/(?:image|thumb)\.webp$/;
+
+/** The profile-media image a stored or validated cover URL points to. */
+const coverCid = (url: string | null): string | null =>
+  (url && COVER_CID.exec(url)?.[1]) || null;
 
 const encodeCursor = (at: Date, id: string) =>
   Buffer.from(`${at.toISOString()}|${id}`).toString('base64url');
@@ -70,6 +80,13 @@ function decodeCursor(cursor: string): { at: Date; id: string } {
 
 const notFound = () => new NotFoundException('Article not found');
 
+const coverUnavailable = () =>
+  new BadRequestException({
+    statusCode: HttpStatus.BAD_REQUEST,
+    error: 'cover_unavailable',
+    message: 'This cover image is no longer available. Add it again.',
+  });
+
 @Injectable()
 export class ArticlesService {
   /** Every column but the body, which list items never carry. */
@@ -81,6 +98,7 @@ export class ArticlesService {
     @InjectRepository(ProfileCache)
     private readonly profiles: Repository<ProfileCache>,
     @Inject(ARTICLES_CONFIG) private readonly config: ArticlesConfig,
+    @Inject(PROFILE_MEDIA_CONFIG) private readonly media: ProfileMediaConfig,
   ) {
     this.listColumns = articles.metadata.columns
       .map((column) => column.propertyName)
@@ -175,7 +193,12 @@ export class ArticlesService {
       status,
       published_at: status === 'published' ? new Date() : null,
     });
-    await this.articles.insert(article);
+    await this.articles.manager.transaction(async (manager) => {
+      const cid = coverCid(article.cover_url);
+      if (cid) await this.claimCover(manager, author, cid);
+      await manager.insert(Article, article);
+      if (cid) await this.keepCover(manager, article.id, cid);
+    });
     return this.get(article.id, author);
   }
 
@@ -201,13 +224,21 @@ export class ArticlesService {
       const changes = this.changes(article, input);
       if (changes.post_id)
         await this.checkSharingPost(manager, article, changes.post_id);
+      const cid = coverCid(changes.cover_url ?? null);
+      const coverChanged =
+        changes.cover_url !== undefined && cid !== coverCid(article.cover_url);
+      if (coverChanged && cid) await this.claimCover(manager, author, cid);
       if (Object.keys(changes).length)
         await manager.update(Article, { id }, changes);
+      if (coverChanged) await this.keepCover(manager, id, cid);
     });
     return this.get(id, author);
   }
 
-  /** Deletes the article. Its sharing post, if any, stays on chain. */
+  /**
+   * Deletes the article. Its cover reference goes with it (the foreign key
+   * cascades), and its sharing post, if any, stays on chain.
+   */
   async remove(id: string, author: string): Promise<void> {
     this.assertOwner(await this.find(id), author);
     await this.articles.delete({ id, author_address: author });
@@ -340,6 +371,54 @@ export class ArticlesService {
       excerpt: excerptFromMarkdown(body),
       reading_minutes: readingMinutes(body),
     };
+  }
+
+  /**
+   * A new cover must be the writer's own ready post image. The share lock
+   * makes image cleanup, which locks the image before its final check, wait
+   * for this save and then see its reference, or makes this save see the
+   * cleanup and refuse the image.
+   */
+  private async claimCover(
+    manager: EntityManager,
+    author: string,
+    cid: string,
+  ): Promise<void> {
+    if (!this.media.scope) throw coverUnavailable();
+    // Configured, but switched off by its startup checks until a restart. The
+    // editor drops a cover refused as unavailable, so let the writer retry.
+    if (!this.media.enabled)
+      throw new ServiceUnavailableException(
+        'Cover images are unavailable right now. Try again later.',
+      );
+    const [image] = await manager.query(
+      `SELECT cid FROM profile_media_assets
+        WHERE scope = $1 AND cid = $2 AND address = $3 AND role = 'post'
+          AND ready AND cleanup_requested_at IS NULL AND deleted_at IS NULL
+        FOR SHARE`,
+      [this.media.scope, cid, author],
+    );
+    if (!image) throw coverUnavailable();
+  }
+
+  /** Points the article's cover reference at `cid`, or releases it for null. */
+  private async keepCover(
+    manager: EntityManager,
+    articleId: string,
+    cid: string | null,
+  ): Promise<void> {
+    if (!cid) {
+      await manager.query('DELETE FROM article_covers WHERE article_id = $1', [
+        articleId,
+      ]);
+      return;
+    }
+    await manager.query(
+      `INSERT INTO article_covers (article_id, scope, cid) VALUES ($1, $2, $3)
+       ON CONFLICT (article_id)
+       DO UPDATE SET scope = EXCLUDED.scope, cid = EXCLUDED.cid, created_at = now()`,
+      [articleId, this.media.scope, cid],
+    );
   }
 
   /** A cover is an image uploaded through profile media, never an arbitrary tracker. */

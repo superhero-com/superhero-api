@@ -9,13 +9,19 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { MemoryAccount } from '@aeternity/aepp-sdk';
+import { randomBytes } from 'node:crypto';
 import request from 'supertest';
 import { DataSource, SelectQueryBuilder } from 'typeorm';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { RateLimitGuard } from '@/api-core/guards/rate-limit.guard';
 import { registerBodyParsers } from '@/body-parsers';
 import { Articles1797840000000 } from '@/migrations/1797840000000-Articles';
+import { ArticleCovers1797926400000 } from '@/migrations/1797926400000-ArticleCovers';
 import { ProfileCache } from '@/profile/entities/profile-cache.entity';
+import {
+  PROFILE_MEDIA_CONFIG,
+  type ProfileMediaConfig,
+} from '@/profile-media/profile-media.config';
 import { ARTICLE_JSON_LIMIT } from './articles-body-parser';
 import { ArticleAuthService } from './article-auth.service';
 import { ARTICLES_CONFIG, articlesConfig } from './articles.config';
@@ -32,7 +38,12 @@ const d = process.env.DB_HOST ? describe : describe.skip;
 
 const WEB = 'https://superhero.com';
 const CID = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
-const COVER = `https://api.superhero.com/profile-images/images/${CID}/image.webp`;
+const MEDIA_CONTRACT = 'ct_media';
+const SCOPE = `ae_mainnet:${MEDIA_CONTRACT}`;
+const coverOf = (cid: string, file = 'image.webp') =>
+  `https://api.superhero.com/profile-images/images/${cid}/${file}`;
+const newCid = () =>
+  `bafy${Array.from(randomBytes(55), (byte) => 'abcdefghijklmnopqrstuvwxyz234567'[byte % 32]).join('')}`;
 
 d('articles API (integration)', () => {
   let db: IsolatedDb;
@@ -40,15 +51,18 @@ d('articles API (integration)', () => {
   let app: NestExpressApplication;
   let limiter: RateLimitGuard | null = null;
   let postNumber = 1000;
+  // One object, as in the app: profile media's startup checks switch it off.
+  const media = { enabled: true, scope: SCOPE } as ProfileMediaConfig;
 
   beforeAll(async () => {
     db = await createIsolatedDatabase({
       entities: [Article, ArticleAuth, ProfileCache],
-      migrations: [Articles1797840000000],
+      migrations: [Articles1797840000000, ArticleCovers1797926400000],
       seedSql: [
         // Minimal copies of base-schema tables the articles API reads.
         `CREATE TABLE profile_cache (address varchar PRIMARY KEY, fullname varchar, bio text, avatarurl text, username varchar, x_username varchar, chain_name varchar, public_name varchar, chain_expires_at bigint, last_seen_micro_time bigint, created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now())`,
         `CREATE TABLE posts (id varchar PRIMARY KEY, sender_address varchar NOT NULL, content varchar NOT NULL)`,
+        `CREATE TABLE profile_media_assets (scope text NOT NULL, cid varchar(100) NOT NULL, address varchar(100) NOT NULL, role text NOT NULL, ready boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now(), last_linked_at timestamptz, cleanup_requested_at timestamptz, deleted_at timestamptz, PRIMARY KEY (scope, cid))`,
       ],
     });
     ds = db.dataSource;
@@ -63,6 +77,7 @@ d('articles API (integration)', () => {
           provide: ARTICLES_CONFIG,
           useValue: articlesConfig({ AE_NETWORK_ID: 'ae_mainnet' }),
         },
+        { provide: PROFILE_MEDIA_CONFIG, useValue: media },
         {
           provide: getRepositoryToken(Article),
           useValue: ds.getRepository(Article),
@@ -160,6 +175,42 @@ d('articles API (integration)', () => {
   const articleCount = (author: string) =>
     ds.getRepository(Article).count({ where: { author_address: author } });
 
+  /** Stores a catalog image, as profile media does once an upload is ready. */
+  const upload = async (
+    address: string,
+    image: {
+      scope?: string;
+      role?: string;
+      ready?: boolean;
+      cleanup?: boolean;
+      deleted?: boolean;
+    } = {},
+  ) => {
+    const cid = newCid();
+    await ds.query(
+      `INSERT INTO profile_media_assets (scope, cid, address, role, ready, cleanup_requested_at, deleted_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        image.scope ?? SCOPE,
+        cid,
+        address,
+        image.role ?? 'post',
+        image.ready ?? true,
+        image.cleanup ? new Date() : null,
+        image.deleted ? new Date() : null,
+      ],
+    );
+    return cid;
+  };
+
+  const coverReference = async (id: string) =>
+    (
+      (await ds.query(
+        'SELECT scope, cid, created_at FROM article_covers WHERE article_id = $1',
+        [id],
+      )) as { scope: string; cid: string; created_at: Date }[]
+    )[0] ?? null;
+
   /** Stores an indexed post, as the social indexer would. */
   const indexPost = async (
     sender: string,
@@ -176,19 +227,21 @@ d('articles API (integration)', () => {
   const shareText = (id: string, origin = WEB) =>
     `An article\n\n${origin}/articles/${id}`;
 
-  /** Runs `work` while a separate transaction holds the article's row lock. */
+  /**
+   * Runs `work` while a separate transaction holds a row lock: the article's,
+   * or the one `lock` takes for `key`.
+   */
   const withRowLocked = async <T>(
-    id: string,
+    key: string,
     work: (holder: { query: (sql: string) => Promise<unknown> }) => Promise<T>,
+    lock = 'SELECT id FROM articles WHERE id = $1 FOR UPDATE',
   ): Promise<T> => {
     const holder = ds.createQueryRunner();
     await holder.connect();
     await holder.startTransaction();
     try {
-      await holder.query('SELECT id FROM articles WHERE id = $1 FOR UPDATE', [
-        id,
-      ]);
-      return await work({ query: (sql) => holder.query(sql, [id]) });
+      await holder.query(lock, [key]);
+      return await work({ query: (sql) => holder.query(sql, [key]) });
     } finally {
       if (holder.isTransactionActive) await holder.commitTransaction();
       await holder.release();
@@ -438,9 +491,10 @@ d('articles API (integration)', () => {
     });
 
     it('refuses invalid edits and leaves the article unchanged', async () => {
-      const { token } = await signIn();
+      const { account, token } = await signIn();
+      const cover = coverOf(await upload(account.address));
       const id = (
-        await create(token, { cover_url: COVER, language: 'en' }).expect(201)
+        await create(token, { cover_url: cover, language: 'en' }).expect(201)
       ).body.id;
       const before = await row(id);
       for (const body of [
@@ -486,14 +540,15 @@ d('articles API (integration)', () => {
   });
 
   describe('covers', () => {
-    it.each([
-      COVER,
-      `https://api.superhero.com/profile-images/images/${CID}/thumb.webp`,
-    ])('accepts the profile image %s', async (cover) => {
-      const { token } = await signIn();
-      const res = await create(token, { cover_url: cover }).expect(201);
-      expect(res.body.cover_url).toBe(cover);
-    });
+    it.each(['image.webp', 'thumb.webp'])(
+      "accepts the writer's own post image as %s",
+      async (file) => {
+        const { account, token } = await signIn();
+        const cover = coverOf(await upload(account.address), file);
+        const res = await create(token, { cover_url: cover }).expect(201);
+        expect(res.body.cover_url).toBe(cover);
+      },
+    );
 
     it.each([
       `http://api.superhero.com/profile-images/images/${CID}/image.webp`,
@@ -512,17 +567,103 @@ d('articles API (integration)', () => {
       await create(token, { cover_url: cover }).expect(400);
     });
 
-    it('follows the deployment, with profile media off', async () => {
-      const testnet = new ArticlesService(
-        ds.getRepository(Article),
-        ds.getRepository(ProfileCache),
-        articlesConfig({
-          AE_NETWORK_ID: 'ae_uat',
-          PROFILE_MEDIA_ENABLED: 'false',
-        }),
+    it("refuses an image that is not the writer's ready post image", async () => {
+      const { account, token } = await signIn();
+      const other = MemoryAccount.generate().address;
+      const id = (await create(token).expect(201)).body.id;
+      for (const cid of [
+        newCid(),
+        await upload(other),
+        await upload(account.address, { role: 'avatar' }),
+        await upload(account.address, { ready: false }),
+        await upload(account.address, { cleanup: true }),
+        await upload(account.address, { deleted: true }),
+        await upload(account.address, { scope: 'ae_uat:ct_media' }),
+      ]) {
+        const created = await create(token, { cover_url: coverOf(cid) });
+        expect(created.status).toBe(400);
+        expect(created.body).toMatchObject({ error: 'cover_unavailable' });
+        const edited = await edit(token, id, { cover_url: coverOf(cid) });
+        expect(edited.status).toBe(400);
+        expect(edited.body).toMatchObject({ error: 'cover_unavailable' });
+      }
+      expect(await articleCount(account.address)).toBe(1);
+      expect(await coverReference(id)).toBeNull();
+    });
+
+    it('keeps one reference per article, moved, released and deleted with it', async () => {
+      const { account, token } = await signIn();
+      const [first, second] = [
+        await upload(account.address),
+        await upload(account.address),
+      ];
+      const id = (
+        await create(token, { cover_url: coverOf(first) }).expect(201)
+      ).body.id;
+      const kept = await coverReference(id);
+      expect(kept).toMatchObject({ scope: SCOPE, cid: first });
+
+      // The same image again, even as its thumbnail, is not checked or re-kept.
+      await edit(token, id, { cover_url: coverOf(first, 'thumb.webp') }).expect(
+        200,
       );
+      expect(await coverReference(id)).toEqual(kept);
+
+      await edit(token, id, { cover_url: coverOf(second) }).expect(200);
+      expect(await coverReference(id)).toMatchObject({ cid: second });
+      await edit(token, id, { cover_url: null }).expect(200);
+      expect(await coverReference(id)).toBeNull();
+      await edit(token, id, { cover_url: coverOf(first) }).expect(200);
+      expect(await coverReference(id)).toMatchObject({ cid: first });
+
+      await api().delete(`/api/articles/${id}`).set(bearer(token)).expect(204);
+      expect(await coverReference(id)).toBeNull();
+    });
+
+    it('lets articles share a cover, each with its own reference', async () => {
+      const { account, token } = await signIn();
+      const cover = coverOf(await upload(account.address));
+      const ids = [
+        (await create(token, { cover_url: cover }).expect(201)).body.id,
+        (await create(token, { cover_url: cover }).expect(201)).body.id,
+      ];
+      await api()
+        .delete(`/api/articles/${ids[0]}`)
+        .set(bearer(token))
+        .expect(204);
+      expect(await coverReference(ids[1])).toMatchObject({
+        cid: cover.split('/')[5],
+      });
+    });
+
+    it('keeps saving an article whose saved cover is no longer in the catalog', async () => {
+      const { account, token } = await signIn();
+      const cid = await upload(account.address);
+      const id = (await create(token, { cover_url: coverOf(cid) }).expect(201))
+        .body.id;
+      await ds.query(
+        'UPDATE profile_media_assets SET deleted_at = now() WHERE cid = $1',
+        [cid],
+      );
+      // The editor sends the cover with every save.
+      await edit(token, id, {
+        title: 'Still saves',
+        cover_url: coverOf(cid),
+      }).expect(200);
+    });
+
+    it('follows the deployment, and takes no new cover with profile media off', async () => {
+      const service = (config: Partial<ProfileMediaConfig>) =>
+        new ArticlesService(
+          ds.getRepository(Article),
+          ds.getRepository(ProfileCache),
+          articlesConfig({ AE_NETWORK_ID: 'ae_uat' }),
+          config as ProfileMediaConfig,
+        );
       const author = MemoryAccount.generate().address;
-      const cover = `https://superhero.stream/profile-images/images/${CID}/image.webp`;
+      const testnet = service({ enabled: true, scope: 'ae_uat:ct_media' });
+      const cid = await upload(author, { scope: 'ae_uat:ct_media' });
+      const cover = `https://superhero.stream/profile-images/images/${cid}/image.webp`;
       const saved = await testnet.create(author, {
         title: 'Testnet',
         body: 'x',
@@ -530,8 +671,52 @@ d('articles API (integration)', () => {
       });
       expect(saved.cover_url).toBe(cover);
       await expect(
-        testnet.create(author, { title: 'x', body: 'x', cover_url: COVER }),
+        testnet.create(author, {
+          title: 'x',
+          body: 'x',
+          cover_url: coverOf(cid),
+        }),
       ).rejects.toThrow('Covers must be uploaded to Superhero.');
+
+      // As profile media's config reads with PROFILE_MEDIA_ENABLED unset.
+      const off = service({ enabled: false });
+      await expect(
+        off.create(author, { title: 'x', body: 'x', cover_url: cover }),
+      ).rejects.toMatchObject({
+        response: { error: 'cover_unavailable' },
+      });
+      expect(
+        (await off.create(author, { title: 'No cover', body: 'x' })).cover_url,
+      ).toBeNull();
+    });
+
+    it('answers a retryable 503 to a new cover while profile media is switched off', async () => {
+      const { account, token } = await signIn();
+      const [saved, next] = [
+        await upload(account.address),
+        await upload(account.address),
+      ];
+      const id = (
+        await create(token, { cover_url: coverOf(saved) }).expect(201)
+      ).body.id;
+      media.enabled = false;
+      try {
+        const refused = await create(token, { cover_url: coverOf(next) });
+        expect(refused.status).toBe(503);
+        expect(refused.body.error).not.toBe('cover_unavailable');
+        await edit(token, id, { cover_url: coverOf(next) }).expect(503);
+        await create(token, { title: 'No cover' }).expect(201);
+        await edit(token, id, {
+          title: 'Same cover',
+          cover_url: coverOf(saved),
+        }).expect(200);
+        await edit(token, id, { cover_url: null }).expect(200);
+      } finally {
+        media.enabled = true;
+      }
+      expect(await coverReference(id)).toBeNull();
+      await edit(token, id, { cover_url: coverOf(next) }).expect(200);
+      expect(await coverReference(id)).toMatchObject({ cid: next });
     });
   });
 
@@ -617,12 +802,13 @@ d('articles API (integration)', () => {
     });
 
     it('keeps both a body edit and a metadata edit made at once', async () => {
-      const { token } = await signIn();
+      const { account, token } = await signIn();
       const id = await published(token);
+      const image = coverOf(await upload(account.address));
       const [body, cover] = await withRowLocked(id, async () => {
         const pending = [
           start(edit(token, id, { body: 'New body' })),
-          start(edit(token, id, { cover_url: COVER })),
+          start(edit(token, id, { cover_url: image })),
         ];
         await waitForLockWaiters(2);
         return pending;
@@ -631,8 +817,44 @@ d('articles API (integration)', () => {
       expect((await cover).status).toBe(200);
       expect(await row(id)).toMatchObject({
         body: 'New body',
-        cover_url: COVER,
+        cover_url: image,
       });
+    });
+
+    it('refuses a new cover that cleanup queued while the save waited for it', async () => {
+      const { account, token } = await signIn();
+      const [first, second] = [
+        await upload(account.address),
+        await upload(account.address),
+      ];
+      const id = (
+        await create(token, { cover_url: coverOf(first) }).expect(201)
+      ).body.id;
+      const kept = await coverReference(id);
+      // Image cleanup locks the image, then queues it. Without its share lock,
+      // the save would not wait here and would keep an image being deleted.
+      const [res] = await withRowLocked(
+        second,
+        async (cleanup) => {
+          const pending = start(
+            edit(token, id, { title: 'Edited', cover_url: coverOf(second) }),
+          );
+          await waitForLockWaiters(1);
+          await cleanup.query(
+            'UPDATE profile_media_assets SET ready = false, cleanup_requested_at = now() WHERE cid = $1',
+          );
+          return [pending];
+        },
+        'SELECT cid FROM profile_media_assets WHERE cid = $1 FOR UPDATE',
+      );
+      const refused = await res;
+      expect(refused.status).toBe(400);
+      expect(refused.body).toMatchObject({ error: 'cover_unavailable' });
+      expect(await row(id)).toMatchObject({
+        title: 'An article',
+        cover_url: coverOf(first),
+      });
+      expect(await coverReference(id)).toEqual(kept);
     });
 
     it('links only one of two different sharing posts sent at once', async () => {
