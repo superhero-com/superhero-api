@@ -8,7 +8,7 @@ Long-form Markdown posts written in the web editor (`src/features/articles` in s
 2. `POST /api/articles` creates a draft (`body` may be empty) or publishes. `PATCH /api/articles/:id` changes only the fields it sends; `cover_url` and `language` accept `null` to clear. `DELETE` removes the article; its sharing post stays on chain.
 3. After publishing, the editor posts `<title>\n\n<origin>/articles/<id>` from the writer's wallet and sends its id as `PATCH {post_id}`. The API accepts it only for a published article with no other post, and only if the indexed post was sent by the writer and links to the article on a sign-in origin. Until the indexer has stored the post, the API answers `409` with `error: "post_not_indexed"` and `retryAfter` in seconds. Retry the same `post_id`; do not create another post. Sending the linked id again is a no-op.
 
-Drafts and hidden articles are visible only to their writer. `GET /api/articles` lists published articles, newest first, without bodies; pass `next_cursor` back as `cursor` for the next page.
+Drafts and hidden articles are visible only to their writer. `GET /api/articles` lists published articles, newest first, without bodies; pass `next_cursor` back as `cursor` for the next page. With the bearer token, `GET /api/articles?status=draft` lists the writer's own drafts the same way, last edited first; the writer comes from the session, and an `author` naming anyone else is refused. Draft lists, and single articles read with the bearer token, are sent `Cache-Control: private, no-store`. Published lists never read the token, so they are public and the same for everyone.
 
 ## Configuration
 

@@ -92,6 +92,8 @@ d('articles API (integration)', () => {
       logger: false,
     });
     app.setGlobalPrefix('api');
+    // As in main.ts, which adds its own Vary entry.
+    app.enableCors({ origin: [WEB] });
     registerBodyParsers(app);
     app.useGlobalPipes(
       new ValidationPipe({
@@ -813,8 +815,111 @@ d('articles API (integration)', () => {
         { limit: 0 },
         { limit: 500 },
         { author: 'ak_nope' },
+        { status: 'hidden' },
+        { status: 'all' },
       ])
         await listed(query).expect(400);
+    });
+  });
+
+  describe('drafts', () => {
+    const drafts = (token?: string, query: Record<string, unknown> = {}) => {
+      const req = api()
+        .get('/api/articles')
+        .query({ status: 'draft', ...query });
+      return token ? req.set(bearer(token)) : req;
+    };
+
+    it("lists only the signed-in writer's drafts, last edited first, privately", async () => {
+      const writer = await signIn();
+      const other = await signIn();
+      const older = (await create(writer.token, { title: 'Older' }).expect(201))
+        .body.id;
+      const newer = (await create(writer.token, { title: 'Newer' }).expect(201))
+        .body.id;
+      await published(writer.token);
+      const hidden = (await create(writer.token).expect(201)).body.id;
+      await ds.query(`UPDATE articles SET status = 'hidden' WHERE id = $1`, [
+        hidden,
+      ]);
+      await create(other.token).expect(201);
+      await edit(writer.token, older, { title: 'Older, edited' }).expect(200);
+
+      const page = await drafts(writer.token).expect(200);
+      expect(page.body.items.map((item) => item.id)).toEqual([older, newer]);
+      expect(page.body.items[0]).not.toHaveProperty('body');
+      expect(page.body.items[0]).toMatchObject({
+        status: 'draft',
+        title: 'Older, edited',
+      });
+      expect(page.headers['cache-control']).toBe('private, no-store');
+
+      // Naming yourself is fine; naming anyone else is refused.
+      await drafts(writer.token, { author: writer.account.address }).expect(
+        200,
+      );
+      await drafts(writer.token, { author: other.account.address }).expect(403);
+    });
+
+    it('needs a live session and never reaches the public listing', async () => {
+      const writer = await signIn();
+      await create(writer.token).expect(201);
+      const anonymous = await drafts().expect(401);
+      expect(anonymous.headers['cache-control']).toBe('private, no-store');
+      await drafts(writer.account.address).expect(401);
+      await drafts('Bearer ' + 'f'.repeat(64)).expect(401);
+      const open = await api()
+        .get('/api/articles')
+        .query({ author: writer.account.address })
+        .expect(200);
+      expect(open.body.items).toEqual([]);
+      expect(open.headers['cache-control']).toBeUndefined();
+    });
+
+    it('pages through drafts edited within the same millisecond', async () => {
+      const { account, token } = await signIn();
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i += 1)
+        ids.push((await create(token).expect(201)).body.id);
+      // Distinct microseconds the cursor cannot carry.
+      await ds.query(
+        `UPDATE articles
+            SET updated_at = '2026-12-01T10:00:00.123Z'::timestamptz
+                + (random() * 900)::int * interval '1 microsecond'
+          WHERE author_address = $1`,
+        [account.address],
+      );
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await drafts(token, {
+          limit: 2,
+          ...(cursor ? { cursor } : {}),
+        }).expect(200);
+        seen.push(...page.body.items.map((item) => item.id));
+        cursor = page.body.next_cursor ?? undefined;
+      } while (cursor);
+      expect(seen).toEqual([...ids].sort().reverse());
+    });
+
+    it('keeps reads made with a token out of shared caches', async () => {
+      const { token } = await signIn();
+      const id = await published(token);
+      const read = (path: string) => api().get(path).set('Origin', WEB);
+      const open = await read(`/api/articles/${id}`).expect(200);
+      expect(open.headers['cache-control']).toBeUndefined();
+      expect(open.headers.vary).toBe('Origin, Authorization');
+      expect(open.headers['access-control-allow-origin']).toBe(WEB);
+      const own = await read(`/api/articles/${id}`)
+        .set(bearer(token))
+        .expect(200);
+      expect(own.headers['cache-control']).toBe('private, no-store');
+      expect(own.headers.vary).toBe('Origin, Authorization');
+
+      // The published list reads no token, so it stays cacheable.
+      const list = await read('/api/articles').set(bearer(token)).expect(200);
+      expect(list.headers['cache-control']).toBeUndefined();
+      expect(list.headers.vary).toBe('Origin');
     });
   });
 });

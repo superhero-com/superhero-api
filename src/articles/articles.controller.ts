@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Headers,
   HttpCode,
@@ -9,6 +10,7 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -18,6 +20,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { RateLimitGuard } from '@/api-core/guards/rate-limit.guard';
 import { ArticleAuthService } from './article-auth.service';
 import { ArticlesService } from './articles.service';
@@ -66,9 +69,22 @@ export class ArticlesController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'Published articles, newest first' })
-  list(@Query() query: ListArticlesDto) {
-    return this.articles.list(query);
+  @ApiOperation({
+    summary:
+      "Published articles, newest first, or with `status=draft` the signed-in writer's drafts",
+  })
+  async list(
+    @Query() query: ListArticlesDto,
+    @Res({ passthrough: true }) response: Response,
+    @Headers('authorization') authorization?: string,
+  ) {
+    if (query.status !== 'draft') return this.articles.list(query);
+    response.setHeader('Cache-Control', 'private, no-store');
+    // The writer comes from the session alone, so nobody lists another's drafts.
+    const author = await this.auth.requireAddress(authorization);
+    if (query.author && query.author !== author)
+      throw new ForbiddenException('You can only list your own drafts.');
+    return this.articles.list({ ...query, author });
   }
 
   @Get(':id')
@@ -78,8 +94,12 @@ export class ArticlesController {
   @ApiOkResponse({ description: 'The article with its Markdown body' })
   async get(
     @Param('id') id: string,
+    @Res({ passthrough: true }) response: Response,
     @Headers('authorization') authorization?: string,
   ) {
+    // A token can unlock a draft, so no shared cache may keep or reuse it.
+    response.vary('Authorization');
+    if (authorization) response.setHeader('Cache-Control', 'private, no-store');
     return this.articles.get(id, await this.auth.addressFor(authorization));
   }
 

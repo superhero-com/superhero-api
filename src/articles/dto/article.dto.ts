@@ -18,9 +18,11 @@ import {
   ARTICLE_LANGUAGE_PATTERN,
   ARTICLE_LIST_DEFAULT_LIMIT,
   ARTICLE_LIST_MAX_LIMIT,
+  ARTICLE_LIST_STATUSES,
   ARTICLE_POST_ID_PATTERN,
   ARTICLE_TITLE_MAX,
   ARTICLE_WRITER_STATUSES,
+  type ArticleListStatus,
   type ArticleWriterStatus,
 } from '../articles.constants';
 
@@ -79,10 +81,22 @@ export class UpdateArticleDto extends PartialType(CreateArticleDto, {
 }
 
 export class ListArticlesDto {
-  @ApiPropertyOptional({ description: 'Only articles by this ak_ address' })
+  @ApiPropertyOptional({
+    description:
+      'Only articles by this ak_ address. With `status=draft`, only the signed-in writer.',
+  })
   @IsOptional()
   @IsAeAccountAddress()
   author?: string;
+
+  @ApiPropertyOptional({
+    enum: ARTICLE_LIST_STATUSES,
+    default: 'published',
+    description: "`draft` lists the signed-in writer's drafts (bearer token).",
+  })
+  @IsOptional()
+  @IsIn(ARTICLE_LIST_STATUSES)
+  status?: ArticleListStatus;
 
   @ApiPropertyOptional({
     type: Number,

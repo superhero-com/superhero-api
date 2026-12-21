@@ -17,6 +17,7 @@ import {
   ARTICLE_ID_PATTERN,
   ARTICLE_LIST_DEFAULT_LIMIT,
   ARTICLE_TITLE_MAX,
+  type ArticleListStatus,
   type ArticleStatus,
 } from './articles.constants';
 import { ARTICLES_CONFIG, ArticlesConfig } from './articles.config';
@@ -56,10 +57,8 @@ export interface ArticlePage {
 
 const COVER_FILES = ['image.webp', 'thumb.webp'];
 
-const encodeCursor = (article: Article) =>
-  Buffer.from(
-    `${(article.published_at as Date).toISOString()}|${article.id}`,
-  ).toString('base64url');
+const encodeCursor = (at: Date, id: string) =>
+  Buffer.from(`${at.toISOString()}|${id}`).toString('base64url');
 
 function decodeCursor(cursor: string): { at: Date; id: string } {
   const [at, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
@@ -89,18 +88,34 @@ export class ArticlesService {
       .map((name) => `article.${name}`);
   }
 
-  /** Published articles, newest first. Drafts and hidden articles never appear here. */
+  /**
+   * Published articles, newest first, or one writer's drafts, last edited
+   * first. Hidden articles never appear here. The caller passes the signed-in
+   * writer as `author` for drafts.
+   */
   async list(params: {
     author?: string;
     limit?: number;
     cursor?: string;
+    status?: ArticleListStatus;
   }): Promise<ArticlePage> {
     const limit = params.limit ?? ARTICLE_LIST_DEFAULT_LIMIT;
+    const drafts = params.status === 'draft';
+    if (drafts && !params.author)
+      throw new BadRequestException('Drafts are listed for their writer only.');
+    // The database keeps microseconds and cursors keep milliseconds, so drafts
+    // sort and page at millisecond precision. Publication times are already
+    // whole milliseconds.
+    const at = drafts
+      ? "date_trunc('milliseconds', article.updated_at)"
+      : 'article.published_at';
     const query = this.articles
       .createQueryBuilder('article')
       .select(this.listColumns)
-      .where('article.status = :status', { status: 'published' })
-      .orderBy('article.published_at', 'DESC')
+      .where('article.status = :status', {
+        status: drafts ? 'draft' : 'published',
+      })
+      .orderBy(at, 'DESC')
       .addOrderBy('article.id', 'DESC')
       .take(limit + 1);
     if (params.author)
@@ -108,19 +123,22 @@ export class ArticlesService {
         author: params.author,
       });
     if (params.cursor) {
-      const { at, id } = decodeCursor(params.cursor);
+      const cursor = decodeCursor(params.cursor);
       // A row comparison, so the index range starts at the cursor.
-      query.andWhere('(article.published_at, article.id) < (:at, :id)', {
-        at,
-        id,
-      });
+      query.andWhere(`(${at}, article.id) < (:at, :id)`, cursor);
     }
     const rows = await query.getMany();
     const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
     return {
       items: await this.views(page, false),
       next_cursor:
-        rows.length > limit ? encodeCursor(page[page.length - 1]) : null,
+        rows.length > limit
+          ? encodeCursor(
+              drafts ? last.updated_at : (last.published_at as Date),
+              last.id,
+            )
+          : null,
     };
   }
 

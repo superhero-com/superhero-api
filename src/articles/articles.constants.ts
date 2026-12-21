@@ -17,6 +17,10 @@ export type ArticleStatus = (typeof ARTICLE_STATUSES)[number];
 export const ARTICLE_WRITER_STATUSES = ['draft', 'published'] as const;
 export type ArticleWriterStatus = (typeof ARTICLE_WRITER_STATUSES)[number];
 
+/** `GET /api/articles?status=`: drafts only for the signed-in writer. */
+export const ARTICLE_LIST_STATUSES = ['published', 'draft'] as const;
+export type ArticleListStatus = (typeof ARTICLE_LIST_STATUSES)[number];
+
 export const ARTICLE_LIST_DEFAULT_LIMIT = 20;
 export const ARTICLE_LIST_MAX_LIMIT = 50;
 
