@@ -4,6 +4,11 @@ import {
   isAddressValid,
   isEncoded,
 } from '@aeternity/aepp-sdk';
+import {
+  deploymentOrigins,
+  profileImagesUrl,
+  trustedOrigin,
+} from '../configs/deployment-origins';
 import { NETWORKS } from '../configs/network';
 import { shortsSecretValue } from '../shorts/shorts-environment';
 
@@ -31,39 +36,6 @@ export const imageCid = (value: unknown): value is string =>
   typeof value === 'string' && /^bafy[a-z2-7]{55}$/.test(value);
 export const imageAddress = (value: unknown): value is `ak_${string}` =>
   typeof value === 'string' && isAddressValid(value, Encoding.AccountAddress);
-
-function endpoint(value: string, path?: string) {
-  if (!URL.canParse(value)) throw new Error('Invalid profile media endpoint');
-  const url = new URL(value);
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (
-    (url.protocol !== 'https:' &&
-      !(
-        local &&
-        url.protocol === 'http:' &&
-        process.env.NODE_ENV !== 'production'
-      )) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (path !== undefined && url.pathname !== path)
-  )
-    throw new Error('Invalid profile media endpoint');
-  return url.href.replace(/\/$/, '');
-}
-
-// The wallet signs the website origin. Never derive it from request headers.
-function deploymentOrigins(network: ProfileMediaConfig['network']) {
-  if (network === 'ae_uat')
-    return { web: 'https://superhero.stream', api: 'https://superhero.stream' };
-  if (process.env.SHORTS_SERVICE_ENVIRONMENT === 'mainnet-development')
-    return {
-      web: 'https://dev.superhero.chat',
-      api: 'https://api.dev.superhero.chat',
-    };
-  return { web: 'https://superhero.com', api: 'https://api.superhero.com' };
-}
 
 export function profileMediaConfig(): ProfileMediaConfig {
   if (process.env.PROFILE_MEDIA_ENABLED !== 'true')
@@ -97,8 +69,6 @@ export function profileMediaConfig(): ProfileMediaConfig {
     maxStoredBytes > 1073741824
   )
     throw new Error('Invalid profile media storage budget');
-  const { web, api } = deploymentOrigins(network);
-  const apiOrigin = endpoint(process.env.SUPERHERO_API_URL || api, '/');
   return {
     maxStoredBytes,
     enabled: true,
@@ -106,8 +76,11 @@ export function profileMediaConfig(): ProfileMediaConfig {
     contract: contract as `ct_${string}`,
     storageContract: storageContract as `ct_${string}`,
     node: NETWORKS[network].url,
-    origin: endpoint(process.env.SHORTS_WEB_ORIGIN || web, '/'),
-    publicUrl: `${apiOrigin}/profile-images`,
+    origin: trustedOrigin(
+      process.env.SHORTS_WEB_ORIGIN || deploymentOrigins(network).web,
+      'profile media',
+    ),
+    publicUrl: profileImagesUrl(network),
     scope: `${network}:${contract}`,
   };
 }
