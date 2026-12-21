@@ -198,12 +198,35 @@ export const JOURNEY_LIMITS = {
   /** Rows older than this are deleted by the daily retention job. */
   RETENTION_DAYS: 180,
   /** Dashboard default and maximum query ranges. */
-  DEFAULT_RANGE_DAYS: 30,
+  DEFAULT_RANGE_DAYS: 90,
   MAX_RANGE_DAYS: 180,
   /** A page view with no next page view within this window is an exit. */
   VISIT_GAP_MINUTES: 30,
   /** Actions listed per page in the page-flow report. */
   ACTIONS_PER_PAGE: 12,
+  /** "Right now": a visitor is active if seen within this many minutes. */
+  LIVE_ACTIVE_MINUTES: 5,
+  /** "Right now": minutes in the events-per-minute series. */
+  LIVE_SERIES_MINUTES: 60,
+  /** "Right now": top pages over this many minutes. */
+  LIVE_PAGES_MINUTES: 30,
+  /** "Right now": pages and latest events returned. */
+  LIVE_TOP_PAGES: 8,
+  LIVE_RECENT_EVENTS: 30,
+  /** "What to fix": a finding needs at least this many sessions or views. */
+  INSIGHT_MIN_SAMPLE: 30,
+  /** "What to fix": findings returned at most. */
+  INSIGHT_MAX_FINDINGS: 6,
 } as const;
+
+/**
+ * Events that say only that the visitor was there (sent with every view, or
+ * engagement), not that they did anything. A page view with nothing else is
+ * an idle view.
+ */
+export const PASSIVE_EVENTS: JourneyEventName[] = [
+  ...PAGE_VIEW_EVENTS,
+  'page_engaged',
+];
 
 export const JOURNEY_OTHER_PAGE = '(other)';

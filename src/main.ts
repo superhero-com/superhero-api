@@ -17,10 +17,7 @@ import {
 import { resolveTrustProxyValue } from './configs/trust-proxy';
 import { registerProcessGuards } from './process-guards';
 import { registerRootNotFoundHandler } from './root-not-found';
-import {
-  JOURNEY_INGEST_PATH,
-  journeyIngestBodyHandlers,
-} from './journey/journey-body-parser';
+import { registerBodyParsers } from './body-parsers';
 
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const bootstrapLogger = new Logger('Bootstrap');
@@ -92,20 +89,7 @@ async function bootstrap() {
   app.setGlobalPrefix('api', {
     exclude: ['profile-images/health', 'profile-images/images/:cid/:file'],
   });
-  // The anonymous journey ingest reads its own raw body (beacons are
-  // text/plain) and must answer 204 even for garbage, so it is parsed here,
-  // ahead of the app-wide JSON parser that Nest adds during init.
-  app.use(JOURNEY_INGEST_PATH, ...journeyIngestBodyHandlers());
-  app.useBodyParser('json', {
-    limit: '2mb',
-    strict: true,
-    inflate: false,
-    type: (req) =>
-      req.url?.startsWith('/api/shorts/internal/') === true &&
-      req.headers['content-type']?.split(';')[0].trim() === 'application/json',
-  });
-  app.useBodyParser('json', { limit: '100kb' });
-  app.useBodyParser('urlencoded', { extended: true, limit: '100kb' });
+  registerBodyParsers(app);
   applyGraphqlRateLimit(app);
   app.useGlobalPipes(
     new ValidationPipe({

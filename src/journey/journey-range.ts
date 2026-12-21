@@ -34,7 +34,7 @@ function day(date: Date): string {
 }
 
 /**
- * Resolve the dashboard's date range. Defaults to the last 30 days (today
+ * Resolve the dashboard's date range. Defaults to the last 90 days (today
  * included); a range longer than 180 days is shortened from the start, since
  * nothing older than that is kept anyway.
  */
@@ -64,5 +64,20 @@ export function resolveJourneyRange(
     end_date: day(end),
     from: start,
     to: new Date(end.getTime() + DAY_MS),
+  };
+}
+
+/**
+ * The period of the same length that ends where `range` starts, for
+ * comparisons ("vs the previous 90 days").
+ */
+export function previousJourneyRange(range: JourneyRange): JourneyRange {
+  const length = range.to.getTime() - range.from.getTime();
+  const from = new Date(range.from.getTime() - length);
+  return {
+    start_date: day(from),
+    end_date: day(new Date(range.from.getTime() - DAY_MS)),
+    from,
+    to: range.from,
   };
 }

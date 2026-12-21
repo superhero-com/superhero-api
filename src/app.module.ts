@@ -46,6 +46,7 @@ import { AnnouncementsModule } from './announcements/announcements.module';
 import { TokenGatedRoomsModule } from './token-gated-rooms/token-gated-rooms.module';
 import { SearchModule } from './search/search.module';
 import { FeedModule } from './feed/feed.module';
+import { ArticlesModule } from './articles/articles.module';
 
 @Module({
   imports: [
@@ -138,6 +139,7 @@ import { FeedModule } from './feed/feed.module';
     TokenGatedRoomsModule,
     SearchModule,
     FeedModule,
+    ArticlesModule,
   ],
   controllers: [AppController],
   providers: [AppService],
