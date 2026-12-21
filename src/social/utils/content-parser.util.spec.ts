@@ -400,3 +400,25 @@ describe('portable Superhero image references', () => {
     }
   });
 });
+
+describe('article references', () => {
+  const article = `ipfs:superhero:articles:bafy${'b'.repeat(55)}`;
+  const cover = `ipfs:superhero:images:bafy${'a'.repeat(55)}`;
+  it('keeps the article document, cover and edit marker on the post', () => {
+    expect(
+      extractMedia([
+        { value: article },
+        { value: cover },
+        { value: 'article-edit:12_v3' },
+      ]),
+    ).toEqual([article, cover, 'article-edit:12_v3']);
+    for (const value of [
+      `${article}/article.md`,
+      'ipfs:superhero:articles:bad',
+      'article-edit:12',
+      'article-edit:12_v3 ',
+    ]) {
+      expect(isValidMediaUrl(value)).toBe(false);
+    }
+  });
+});

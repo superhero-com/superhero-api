@@ -1,7 +1,6 @@
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -9,36 +8,30 @@ import {
   Max,
   MaxLength,
   Min,
-  ValidateIf,
 } from 'class-validator';
 import { IsAeAccountAddress } from '@/common/validation/request-validation';
 import {
   ARTICLE_BODY_MAX_BYTES,
-  ARTICLE_COVER_URL_MAX,
   ARTICLE_LANGUAGE_PATTERN,
   ARTICLE_LIST_DEFAULT_LIMIT,
   ARTICLE_LIST_MAX_LIMIT,
-  ARTICLE_POST_ID_PATTERN,
   ARTICLE_TITLE_MAX,
-  ARTICLE_WRITER_STATUSES,
-  type ArticleWriterStatus,
 } from '../articles.constants';
-
-const isDefined = (_: unknown, value: unknown) => value !== undefined;
+import { ARTICLE_ID_PATTERN } from '../article-reference';
 
 /**
  * Shape checks only. Limits that depend on the cleaned value (title length
- * after whitespace is folded, body bytes, cover address) are checked in the
- * service, so these bounds leave room for what cleaning removes.
+ * after whitespace is folded, body bytes, image ownership) are checked in the
+ * service.
  */
-export class CreateArticleDto {
+export class ArticleDocumentDto {
   @ApiProperty({ maxLength: ARTICLE_TITLE_MAX })
   @IsString()
   @MaxLength(ARTICLE_TITLE_MAX * 2)
   title: string;
 
   @ApiProperty({
-    description: `Markdown, up to ${ARTICLE_BODY_MAX_BYTES} bytes. May be empty in a draft.`,
+    description: `Markdown, up to ${ARTICLE_BODY_MAX_BYTES} bytes. Images must be ipfs:superhero:images: references.`,
   })
   @IsString()
   @MaxLength(ARTICLE_BODY_MAX_BYTES * 2)
@@ -47,35 +40,27 @@ export class CreateArticleDto {
   @ApiPropertyOptional({
     type: String,
     nullable: true,
-    maxLength: ARTICLE_COVER_URL_MAX,
+    example: 'ipfs:superhero:images:bafy...',
   })
   @IsOptional()
   @IsString()
-  @MaxLength(ARTICLE_COVER_URL_MAX)
-  cover_url?: string | null;
-
-  @ApiPropertyOptional({ enum: ARTICLE_WRITER_STATUSES, default: 'draft' })
-  @ValidateIf(isDefined)
-  @IsIn(ARTICLE_WRITER_STATUSES)
-  status?: ArticleWriterStatus;
+  @MaxLength(200)
+  cover?: string | null;
 
   @ApiPropertyOptional({ type: String, nullable: true, example: 'en' })
   @IsOptional()
   @Matches(ARTICLE_LANGUAGE_PATTERN)
   language?: string | null;
-}
 
-/** Only `cover_url` and `language` may be null; null clears them. */
-export class UpdateArticleDto extends PartialType(CreateArticleDto, {
-  skipNullProperties: false,
-}) {
   @ApiPropertyOptional({
+    type: String,
+    nullable: true,
     example: '1234_v3',
-    description: 'The sharing post of a published article. Set once.',
+    description: 'The article this document is a new version of',
   })
-  @ValidateIf(isDefined)
-  @Matches(ARTICLE_POST_ID_PATTERN)
-  post_id?: string;
+  @IsOptional()
+  @Matches(ARTICLE_ID_PATTERN)
+  supersedes?: string | null;
 }
 
 export class ListArticlesDto {
@@ -102,22 +87,4 @@ export class ListArticlesDto {
   @IsString()
   @MaxLength(200)
   cursor?: string;
-}
-
-export class ArticleChallengeRequestDto {
-  @ApiProperty({ example: 'ak_...' })
-  @IsAeAccountAddress()
-  address: string;
-}
-
-export class ArticleVerifyRequestDto {
-  @ApiProperty()
-  @IsString()
-  @MaxLength(64)
-  id: string;
-
-  @ApiProperty({ description: 'Hex or sg_ signature of the challenge message' })
-  @IsString()
-  @MaxLength(256)
-  signature: string;
 }

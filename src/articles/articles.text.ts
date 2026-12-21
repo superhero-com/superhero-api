@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { ARTICLE_EXCERPT_MAX } from './articles.constants';
 
 const WORDS_PER_MINUTE = 200;
@@ -44,24 +43,6 @@ export function excerptFromMarkdown(
     .replace(/\s+/g, ' ')
     .trim();
   return plain.length > max ? `${plain.slice(0, max - 1).trimEnd()}…` : plain;
-}
-
-/** A readable, unguessable id: a title slug plus 8 random characters. */
-export function articleId(title: string): string {
-  const base = title
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/\p{M}+/gu, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
-    .replace(/-+$/g, '');
-  const suffix = randomBytes(6)
-    .toString('base64url')
-    .replace(/[^A-Za-z0-9]/g, 'x')
-    .slice(0, 8)
-    .toLowerCase();
-  return `${base || 'article'}-${suffix}`;
 }
 
 export function byteLength(value: string): number {

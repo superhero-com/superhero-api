@@ -7,6 +7,7 @@ import {
   ExecutionContext,
   Get,
   Header,
+  Headers,
   Inject,
   Injectable,
   Param,
@@ -29,6 +30,7 @@ import {
   IMAGE_MAX_BYTES,
   PROFILE_MEDIA_CONFIG,
   ProfileMediaConfig,
+  profileMediaOrigin,
 } from './profile-media.config';
 import {
   PostAttachmentsDto,
@@ -86,13 +88,14 @@ export class ProfileMediaController {
     @Inject(PROFILE_MEDIA_CONFIG) private readonly config: ProfileMediaConfig,
   ) {}
   @Get('config')
-  async configRead() {
+  @Header('Vary', 'Origin')
+  async configRead(@Headers('origin') requestOrigin?: string) {
     return this.config.enabled && (await this.remote.healthy())
       ? {
           enabled: true,
           network: this.config.network,
           contract: this.config.contract,
-          origin: this.config.origin,
+          origin: profileMediaOrigin(this.config, requestOrigin),
           publicUrl: this.config.publicUrl,
           maxBytes: IMAGE_MAX_BYTES,
           transport: 'direct-s3-v1',
@@ -111,8 +114,11 @@ export class ProfileMediaController {
   }
   @Post('auth/challenge')
   @UseGuards(ProfileMediaGate)
-  challenge(@Body() body: ImageChallengeDto) {
-    return this.auth.challenge(body.address, body.purpose);
+  challenge(
+    @Body() body: ImageChallengeDto,
+    @Headers('origin') requestOrigin?: string,
+  ) {
+    return this.auth.challenge(body.address, body.purpose, requestOrigin);
   }
   @Post('auth/verify')
   @UseGuards(ProfileMediaGate)

@@ -1,21 +1,35 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { ProfileCache } from '@/profile/entities/profile-cache.entity';
-import { ArticleAuthService } from './article-auth.service';
-import { ARTICLES_CONFIG, articlesConfig } from './articles.config';
+import { ProfileMediaCoreModule } from '@/profile-media/profile-media-core.module';
+import { shortsHostedConfigured } from '@/shorts/shorts-hosted.config';
+import { ShortsServiceModule } from '@/shorts/shorts-service.module';
+import { ArticleDocuments } from './article-documents.service';
+import {
+  ARTICLE_STORAGE_CONFIG,
+  ArticleStorage,
+  articleStorageConfig,
+} from './article-storage.service';
 import { ArticlesController } from './articles.controller';
-import { ArticlesService } from './articles.service';
-import { ArticleAuth } from './entities/article-auth.entity';
-import { Article } from './entities/article.entity';
+import { ArticlesReader } from './articles-reader.service';
 
-/** `/api/articles`: long-form posts written and read on superhero.com. */
+/**
+ * `/api/articles`: long-form posts. The text is an IPFS document and the
+ * article is a Tipping post carrying its reference; this module stores
+ * nothing of its own.
+ */
 @Module({
-  imports: [TypeOrmModule.forFeature([Article, ArticleAuth, ProfileCache])],
+  imports: [
+    ProfileMediaCoreModule,
+    ...(shortsHostedConfigured() ? [ShortsServiceModule] : []),
+  ],
   controllers: [ArticlesController],
   providers: [
-    { provide: ARTICLES_CONFIG, useFactory: () => articlesConfig() },
-    ArticleAuthService,
-    ArticlesService,
+    {
+      provide: ARTICLE_STORAGE_CONFIG,
+      useFactory: () => articleStorageConfig(),
+    },
+    ArticleStorage,
+    ArticleDocuments,
+    ArticlesReader,
   ],
 })
 export class ArticlesModule {}

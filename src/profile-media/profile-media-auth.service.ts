@@ -11,6 +11,7 @@ import { ProfileMediaDatabase } from './profile-media-database.service';
 import {
   imageAddress,
   PROFILE_MEDIA_CONFIG,
+  profileMediaOrigin,
   ProfileMediaConfig,
 } from './profile-media.config';
 
@@ -40,7 +41,7 @@ export class ProfileMediaAuth {
         429,
       );
   }
-  async challenge(address: string, purpose?: 'post') {
+  async challenge(address: string, purpose?: 'post', requestOrigin?: string) {
     if (!imageAddress(address))
       throw new BadRequestException('Invalid wallet address');
     await this.rate(`challenge:${address}`, 10, 300);
@@ -52,7 +53,7 @@ export class ProfileMediaAuth {
       purpose === 'post'
         ? 'Publishing a post requires a separate signature.'
         : 'Changing your avatar or cover requires a separate signature.';
-    const message = `${title}\nOrigin: ${this.config.origin}\nNetwork: ${this.config.network}\nContract: ${this.config.contract}\nAddress: ${address}\nNonce: ${id}\nExpires: ${new Date(expiresAt).toISOString()}\nAllow image uploads for 30 minutes. ${action} No tokens are transferred.`;
+    const message = `${title}\nOrigin: ${profileMediaOrigin(this.config, requestOrigin)}\nNetwork: ${this.config.network}\nContract: ${this.config.contract}\nAddress: ${address}\nNonce: ${id}\nExpires: ${new Date(expiresAt).toISOString()}\nAllow image uploads for 30 minutes. ${action} No tokens are transferred.`;
     await this.db.query(
       `INSERT INTO profile_media_auth(scope,id,address,kind,message,expires_at)
       VALUES($1,$2,$3,'challenge',$4,$5)`,

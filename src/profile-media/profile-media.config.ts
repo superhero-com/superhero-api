@@ -22,6 +22,8 @@ export interface ProfileMediaConfig {
   storageContract?: `ct_${string}`;
   node: string;
   origin: string;
+  /** Every website origin wallet sign-in accepts; `origin` is the first. */
+  origins: string[];
   publicUrl: string;
   maxStoredBytes: number;
   scope: string;
@@ -76,13 +78,37 @@ export function profileMediaConfig(): ProfileMediaConfig {
     contract: contract as `ct_${string}`,
     storageContract: storageContract as `ct_${string}`,
     node: NETWORKS[network].url,
-    origin: trustedOrigin(
-      process.env.SHORTS_WEB_ORIGIN || deploymentOrigins(network).web,
-      'profile media',
-    ),
+    ...webOrigins(network),
     publicUrl: profileImagesUrl(network),
     scope: `${network}:${contract}`,
   };
+}
+
+/**
+ * `SHORTS_WEB_ORIGIN` (or the deployment's website) first, then any extra
+ * origins in the comma list `PROFILE_MEDIA_WEB_ORIGINS`, e.g. a preview site.
+ */
+function webOrigins(network: 'ae_mainnet' | 'ae_uat') {
+  const origin = trustedOrigin(
+    process.env.SHORTS_WEB_ORIGIN || deploymentOrigins(network).web,
+    'profile media',
+  );
+  const extra = (process.env.PROFILE_MEDIA_WEB_ORIGINS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .map((value) => trustedOrigin(value, 'profile media'));
+  return { origin, origins: [...new Set([origin, ...extra])] };
+}
+
+/** The sign-in origin for a request: its Origin when allowed, else the default. */
+export function profileMediaOrigin(
+  config: Pick<ProfileMediaConfig, 'origin' | 'origins'>,
+  requestOrigin?: string,
+) {
+  return requestOrigin && config.origins?.includes(requestOrigin)
+    ? requestOrigin
+    : config.origin;
 }
 
 /** Only the signing API and provider operations load this account. */

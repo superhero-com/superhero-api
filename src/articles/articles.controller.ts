@@ -1,131 +1,99 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   Headers,
   HttpCode,
+  Inject,
   Param,
-  Patch,
   Post,
   Query,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiConflictResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
   ApiTags,
 } from '@nestjs/swagger';
 import { RateLimitGuard } from '@/api-core/guards/rate-limit.guard';
-import { ArticleAuthService } from './article-auth.service';
-import { ArticlesService } from './articles.service';
+import { ProfileMediaAuth } from '@/profile-media/profile-media-auth.service';
 import {
-  ArticleChallengeRequestDto,
-  ArticleVerifyRequestDto,
-  CreateArticleDto,
-  ListArticlesDto,
-  UpdateArticleDto,
-} from './dto/article.dto';
+  PROFILE_MEDIA_CONFIG,
+  ProfileMediaConfig,
+} from '@/profile-media/profile-media.config';
+import { IMAGE_REFERENCE_PREFIX } from '@/profile-media/image-reference';
+import {
+  ARTICLE_EDIT_PREFIX,
+  ARTICLE_REFERENCE_PREFIX,
+} from './article-reference';
+import { ArticleDocuments } from './article-documents.service';
+import { ArticleStorage } from './article-storage.service';
+import { ArticlesReader } from './articles-reader.service';
+import {
+  ARTICLE_BODY_MAX_BYTES,
+  ARTICLE_IMAGES_MAX,
+} from './articles.constants';
+import { ArticleDocumentDto, ListArticlesDto } from './dto/article.dto';
 
 @ApiTags('articles')
 @Controller('articles')
 export class ArticlesController {
   constructor(
-    private readonly articles: ArticlesService,
-    private readonly auth: ArticleAuthService,
+    private readonly reader: ArticlesReader,
+    private readonly documents: ArticleDocuments,
+    private readonly storage: ArticleStorage,
+    private readonly auth: ProfileMediaAuth,
+    @Inject(PROFILE_MEDIA_CONFIG) private readonly media: ProfileMediaConfig,
   ) {}
 
-  @Post('auth/challenge')
-  @HttpCode(200)
-  @UseGuards(RateLimitGuard)
-  @ApiOperation({ summary: 'Message for the writer to sign' })
-  challenge(
-    @Body() body: ArticleChallengeRequestDto,
-    @Headers('origin') origin?: string,
-  ) {
-    return this.auth.challenge(body.address, origin);
-  }
-
-  @Post('auth/verify')
-  @HttpCode(200)
-  @UseGuards(RateLimitGuard)
-  @ApiOperation({
-    summary: 'Exchange a signed challenge for a 30-minute token',
-  })
-  verify(@Body() body: ArticleVerifyRequestDto) {
-    return this.auth.verify(body.id, body.signature);
-  }
-
-  @Post('auth/logout')
-  @HttpCode(204)
-  @ApiBearerAuth()
-  async logout(@Headers('authorization') authorization?: string) {
-    await this.auth.logout(authorization);
+  @Get('config')
+  @ApiOperation({ summary: 'Whether articles can be published here' })
+  async config() {
+    return {
+      enabled: this.media.enabled && (await this.storage.healthy()),
+      network: this.media.network ?? null,
+      references: {
+        article: ARTICLE_REFERENCE_PREFIX,
+        image: IMAGE_REFERENCE_PREFIX,
+        edit: ARTICLE_EDIT_PREFIX,
+      },
+      maxBodyBytes: ARTICLE_BODY_MAX_BYTES,
+      maxImages: ARTICLE_IMAGES_MAX,
+    };
   }
 
   @Get()
-  @ApiOperation({ summary: 'Published articles, newest first' })
+  @ApiOperation({ summary: 'Published articles, newest first, from chain' })
   list(@Query() query: ListArticlesDto) {
-    return this.articles.list(query);
+    return this.reader.list(query);
+  }
+
+  @Post('documents')
+  @HttpCode(200)
+  @UseGuards(RateLimitGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Pin an article document to IPFS. Returns the content and media for the Tipping post the writer signs.',
+  })
+  @ApiServiceUnavailableResponse({ description: 'IPFS storage unavailable' })
+  async document(
+    @Body() body: ArticleDocumentDto,
+    @Headers('authorization') authorization?: string,
+  ) {
+    if (!this.media.enabled)
+      throw new ServiceUnavailableException('Articles are unavailable');
+    const owner = await this.auth.authenticate(authorization);
+    return this.documents.create(owner, body);
   }
 
   @Get(':id')
-  @ApiOperation({
-    summary: 'One article. Drafts only with the writer token.',
-  })
-  @ApiOkResponse({ description: 'The article with its Markdown body' })
-  async get(
-    @Param('id') id: string,
-    @Headers('authorization') authorization?: string,
-  ) {
-    return this.articles.get(id, await this.auth.addressFor(authorization));
-  }
-
-  @Post()
-  @UseGuards(RateLimitGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Save a new draft or publish' })
-  async create(
-    @Body() body: CreateArticleDto,
-    @Headers('authorization') authorization?: string,
-  ) {
-    const author = await this.auth.requireAddress(authorization);
-    return this.articles.create(author, body);
-  }
-
-  @Patch(':id')
-  @UseGuards(RateLimitGuard)
-  @ApiBearerAuth()
-  @ApiOperation({
-    summary: 'Edit, publish or link the sharing post (writer only)',
-  })
-  @ApiConflictResponse({
-    description:
-      '`error: post_not_indexed`: the sharing post is not indexed yet. Retry after `retryAfter` seconds.',
-  })
-  async update(
-    @Param('id') id: string,
-    @Body() body: UpdateArticleDto,
-    @Headers('authorization') authorization?: string,
-  ) {
-    const author = await this.auth.requireAddress(authorization);
-    return this.articles.update(id, author, body);
-  }
-
-  @Delete(':id')
-  @HttpCode(204)
-  @UseGuards(RateLimitGuard)
-  @ApiBearerAuth()
-  @ApiOperation({
-    summary: 'Delete (writer only). The sharing post stays on chain.',
-  })
-  async remove(
-    @Param('id') id: string,
-    @Headers('authorization') authorization?: string,
-  ) {
-    const author = await this.auth.requireAddress(authorization);
-    await this.articles.remove(id, author);
+  @ApiOperation({ summary: 'One article with its Markdown body, from IPFS' })
+  @ApiOkResponse({ description: 'The newest version of the article' })
+  get(@Param('id') id: string) {
+    return this.reader.get(id);
   }
 }

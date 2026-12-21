@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Post } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -13,18 +13,13 @@ const size = (body: unknown) => ({
 
 @Controller('articles')
 class ArticlesStub {
+  @Post('documents')
+  document(@Body() body: unknown) {
+    return size(body);
+  }
+
   @Post()
-  create(@Body() body: unknown) {
-    return size(body);
-  }
-
-  @Patch(':id')
-  update(@Param('id') _id: string, @Body() body: unknown) {
-    return size(body);
-  }
-
-  @Post('auth/challenge')
-  challenge(@Body() body: unknown) {
+  other(@Body() body: unknown) {
     return size(body);
   }
 }
@@ -72,25 +67,25 @@ describe('registerBodyParsers', () => {
   it('takes a full-size article whose JSON doubles in size', async () => {
     const body = { title: 'T', body: '"\n'.repeat(ARTICLE_BODY_MAX_BYTES / 2) };
     const res = await request(server())
-      .post('/api/articles')
+      .post('/api/articles/documents')
       .send(body)
       .expect(201);
     expect(res.body.bytes).toBeGreaterThan(2 * ARTICLE_BODY_MAX_BYTES);
     await request(server())
-      .patch('/api/articles/some-id?draft=1')
+      .post('/api/articles/documents?x=1')
       .send(body)
-      .expect(200);
+      .expect(201);
   });
 
   it('refuses an article body over the encoded limit', async () => {
     await request(server())
-      .post('/api/articles')
+      .post('/api/articles/documents')
       .send(padded(ARTICLE_JSON_LIMIT))
       .expect(413);
   });
 
   it.each([
-    ['article sign-in', '/api/articles/auth/challenge'],
+    ['other article routes', '/api/articles'],
     ['other JSON routes', '/api/echo'],
   ])('keeps the 100 kB limit on %s', async (_name, path) => {
     const res = await request(server())
@@ -103,7 +98,7 @@ describe('registerBodyParsers', () => {
 
   it('keeps the 100 kB limit on article writes that are not JSON', async () => {
     await request(server())
-      .post('/api/articles')
+      .post('/api/articles/documents')
       .type('form')
       .send({ body: 'x'.repeat(110_000) })
       .expect(413);

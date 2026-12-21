@@ -1,5 +1,9 @@
 import { parseImageReference } from '../../profile-media/image-reference';
 import {
+  parseArticleEdit,
+  parseArticleReference,
+} from '../../articles/article-reference';
+import {
   IParsedPostContent,
   IContentParsingOptions,
 } from '../interfaces/post.interfaces';
@@ -203,6 +207,8 @@ export function isValidMediaUrl(url: string): boolean {
   }
 
   if (parseImageReference(url)) return true;
+  // Articles: the IPFS document and the article an edit replaces.
+  if (parseArticleReference(url) || parseArticleEdit(url)) return true;
 
   try {
     const parsedUrl = new URL(url);

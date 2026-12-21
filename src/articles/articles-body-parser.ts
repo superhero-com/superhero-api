@@ -8,11 +8,10 @@ import { ARTICLE_BODY_MAX_BYTES } from './articles.constants';
  */
 export const ARTICLE_JSON_LIMIT = ARTICLE_BODY_MAX_BYTES * 6 + 16 * 1024;
 
-/** `POST /api/articles` and `PATCH /api/articles/:id`, the routes that carry a body. */
+/** `POST /api/articles/documents`, the only route that carries a body. */
 export function isArticleWrite(request: IncomingMessage): boolean {
   const path = request.url?.split('?')[0] ?? '';
   return (
-    (request.method === 'POST' && /^\/api\/articles\/?$/.test(path)) ||
-    (request.method === 'PATCH' && /^\/api\/articles\/[^/]+\/?$/.test(path))
+    request.method === 'POST' && /^\/api\/articles\/documents\/?$/.test(path)
   );
 }
