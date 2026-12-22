@@ -1,54 +1,63 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { AeSdk, CompilerHttp } from '@aeternity/aepp-sdk';
-import { AeSdkService } from './ae-sdk.service';
-import { ACTIVE_NETWORK, nodes } from '../configs';
-
-// Mock the AeSdk class
-jest.mock('@aeternity/aepp-sdk', () => {
-  const actualAeppSdk = jest.requireActual('@aeternity/aepp-sdk');
-  return {
-    AeSdk: jest.fn().mockImplementation(() => ({
-      selectNode: jest.fn(),
-    })),
-    CompilerHttp: jest
-      .fn()
-      .mockImplementation((url) => new actualAeppSdk.CompilerHttp(url)), // Ensures a real instance is returned
-    Node: jest
-      .fn()
-      .mockImplementation(() => ({ pipeline: { addPolicy: jest.fn() } })),
-  };
-});
+import { createServer, Server } from 'node:http';
+import { AddressInfo } from 'node:net';
 
 describe('AeSdkService', () => {
-  let service: AeSdkService;
-  let mockAeSdk: jest.Mocked<AeSdk>;
+  const configuredNetwork = process.env.AE_NETWORK_ID;
+  let server: Server;
+  let origin: string;
+  let requests: string[];
 
   beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [AeSdkService],
-    }).compile();
-
-    service = module.get<AeSdkService>(AeSdkService);
-    mockAeSdk = service.sdk as jest.Mocked<AeSdk>;
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
-  it('should initialize AeSdk with correct parameters', () => {
-    // Verify that AeSdk was initialized with the correct parameters
-    expect(AeSdk).toHaveBeenCalledWith({
-      onCompiler: expect.any(Object),
-      nodes,
+    requests = [];
+    server = createServer((request, response) => {
+      requests.push(request.url);
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify(
+          request.url.endsWith('/status')
+            ? { node_version: '7.3.0' }
+            : { height: 7 },
+        ),
+      );
     });
-
-    // Verify that CompilerHttp was initialized with the correct URL
-    expect(CompilerHttp).toHaveBeenCalledWith('https://v7.compiler.aepps.com');
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
-  it('should select the correct node on initialization', () => {
-    // Verify that selectNode was called with the correct network name
-    expect(mockAeSdk.selectNode).toHaveBeenCalledWith(ACTIVE_NETWORK.name);
+  afterEach(async () => {
+    if (configuredNetwork === undefined) delete process.env.AE_NETWORK_ID;
+    else process.env.AE_NETWORK_ID = configuredNetwork;
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  // The network is read from the environment when the config module loads.
+  const load = async (networkId: string) => {
+    process.env.AE_NETWORK_ID = networkId;
+    let configs: typeof import('../configs');
+    let AeSdkService: typeof import('./ae-sdk.service').AeSdkService;
+    await jest.isolateModulesAsync(async () => {
+      configs = await import('../configs');
+      ({ AeSdkService } = await import('./ae-sdk.service'));
+    });
+    return { configs, AeSdkService };
+  };
+
+  it.each([
+    ['ae_mainnet', 'Mainnet'],
+    ['ae_uat', 'Testnet'],
+  ])('reads the chain through the %s node', async (networkId, name) => {
+    const { AeSdkService, configs } = await load(networkId);
+    for (const node of configs.nodes) {
+      Object.assign(node.instance, { $host: `${origin}/${node.name}` });
+    }
+
+    const { sdk } = new AeSdkService();
+
+    await expect(sdk.getHeight()).resolves.toBe(7);
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((url) => url.startsWith(`/${name}/`))).toBe(true);
   });
 });

@@ -1,122 +1,137 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
-import { Test, TestingModule } from '@nestjs/testing';
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
+import moment from 'moment';
+import request from 'supertest';
 import { CommunityFactoryService } from './ae/community-factory.service';
 import { WebSocketService } from './ae/websocket.service';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
 import { SyncState } from './mdw-sync/entities/sync-state.entity';
 import { IndexerService } from './mdw-sync/services/indexer.service';
 
+const NOW = Date.UTC(2026, 0, 31, 12);
+
 describe('AppController', () => {
-  let appController: AppController;
-  let appService: AppService;
-  let communityFactoryService: CommunityFactoryService;
-  let websocketService: WebSocketService;
-  let syncStateRepository: { findOne: jest.Mock };
-  let indexerService: IndexerService;
+  let app: INestApplication;
+  let factory: Record<string, unknown>;
+  let syncState: Partial<SyncState> | null;
+  let connected: boolean;
+  let indexing: boolean;
+  let startedAt: moment.Moment;
+
+  const get = async (path: string) =>
+    (await request(app.getHttpServer()).get(path).expect(200)).body;
 
   beforeEach(async () => {
-    syncStateRepository = {
-      findOne: jest.fn().mockResolvedValue({
-        id: 'global',
-        tip_height: 250,
-        backward_synced_height: 200,
-      }),
+    factory = {
+      address: 'ct_factory',
+      deployed_at_block_height: 123,
+      collections: { 'WORDS-ak_1': { name: 'WORDS' } },
     };
+    syncState = { id: 'global', tip_height: 250, backward_synced_height: 200 };
+    connected = true;
+    indexing = true;
+    startedAt = moment(NOW).subtract({ days: 1, hours: 2, minutes: 3, s: 4 });
+    jest.spyOn(Date, 'now').mockReturnValue(NOW);
 
-    const module: TestingModule = await Test.createTestingModule({
+    const module = await Test.createTestingModule({
       controllers: [AppController],
       providers: [
         {
           provide: AppService,
-          useValue: {
-            startedAt: new Date(Date.now() - 60_000),
-            getApiVersion: jest.fn().mockReturnValue('1.0.0'),
-          },
+          useFactory: () => ({ startedAt, getApiVersion: () => '1.2.3' }),
         },
         {
           provide: CommunityFactoryService,
-          useValue: {
-            getCurrentFactory: jest.fn().mockResolvedValue({
-              address: 'ct_123',
-              deployed_at_block_height: 123,
-            }),
-          },
+          useValue: { getCurrentFactory: async () => factory },
         },
         {
           provide: WebSocketService,
-          useValue: {
-            isConnected: jest.fn().mockReturnValue(true),
-          },
+          useValue: { isConnected: () => connected },
         },
         {
           provide: getRepositoryToken(SyncState),
-          useValue: syncStateRepository,
+          useValue: {
+            findOne: async ({ where }) =>
+              syncState?.id === where.id ? syncState : null,
+          },
         },
         {
           provide: IndexerService,
-          useValue: {
-            getIsRunning: jest.fn().mockReturnValue(true),
-          },
+          useValue: { getIsRunning: () => indexing },
         },
       ],
     }).compile();
-
-    appController = module.get<AppController>(AppController);
-    appService = module.get<AppService>(AppService);
-    communityFactoryService = module.get<CommunityFactoryService>(
-      CommunityFactoryService,
-    );
-    websocketService = module.get<WebSocketService>(WebSocketService);
-    indexerService = module.get<IndexerService>(IndexerService);
+    app = module.createNestApplication();
+    await app.init();
   });
 
-  it('should be defined', () => {
-    expect(appController).toBeDefined();
+  afterEach(async () => {
+    await app.close();
+    jest.restoreAllMocks();
   });
 
-  it('should return API stats', async () => {
-    const result = await appController.getApiStats();
-    expect(syncStateRepository.findOne).toHaveBeenCalledWith({
-      where: { id: 'global' },
-    });
-    expect(indexerService.getIsRunning).toHaveBeenCalledTimes(2);
-    expect(result).toEqual(
-      expect.objectContaining({
-        apiVersion: '1.0.0',
+  describe('GET /stats', () => {
+    it('reports sync progress, connection and uptime', async () => {
+      expect(await get('/stats')).toEqual({
+        apiVersion: '1.2.3',
         mdwConnected: true,
         fullSyncing: true,
         syncingLatestBlocks: true,
         currentBlockNumber: 250,
+        // Backfill runs from the tip down to genesis.
         lastSyncedBlockNumber: 200,
         remainingBlocksToSync: 200,
         bclBlockNumber: 123,
-      }),
-    );
-    expect(typeof result.uptime).toBe('string');
-    expect(result.uptimeDurationSeconds).toBeGreaterThan(0);
+        uptime: '1d 2h 3m 4s',
+        uptimeDurationSeconds: 93_784,
+      });
+    });
+
+    it('shows a finished backfill and an idle, disconnected indexer', async () => {
+      syncState.backward_synced_height = 0;
+      connected = false;
+      indexing = false;
+
+      expect(await get('/stats')).toMatchObject({
+        mdwConnected: false,
+        fullSyncing: false,
+        syncingLatestBlocks: false,
+        lastSyncedBlockNumber: 0,
+        remainingBlocksToSync: 0,
+      });
+    });
+
+    it('counts from the tip when the backfill has not started', async () => {
+      syncState.backward_synced_height = null;
+
+      expect(await get('/stats')).toMatchObject({
+        lastSyncedBlockNumber: 250,
+        remainingBlocksToSync: 250,
+      });
+    });
+
+    it('answers with zeros on a database that was never synced', async () => {
+      syncState = null;
+      delete factory.deployed_at_block_height;
+
+      expect(await get('/stats')).toMatchObject({
+        currentBlockNumber: 0,
+        lastSyncedBlockNumber: 0,
+        remainingBlocksToSync: 0,
+        bclBlockNumber: 0,
+      });
+    });
   });
 
-  it('should return contracts', async () => {
-    const result = await appController.getContracts();
-    expect(communityFactoryService.getCurrentFactory).toHaveBeenCalled();
-    expect(result).toEqual([
-      {
-        contractId: 'ct_123',
-        description: 'Community Factory',
-      },
+  it('GET /factory returns the current factory', async () => {
+    expect(await get('/factory')).toEqual(factory);
+  });
+
+  it('GET /contracts lists the factory contract', async () => {
+    expect(await get('/contracts')).toEqual([
+      { contractId: 'ct_factory', description: 'Community Factory' },
     ]);
-  });
-
-  it('should return factory details', async () => {
-    const result = await appController.getFactory();
-    expect(communityFactoryService.getCurrentFactory).toHaveBeenCalled();
-    expect(result).toEqual(
-      expect.objectContaining({
-        address: 'ct_123',
-        deployed_at_block_height: 123,
-      }),
-    );
   });
 });
