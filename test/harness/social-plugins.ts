@@ -108,7 +108,7 @@ export function createSocialPlugins(dataSource: DataSource) {
           new ConfigService({ social: { contracts: POST_CONTRACTS } }),
         ),
         new PostTypeDetectionService(),
-        new TopicManagementService(topics, posts),
+        new TopicManagementService(topics),
         new PostPersistenceService(posts, topics, events),
         tokensService,
       ),

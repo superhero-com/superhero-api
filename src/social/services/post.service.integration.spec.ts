@@ -2,7 +2,11 @@ import 'dotenv/config';
 import { Logger } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { ACTIVE_NETWORK } from '@/configs';
-import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import {
+  createIsolatedDatabase,
+  IsolatedDb,
+  refuseWrites,
+} from '@/test/harness/db';
 import { SOCIAL_ENTITIES } from '@/test/harness/social-plugins';
 import { Tip } from '@/tipping/entities/tip.entity';
 import {
@@ -324,6 +328,17 @@ d('PostService (integration)', () => {
         }),
       ]);
     });
+  });
+
+  it('is kept when its topics cannot be counted', async () => {
+    const restore = await refuseWrites(db.dataSource, 'topics', 'UPDATE');
+    try {
+      await pull([postTx(1, '#alpha')]);
+    } finally {
+      await restore();
+    }
+
+    expect(await storedIds()).toEqual(['1_v3']);
   });
 
   describe('trending scores', () => {

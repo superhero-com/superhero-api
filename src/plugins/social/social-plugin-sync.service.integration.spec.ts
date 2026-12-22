@@ -8,7 +8,12 @@ import {
 } from '@/social/config/post-contracts.config';
 import { Post } from '@/social/entities/post.entity';
 import { Topic } from '@/social/entities/topic.entity';
-import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import {
+  createIsolatedDatabase,
+  IsolatedDb,
+  refuseWrites,
+  slowWrites,
+} from '@/test/harness/db';
 import {
   accountAddress,
   createSocialPlugins,
@@ -359,6 +364,47 @@ d('SocialPluginSyncService (integration)', () => {
           description: 'The first letter',
           post_count: 1,
         }),
+      ]);
+    });
+
+    it('count every post when many arrive at once', async () => {
+      const restore = await slowWrites(db.dataSource, 'topics');
+      try {
+        const failed = await Promise.all(
+          Array.from({ length: 6 }, (_, id) =>
+            index([
+              postTx(id + 1, alice, id % 2 ? '#alpha #beta' : '#beta #alpha'),
+            ]),
+          ),
+        );
+        expect(failed.flat()).toEqual([]);
+        expect(await posts.count()).toBe(6);
+        expect(await topicCounts()).toEqual({ alpha: 6, beta: 6 });
+      } finally {
+        await restore();
+      }
+    });
+
+    it('are not written back with the count a post read before', async () => {
+      await index([postTx(1, alice, '#alpha')]);
+      const post = await stored(1);
+      await topics.update(post.topics[0].id, { post_count: 5 });
+
+      await posts.save({ ...post, content: 'edited' });
+
+      expect(await topicCounts()).toEqual({ alpha: 5 });
+    });
+
+    it('do not cost the post when they cannot be counted', async () => {
+      const restore = await refuseWrites(db.dataSource, 'topics', 'UPDATE');
+      try {
+        expect(await index([postTx(1, alice, '#alpha')])).toEqual([]);
+      } finally {
+        await restore();
+      }
+
+      expect((await stored(1)).topics).toEqual([
+        expect.objectContaining({ name: 'alpha', post_count: 0 }),
       ]);
     });
   });

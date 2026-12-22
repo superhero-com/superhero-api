@@ -45,6 +45,7 @@ import {
 } from '../utils/thread-comment-counts.util';
 import { refreshTrendingScoresForPostSafely } from '../utils/token-mentions.util';
 import { normalizeTopicName } from '../utils/topic-name.util';
+import { refreshTopicPostCounts } from '../utils/topic-post-counts.util';
 import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
 import { TokensService } from '@/tokens/tokens.service';
 
@@ -978,7 +979,8 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
     // Bulk-upsert any missing topics in one round trip, then one IN() read,
     // instead of a sequential findOne+save per topic name. DO NOTHING (not
     // DO UPDATE) so an existing topic's accumulated post_count is never
-    // clobbered by a same-named insert racing in from another post.
+    // clobbered by a same-named insert racing in from another post. Inserted
+    // by name, or two posts with the same new topics could deadlock.
     await this.topicRepository.query(
       `
         INSERT INTO topics (id, name, post_count, version, created_at, updated_at)
@@ -987,7 +989,7 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       `,
       [
         normalizedNames.map(() => randomUUID()),
-        normalizedNames,
+        [...normalizedNames].sort(),
         this.syncVersion,
       ],
     );
@@ -1012,69 +1014,23 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * Updates the post count for topics
-   * @param topics - Topics to update post counts for
-   * @param manager - Optional EntityManager to use for transaction isolation
+   * Updates the post counts of topics inside the caller's transaction. A
+   * failure is only logged: a stale count must not cost the post.
    */
   private async updateTopicPostCounts(
     topics: Topic[],
-    manager?: EntityManager,
+    manager: EntityManager,
   ): Promise<void> {
-    // Use transaction manager's repositories if provided, otherwise use injected repositories
-    const postRepository = manager
-      ? manager.getRepository(Post)
-      : this.postRepository;
-    const topicRepository = manager
-      ? manager.getRepository(Topic)
-      : this.topicRepository;
-
-    if (topics.length === 0) {
-      return;
-    }
-
-    let countByTopicId = new Map<string, number>();
     try {
-      const rows = await postRepository
-        .createQueryBuilder('post')
-        .innerJoin('post.topics', 'topic')
-        .select('topic.id', 'topic_id')
-        .addSelect('COUNT(post.id)', 'count')
-        .where('topic.id IN (:...topicIds)', {
-          topicIds: topics.map((topic) => topic.id),
-        })
-        .groupBy('topic.id')
-        .getRawMany<{ topic_id: string; count: string }>();
-      countByTopicId = new Map(
-        rows.map((row) => [row.topic_id, parseInt(row.count, 10)]),
+      await refreshTopicPostCounts(
+        manager,
+        topics.map((topic) => topic.id),
       );
     } catch (error) {
-      this.logger.error('Failed to load topic post counts', {
-        topicIds: topics.map((topic) => topic.id),
+      this.logger.error('Failed to update topic post counts', {
+        topics: topics.map((topic) => topic.name),
         error: error instanceof Error ? error.message : String(error),
       });
-      return;
-    }
-
-    for (const topic of topics) {
-      try {
-        const count = countByTopicId.get(topic.id) ?? 0;
-
-        await topicRepository.update(topic.id, {
-          post_count: count,
-        });
-
-        this.logger.debug('Updated topic post count', {
-          topicId: topic.id,
-          topicName: topic.name,
-          postCount: count,
-        });
-      } catch (error) {
-        this.logger.error('Failed to update topic post count', {
-          topicId: topic.id,
-          topicName: topic.name,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
     }
   }
 

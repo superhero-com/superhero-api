@@ -394,3 +394,15 @@ export async function holdCommits(dataSource: DataSource, table: string) {
     },
   };
 }
+
+/**
+ * Makes each row write to `table` take 50 ms until the returned function is
+ * called, so that transactions started together do overlap.
+ */
+export const slowWrites = (dataSource: DataSource, table: string) =>
+  beforeWrites(
+    dataSource,
+    table,
+    'INSERT OR UPDATE',
+    'PERFORM pg_sleep(0.05);',
+  );
