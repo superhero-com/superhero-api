@@ -269,6 +269,8 @@ export class PostTransactionProcessorService {
         );
       }
 
+      await this.persistenceService.linkEarlyTips(post.id);
+
       // Notify the parent post's author. Emit AFTER the manager.transaction
       // resolves so a rollback can't leak a phantom push (see F1 in round-3
       // findings). `parentPost` is guaranteed non-null when isComment is still

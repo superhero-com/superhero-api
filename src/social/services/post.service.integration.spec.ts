@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { ACTIVE_NETWORK } from '@/configs';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { SOCIAL_ENTITIES } from '@/test/harness/social-plugins';
+import { Tip } from '@/tipping/entities/tip.entity';
 import {
   POST_CONTRACTS,
   POST_SYNC_VERSION,
@@ -405,6 +406,35 @@ d('PostService (integration)', () => {
         );
       }
     });
+  });
+
+  it('attaches tips stored before their post at boot', async () => {
+    const tips = db.dataSource.getRepository(Tip);
+    await db.dataSource.query(
+      'INSERT INTO accounts (address) VALUES ($1), ($2)',
+      [AUTHOR, 'ak_other'],
+    );
+    const tip = (tx_hash: string, receiver: string, type: string) => ({
+      tx_hash,
+      type,
+      amount: '1',
+      sender: { address: 'ak_other' },
+      receiver: { address: receiver },
+    });
+    await tips.save([
+      tip('th_for_post', AUTHOR, 'TIP_POST:1_v3'),
+      tip('th_for_missing_post', AUTHOR, 'TIP_POST:2_v3'),
+      tip('th_for_profile', AUTHOR, 'TIP_PROFILE'),
+      tip('th_not_to_author', 'ak_other', 'TIP_POST:1_v3'),
+    ]);
+    serve([postTx(1, 'hello')]);
+
+    await service.sync();
+
+    const attached = await tips.find({
+      where: { post: { id: '1_v3' } },
+    });
+    expect(attached.map(({ tx_hash }) => tx_hash)).toEqual(['th_for_post']);
   });
 
   describe('a transaction handed over directly', () => {

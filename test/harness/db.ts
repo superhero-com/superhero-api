@@ -362,3 +362,35 @@ async function atCommits(
  */
 export const refuseCommits = (dataSource: DataSource, table: string) =>
   atCommits(dataSource, table, `RAISE EXCEPTION 'commit refused';`);
+
+/**
+ * Holds back every transaction that wrote to `table` at its commit.
+ * `reached` resolves once one is held, `release` lets them all go.
+ */
+export async function holdCommits(dataSource: DataSource, table: string) {
+  const gate = dataSource.createQueryRunner();
+  await gate.query('SELECT pg_advisory_lock(1)');
+  const restore = await atCommits(
+    dataSource,
+    table,
+    'PERFORM pg_advisory_xact_lock(1);',
+  );
+  return {
+    reached: async () => {
+      for (let attempt = 0; attempt < 300; attempt++) {
+        const [{ held }] = await dataSource.query(
+          `SELECT count(*)::int AS held FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event = 'advisory'`,
+        );
+        if (held) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`No transaction that wrote to "${table}" is committing`);
+    },
+    release: async () => {
+      await gate.query('SELECT pg_advisory_unlock(1)');
+      await gate.release();
+      await restore();
+    },
+  };
+}

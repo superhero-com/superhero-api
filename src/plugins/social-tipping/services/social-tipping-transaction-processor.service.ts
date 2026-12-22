@@ -9,7 +9,7 @@ import { Tip } from '@/tipping/entities/tip.entity';
 import { Post } from '@/social/entities/post.entity';
 import { TokensService } from '@/tokens/tokens.service';
 import { refreshTrendingScoresForPostSafely } from '@/social/utils/token-mentions.util';
-import { isSelfTip } from '@/tipping/utils/is-self-tip.util';
+import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
 import { SyncDirectionEnum } from '@/mdw-sync/types/sync-direction';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { TIP_RECEIVED_EVENT, TipReceivedEventPayload } from '../events';
@@ -62,21 +62,25 @@ export class SocialTippingTransactionProcessorService {
 
     // Wrap persistence in a transaction, then recalculate after commit.
     // A failure propagates so the batch processor parks the tx for retry.
-    const savedTipResult = await this.tipRepository.manager.transaction(
-      async (manager) => {
-        return await this.saveTipFromTransaction(tx, tipType, manager);
-      },
+    const tip = await this.tipRepository.manager.transaction((manager) =>
+      this.saveTipFromTransaction(tx, tipType, manager),
     );
 
-    if (!savedTipResult) {
+    if (!tip) {
       return null;
     }
 
-    // After commit, so a rollback can't leak a phantom push.
-    this.emitTipReceivedEvent(tx, savedTipResult, syncDirection);
+    let post: Post | null = null;
+    try {
+      post = await this.linkPost(tx, tipType);
+    } finally {
+      // After commit, so a rollback can't leak a phantom push. Also when
+      // linking failed: the retry isn't live, so it tells nobody.
+      this.emitTipReceivedEvent(tx, tip, post, syncDirection);
+    }
 
     await refreshTrendingScoresForPostSafely({
-      post: savedTipResult.post,
+      post,
       loadParentPost: (postId) =>
         this.postRepository.findOne({
           where: { id: postId },
@@ -88,7 +92,19 @@ export class SocialTippingTransactionProcessorService {
         'Failed to refresh trending scores after processing tip transaction',
     });
 
-    return savedTipResult.tip;
+    return tip;
+  }
+
+  /** The post this tip counts for, attached to it, if it is indexed yet. */
+  private async linkPost(tx: Tx, tipType: string): Promise<Post | null> {
+    const postId = /^TIP_POST:(.+)$/.exec(tipType)?.[1];
+    if (!postId) {
+      return null;
+    }
+    await linkTipsToPosts(this.tipRepository.manager, postId);
+    return this.postRepository.findOne({
+      where: { id: postId, sender_address: tx.recipient_id },
+    });
   }
 
   /**
@@ -97,7 +113,8 @@ export class SocialTippingTransactionProcessorService {
    */
   private emitTipReceivedEvent(
     tx: Tx,
-    saved: { tip: Tip; post: Post | null },
+    tip: Tip,
+    post: Post | null,
     syncDirection: SyncDirection,
   ): void {
     if (syncDirection !== SyncDirectionEnum.Live) {
@@ -108,22 +125,16 @@ export class SocialTippingTransactionProcessorService {
     }
     try {
       const rawAmount = tx.raw?.amount ?? 0;
-      // Link the post only when the tip paid its author; otherwise any spend
-      // could name someone else's post as its target.
-      const postId =
-        saved.post?.sender_address === tx.recipient_id
-          ? saved.post.id
-          : undefined;
       const payload: TipReceivedEventPayload = {
         senderAddress: tx.sender_id,
         receiverAddress: tx.recipient_id,
-        amountAe: saved.tip.amount,
+        amountAe: tip.amount,
         // mdw JSON can hand back a number; BigInt keeps it a plain decimal.
         amountAettos: BigInt(
           typeof rawAmount === 'number' ? Math.trunc(rawAmount) : rawAmount,
         ).toString(),
         txHash: tx.hash,
-        ...(postId ? { postId } : {}),
+        ...(post ? { postId: post.id } : {}),
       };
       this.eventEmitter.emit(TIP_RECEIVED_EVENT, payload);
     } catch (error) {
@@ -167,7 +178,7 @@ export class SocialTippingTransactionProcessorService {
     tx: Tx,
     tipType: string,
     manager: EntityManager,
-  ): Promise<{ tip: Tip; post: Post | null } | null> {
+  ): Promise<Tip | null> {
     const tipRepository = manager.getRepository(Tip);
 
     const amount = tx?.raw?.amount ? toAe(tx.raw.amount) : '0';
@@ -178,23 +189,8 @@ export class SocialTippingTransactionProcessorService {
       );
     }
 
-    // Handle post tip
-    let post = null;
-    if (tipType.startsWith('TIP_POST')) {
-      try {
-        const postId = tipType.split('TIP_POST:')[1];
-        post = await manager.getRepository(Post).findOne({
-          where: { id: postId },
-        });
-      } catch (error) {
-        this.logger.error('Failed to find post', {
-          postId: tipType,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-
-    if (isSelfTip(tx.sender_id, tx.recipient_id, post)) {
+    // A tip to oneself is neither stored nor scored.
+    if (tx.sender_id === tx.recipient_id) {
       return null;
     }
 
@@ -215,8 +211,7 @@ export class SocialTippingTransactionProcessorService {
         sender: senderAccount,
         receiver: receiverAccount,
         amount,
-        type: tipType, // Save full tip type string to match TipService behavior
-        post,
+        type: tipType,
         ...(parseShortTip(tipType) ? { indexed_tx: { hash: tx.hash } } : {}),
       },
       {
@@ -226,11 +221,6 @@ export class SocialTippingTransactionProcessorService {
     );
 
     // Fetch and return the tip (either newly created or existing)
-    return {
-      tip: await tipRepository.findOneOrFail({
-        where: { tx_hash: tx.hash },
-      }),
-      post,
-    };
+    return tipRepository.findOneOrFail({ where: { tx_hash: tx.hash } });
   }
 }

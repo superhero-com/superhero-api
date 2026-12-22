@@ -7,6 +7,7 @@ import { Post } from '@/social/entities/post.entity';
 import { Topic } from '@/social/entities/topic.entity';
 import { detectPostLanguage } from '@/social/utils/post-language.util';
 import { refreshThreadCommentCounts } from '@/social/utils/thread-comment-counts.util';
+import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import {
   IPostContract,
@@ -290,6 +291,22 @@ export class PostPersistenceService {
         error: errorMessage,
       });
       // Don't throw - comment count update failure shouldn't break the main flow
+    }
+  }
+
+  /**
+   * Attaches the tips indexed before this post
+   */
+  async linkEarlyTips(postId: string): Promise<void> {
+    try {
+      await linkTipsToPosts(this.postRepository.manager, postId);
+    } catch (error) {
+      // The post is already stored; replaying a tip attaches it, and so does
+      // the next boot.
+      this.logger.error('Failed to attach tips to post', {
+        postId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 

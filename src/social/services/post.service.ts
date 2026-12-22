@@ -45,6 +45,7 @@ import {
 } from '../utils/thread-comment-counts.util';
 import { refreshTrendingScoresForPostSafely } from '../utils/token-mentions.util';
 import { normalizeTopicName } from '../utils/topic-name.util';
+import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
 import { TokensService } from '@/tokens/tokens.service';
 
 // How old a comment must be before fixOrphanedComments will permanently
@@ -107,6 +108,8 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       // Run cleanup for any orphaned comments from previous runs
       await this.fixOrphanedComments();
+      // The pull above stores posts without looking for their tips.
+      await linkTipsToPosts(this.postRepository.manager);
     } catch (error) {
       this.logger.error('Failed to initialize PostService module', error);
       // Don't throw - allow the service to start even if initial sync fails

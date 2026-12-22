@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import {
   createIsolatedDatabase,
+  holdCommits,
   IsolatedDb,
   refuseCommits,
   refuseWrites,
@@ -17,12 +18,13 @@ import {
 } from '@/test/harness/social-plugins';
 import { Tip } from '@/tipping/entities/tip.entity';
 import { SyncDirectionEnum } from '../plugin.interface';
+import { POST_MENTION_EVENT } from '../social/events';
 import { TIP_RECEIVED_EVENT } from './events';
 
 const d = process.env.DB_HOST ? describe : describe.skip;
 
 const { Live, Backward, Reorg } = SyncDirectionEnum;
-const [author, fan] = [1, 2].map(accountAddress);
+const [author, fan, stranger] = [1, 2, 3].map(accountAddress);
 const SHORT =
   'TIP_SHORT:ae_mainnet:ct_2AfnEfCSZCTEkxL5Yoi4Yfq6fF7YapHRaFKDJK3THMXMBspp5z:clip-1';
 
@@ -129,24 +131,143 @@ d('SocialTippingPluginSyncService (integration)', () => {
       expect(await stored()).toEqual([]);
       expect(told).toEqual([]);
     });
+
+    it('does not count for the post unless it pays the author', async () => {
+      await publish(postTx(1, author, 'hello'));
+
+      await index([
+        tipTx('th_to_self', fan, fan, 'TIP_POST:1_v3'),
+        tipTx('th_to_stranger', fan, stranger, 'TIP_POST:1_v3'),
+        tipTx('th_from_author', author, stranger, 'TIP_POST:1_v3'),
+      ]);
+
+      expect(await stored()).toEqual([
+        ['th_from_author', author, stranger, '1', null],
+        ['th_to_stranger', fan, stranger, '1', null],
+      ]);
+      expect(told).toEqual(
+        [
+          { senderAddress: fan, txHash: 'th_to_stranger' },
+          { senderAddress: author, txHash: 'th_from_author' },
+        ].map((tip) => ({
+          ...tip,
+          receiverAddress: stranger,
+          amountAe: '1',
+          amountAettos: '1000000000000000000',
+        })),
+      );
+    });
+
+    it('is told without the post when it cannot be linked, and linked by the retry', async () => {
+      await publish(postTx(1, author, 'hello'));
+      const tx = tipTx('th_tip', fan, author, 'TIP_POST:1_v3');
+      const restore = await refuseWrites(db.dataSource, 'tips', 'UPDATE');
+      try {
+        expect(await index([tx])).toEqual(['th_tip']);
+      } finally {
+        await restore();
+      }
+      expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
+
+      expect(await index([tx], Backward)).toEqual([]);
+
+      expect(await stored()).toEqual([['th_tip', fan, author, '1', '1_v3']]);
+      expect(told).toEqual([
+        {
+          senderAddress: fan,
+          receiverAddress: author,
+          amountAe: '1',
+          amountAettos: '1000000000000000000',
+          txHash: 'th_tip',
+        },
+      ]);
+    });
+
+    it('counts for the post when it was indexed first', async () => {
+      await index(
+        [
+          tipTx('th_early', fan, author, 'TIP_POST:1_v3'),
+          tipTx('th_other_post', fan, author, 'TIP_POST:2_v3'),
+          tipTx('th_to_stranger', fan, stranger, 'TIP_POST:1_v3'),
+        ],
+        Backward,
+      );
+      plugins.queueTrending.mockClear();
+
+      await publish(postTx(1, author, 'about #ALPHA'));
+
+      expect(await stored()).toEqual([
+        ['th_early', fan, author, '1', '1_v3'],
+        ['th_other_post', fan, author, '1', null],
+        ['th_to_stranger', fan, stranger, '1', null],
+      ]);
+      expect(plugins.queueTrending).toHaveBeenCalledWith(['ALPHA']);
+    });
+
+    it('indexed first does not fail the post when it cannot be linked, and is linked by its replay', async () => {
+      const tip = tipTx('th_early', fan, author, 'TIP_POST:1_v3');
+      await index([tip], Backward);
+      const mentioned: unknown[] = [];
+      plugins.events.on(POST_MENTION_EVENT, (payload) =>
+        mentioned.push(payload),
+      );
+      const restore = await refuseWrites(db.dataSource, 'tips', 'UPDATE');
+      try {
+        const post = postTx(1, author, `thanks [account:${stranger}]`);
+        const { failed } = await plugins.social.processBatch([post], Live);
+        expect(failed).toEqual([]);
+      } finally {
+        await restore();
+      }
+      expect(mentioned).toEqual([
+        expect.objectContaining({ mentionedAddresses: [stranger] }),
+      ]);
+      expect(await stored()).toEqual([['th_early', fan, author, '1', null]]);
+
+      expect(await index([tip], Backward)).toEqual([]);
+
+      expect(await stored()).toEqual([['th_early', fan, author, '1', '1_v3']]);
+    });
+
+    it.each(['tips', 'posts'])(
+      'counts for the post when the other is indexed while %s commit',
+      async (table) => {
+        const tip = () =>
+          index([tipTx('th_tip', fan, author, 'TIP_POST:1_v3')]);
+        const post = () => publish(postTx(1, author, 'hello'));
+        const [first, second] = table === 'tips' ? [tip, post] : [post, tip];
+
+        const commits = await holdCommits(db.dataSource, table);
+        const running = first();
+        try {
+          await commits.reached();
+          await second();
+        } finally {
+          await commits.release();
+        }
+        await running;
+
+        expect(await stored()).toEqual([['th_tip', fan, author, '1', '1_v3']]);
+      },
+    );
   });
 
   describe('a tip on a profile', () => {
-    it.each(['TIP_PROFILE', 'TIP_POST:'])(
-      'is stored for "%s" without a post',
-      async (payload) => {
-        await publish(postTx(1, author, 'hello'));
+    it.each([
+      'TIP_PROFILE',
+      'TIP_PROFILE TIP_POST:1_v3',
+      'TIP_POST',
+      'TIP_POST:',
+    ])('is stored for "%s" without a post', async (payload) => {
+      await publish(postTx(1, author, 'hello'));
 
-        expect(await index([tipTx('th_tip', fan, author, payload)])).toEqual(
-          [],
-        );
+      expect(await index([tipTx('th_tip', fan, author, payload)])).toEqual([]);
 
-        expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
-        expect(told).toEqual([
-          expect.not.objectContaining({ postId: expect.anything() }),
-        ]);
-      },
-    );
+      expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
+      expect(told).toEqual([
+        expect.not.objectContaining({ postId: expect.anything() }),
+      ]);
+    });
 
     it('is ignored when sent to oneself', async () => {
       await index([tipTx('th_tip', fan, fan, 'TIP_PROFILE')]);
