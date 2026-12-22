@@ -85,6 +85,13 @@ describe('extractTopics', () => {
     expect(extractTopics(content)).toEqual(topics);
   });
 
+  it('counts a repeated topic once towards the limit', () => {
+    expect(extractTopics('#gm #GM #gm #aeternity #ok', 2)).toEqual([
+      'GM',
+      'AETERNITY',
+    ]);
+  });
+
   it('drops topics longer than 50 characters', () => {
     const longest = 'A'.repeat(50);
 

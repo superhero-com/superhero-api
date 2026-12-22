@@ -109,11 +109,10 @@ export function extractTopics(
 
   const topics = (content.match(TOPIC_HASHTAG_PATTERN) ?? [])
     .map((topic) => normalizeTopic(topic))
-    .filter((topic) => topic.length > 0 && topic.length <= 50) // Reasonable length limits
-    .slice(0, maxTopics);
+    .filter((topic) => topic.length > 0 && topic.length <= 50); // Reasonable length limits
 
   // Remove duplicates while preserving order
-  return [...new Set(topics)];
+  return [...new Set(topics)].slice(0, maxTopics);
 }
 
 /**
