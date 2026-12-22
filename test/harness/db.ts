@@ -313,13 +313,14 @@ async function beforeWrites(
   table: string,
   events: string,
   body: string,
+  when = 'TRUE',
 ): Promise<() => Promise<void>> {
   await dataSource.query(`
     CREATE OR REPLACE FUNCTION before_test_write() RETURNS trigger
     LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END $$`);
   await dataSource.query(
     `CREATE TRIGGER before_test_write BEFORE ${events} ON "${table}"
-     FOR EACH ROW EXECUTE FUNCTION before_test_write()`,
+     FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION before_test_write()`,
   );
   return async () => {
     await dataSource.query(`DROP TRIGGER before_test_write ON "${table}"`);
@@ -329,13 +330,21 @@ async function beforeWrites(
 /**
  * Makes Postgres refuse writes to `table` until the returned function is
  * called. Unlike a mock, this also aborts the transaction the write is in.
+ * `when` limits it to some rows, e.g. `NEW.status = 'paid'`.
  */
 export const refuseWrites = (
   dataSource: DataSource,
   table: string,
   events = 'INSERT OR UPDATE',
+  when?: string,
 ) =>
-  beforeWrites(dataSource, table, events, `RAISE EXCEPTION 'write refused';`);
+  beforeWrites(
+    dataSource,
+    table,
+    events,
+    `RAISE EXCEPTION 'write refused';`,
+    when,
+  );
 
 /** Like `beforeWrites`, but runs `body` when each write commits. */
 async function atCommits(
@@ -365,7 +374,7 @@ export const refuseCommits = (dataSource: DataSource, table: string) =>
 
 /**
  * Holds back every transaction that wrote to `table` at its commit.
- * `reached` resolves once one is held, `release` lets them all go.
+ * `reached` resolves once one or more are held, `release` lets them all go.
  */
 export async function holdCommits(dataSource: DataSource, table: string) {
   const gate = dataSource.createQueryRunner();
@@ -376,16 +385,18 @@ export async function holdCommits(dataSource: DataSource, table: string) {
     'PERFORM pg_advisory_xact_lock(1);',
   );
   return {
-    reached: async () => {
+    reached: async (transactions = 1) => {
       for (let attempt = 0; attempt < 300; attempt++) {
         const [{ held }] = await dataSource.query(
           `SELECT count(*)::int AS held FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event = 'advisory'`,
         );
-        if (held) return;
+        if (held >= transactions) return;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      throw new Error(`No transaction that wrote to "${table}" is committing`);
+      throw new Error(
+        `Fewer than ${transactions} transactions that wrote to "${table}" are committing`,
+      );
     },
     release: async () => {
       await gate.query('SELECT pg_advisory_unlock(1)');
