@@ -11,6 +11,7 @@ import { Topic } from '@/social/entities/topic.entity';
 import {
   createIsolatedDatabase,
   IsolatedDb,
+  refuseCommits,
   refuseWrites,
   slowWrites,
 } from '@/test/harness/db';
@@ -178,6 +179,31 @@ d('SocialPluginSyncService (integration)', () => {
       expect(await posts.count()).toBe(0);
     });
 
+    it('is retried when it could not be stored, without holding up the batch', async () => {
+      const refused = postTx(1, alice, `one [account:${bob}]`);
+      // Postgres refuses a NUL in text.
+      refused.raw.arguments[0].value += ' \u0000';
+
+      expect(await index([refused, postTx(2, alice, 'two')])).toEqual([
+        refused.hash,
+      ]);
+      expect((await posts.find()).map(({ id }) => id)).toEqual(['2_v3']);
+      expect(told).toEqual([]);
+    });
+
+    it('is retried when its commit fails, and nobody is told about it', async () => {
+      const tx = postTx(1, alice, `hi [account:${bob}]`);
+      const restore = await refuseCommits(db.dataSource, 'posts');
+      try {
+        expect(await index([tx])).toEqual([tx.hash]);
+      } finally {
+        await restore();
+      }
+
+      expect(await posts.count()).toBe(0);
+      expect(told).toEqual([]);
+    });
+
     it('is stored even when its trending refresh fails', async () => {
       plugins.queueTrending.mockRejectedValue(new Error('Redis unavailable'));
 
@@ -301,6 +327,45 @@ d('SocialPluginSyncService (integration)', () => {
           expect.objectContaining({ postAuthorAddress: alice }),
         ],
       ]);
+    });
+
+    it('is retried when its parent cannot be looked up', async () => {
+      const comment = postTx(2, bob, 'reply', ['comment:1_v3']);
+      await index([postTx(1, alice, 'root')]);
+      // Only the parent lookup builds its query this way.
+      const lookup = jest
+        .spyOn(posts, 'createQueryBuilder')
+        .mockImplementation(() => {
+          throw new Error('connection terminated');
+        });
+      expect(await index([comment])).toEqual([comment.hash]);
+      expect(lookup).toHaveBeenCalled();
+      lookup.mockRestore();
+      expect(await stored(2)).toBeNull();
+      expect(told).toEqual([]);
+
+      expect(await index([comment], Backward)).toEqual([]);
+
+      expect(await threadOf(2)).toEqual(['1_v3', 0]);
+      expect(await threadOf(1)).toEqual([null, 1]);
+    });
+
+    it('is retried when it cannot be moved under its parent', async () => {
+      const comment = postTx(2, bob, 'early reply', ['comment:1_v3']);
+      await index([comment, postTx(1, alice, 'late root')]);
+      const restore = await refuseWrites(db.dataSource, 'posts', 'UPDATE');
+      try {
+        expect(await index([comment])).toEqual([comment.hash]);
+      } finally {
+        await restore();
+      }
+      expect(await threadOf(2)).toEqual([null, 0]);
+      expect(told).toEqual([]);
+
+      expect(await index([comment], Backward)).toEqual([]);
+
+      expect(await threadOf(2)).toEqual(['1_v3', 0]);
+      expect(await threadOf(1)).toEqual([null, 1]);
     });
 
     it.each([Backward, Reorg])(

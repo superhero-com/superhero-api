@@ -48,6 +48,9 @@ export class PostPersistenceService {
    * retries) so callers don't have to re-query the parent for things like
    * the author address. Callers using it as a boolean (`if (!validateParentPost…)`)
    * still work via JS truthiness.
+   *
+   * Throws when the lookup itself keeps failing: `null` would store the reply
+   * as a post of its own instead of having it retried.
    */
   async validateParentPost(
     parentPostId: string,
@@ -86,7 +89,7 @@ export class PostPersistenceService {
         });
 
         if (attempt === maxRetries) {
-          return null;
+          throw error;
         }
 
         // Apply exponential backoff delay before retrying on errors
@@ -141,40 +144,28 @@ export class PostPersistenceService {
       };
     }
 
-    try {
-      // Update existing post to be a comment
-      await this.postRepository.update(existingPost.id, {
-        post_id: postTypeInfo.parentPostId,
-      });
+    // Update existing post to be a comment
+    await this.postRepository.update(existingPost.id, {
+      post_id: postTypeInfo.parentPostId,
+    });
 
-      // Update comment count for parent post
-      await this.updatePostCommentCount(postTypeInfo.parentPostId);
+    // Update comment count for parent post
+    await this.updatePostCommentCount(postTypeInfo.parentPostId);
 
-      this.logger.log('Successfully updated existing post as comment', {
-        txHash,
-        postId: existingPost.id,
-        parentPostId: postTypeInfo.parentPostId,
-      });
+    this.logger.log('Successfully updated existing post as comment', {
+      txHash,
+      postId: existingPost.id,
+      parentPostId: postTypeInfo.parentPostId,
+    });
 
-      this.emitCommentCreatedEvent(
-        parentPost,
-        existingPost,
-        txHash,
-        syncDirection,
-      );
+    this.emitCommentCreatedEvent(
+      parentPost,
+      existingPost,
+      txHash,
+      syncDirection,
+    );
 
-      return { success: true, parentPostExists: true };
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      this.logger.error('Failed to process existing post as comment', {
-        txHash,
-        postId: existingPost.id,
-        parentPostId: postTypeInfo.parentPostId,
-        error: errorMessage,
-      });
-      return { success: false, error: errorMessage };
-    }
+    return { success: true, parentPostExists: true };
   }
 
   /**
