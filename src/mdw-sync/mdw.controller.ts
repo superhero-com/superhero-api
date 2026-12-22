@@ -95,21 +95,21 @@ export class MdwController {
     // Calculate comparison metrics
     const syncGap = liveSyncedHeight - backwardSyncedHeight;
 
-    // Determine overall health status
+    // Determine overall health status; critical first, so a warning
+    // condition can't mask it.
     let overallStatus: 'healthy' | 'warning' | 'critical' = 'healthy';
-    if (backwardSyncComplete && liveSyncLag > 100) {
-      overallStatus = 'warning'; // Live sync lagging significantly
-    } else if (
-      liveSyncLag > 1000 ||
-      (!backwardSyncComplete && backwardSyncRemaining > 10000)
-    ) {
-      overallStatus = 'warning';
-    } else if (
+    if (
       liveSyncLag > 5000 ||
       (!backwardSyncComplete && backwardSyncRemaining > 50000) ||
       !this.liveIndexerService.getIsActive()
     ) {
       overallStatus = 'critical';
+    } else if (
+      (backwardSyncComplete && liveSyncLag > 100) ||
+      liveSyncLag > 1000 ||
+      (!backwardSyncComplete && backwardSyncRemaining > 10000)
+    ) {
+      overallStatus = 'warning';
     }
 
     return {
