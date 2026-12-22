@@ -103,9 +103,8 @@ answers; it counts connections, accepted AUTHs and received REQs.
 # Requires the local Postgres at $DB_HOST:$DB_PORT.
 npx jest src/token-gated-rooms --runInBand
 
-# Existing repo aliases:
-npm test          # whole unit project (.spec.ts under src/)
-npm run test:e2e  # the separate e2e project (test/jest-e2e.json)
+# Existing repo alias:
+npm test          # every .spec.ts under src/
 ```
 
 ## Env knobs
