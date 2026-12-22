@@ -26,9 +26,9 @@ describe('reward payout memo', () => {
     );
   });
 
-  it('never looks like a tip to the tipping indexers', () => {
-    // TipService and the social-tipping plugin treat any SpendTx payload
-    // starting with TIP_PROFILE / TIP_POST as a tip.
+  it('never looks like a tip to the tipping indexer', () => {
+    // The social-tipping plugin treats any SpendTx payload starting with
+    // TIP_PROFILE / TIP_POST as a tip.
     for (const kind of [
       'onboarding',
       'per_post',

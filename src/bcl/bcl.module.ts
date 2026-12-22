@@ -1,7 +1,6 @@
 import { AeModule } from '@/ae/ae.module';
 import { DexModule } from '@/dex/dex.module';
 import { PostModule } from '@/social/post.module';
-import { TipModule } from '@/tipping/tip.module';
 import {
   PULL_TOKEN_INFO_QUEUE,
   SYNC_TOKEN_HOLDERS_QUEUE,
@@ -37,7 +36,6 @@ import { SyncState } from '@/mdw-sync/entities/sync-state.entity';
     ),
     PostModule,
     DexModule,
-    TipModule,
   ],
   providers: [
     FixFailedTransactionsService,
