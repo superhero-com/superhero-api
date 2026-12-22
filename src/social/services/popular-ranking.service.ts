@@ -190,7 +190,8 @@ export class PopularRankingService implements OnModuleDestroy {
       return offset + limit;
     }
 
-    return offset + this.getDiversityCandidateLimit(limit);
+    const roundsBefore = Math.ceil(offset / limit);
+    return roundsBefore * limit + this.getDiversityCandidateLimit(limit);
   }
 
   private getDiversityAuthorKey(
@@ -210,8 +211,12 @@ export class PopularRankingService implements OnModuleDestroy {
       return items.slice(offset, offset + limit);
     }
 
-    return paginateByAuthorDiversity(items, limit, offset, (item) =>
-      this.getDiversityAuthorKey(item),
+    return paginateByAuthorDiversity(
+      items,
+      limit,
+      offset,
+      (item) => this.getDiversityAuthorKey(item),
+      this.getDiversityCandidateLimit(limit),
     );
   }
 

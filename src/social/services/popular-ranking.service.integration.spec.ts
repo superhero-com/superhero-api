@@ -504,6 +504,22 @@ d('PopularRankingService (integration)', () => {
     expect(await ranked({ limit: 2, offset: 4 })).toEqual(['a3']);
   });
 
+  it('serves every post on exactly one page', async () => {
+    // Further down than the first page looks for other authors.
+    const byOneAuthor = Array.from({ length: 81 }, (_, id) => `a${id}`);
+    await addPosts(
+      ...byOneAuthor.map((id) => ({ id, sender_address: 'ak_a', hours: 1 })),
+      { id: 'b', hours: 2_000 },
+    );
+
+    const served: string[] = [];
+    for (let offset = 0; offset < 82; offset += 2) {
+      served.push(...(await page({ limit: 2, offset })).ids);
+    }
+
+    expect(served.sort()).toEqual([...byOneAuthor, 'b'].sort());
+  });
+
   describe('the stored ranking', () => {
     const discuss = (id: string) => reply(id, { count: 20 });
 
