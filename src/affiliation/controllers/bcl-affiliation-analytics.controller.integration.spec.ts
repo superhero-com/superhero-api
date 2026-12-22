@@ -193,6 +193,24 @@ d('/bcl-affiliation/analytics (integration)', () => {
       });
     });
 
+    it('counts as outstanding what was registered in the range and is still open', async () => {
+      await invite('ak_a', '03-01');
+      await invite('ak_a', '03-01', {}, ['claimed', '03-20']);
+      // Registered earlier, closed in the range.
+      await invite('ak_a', '02-01', {}, ['claimed', '03-02']);
+      await invite('ak_a', '02-01', {}, ['revoked', '03-02']);
+      await invite('ak_a', '02-01', {}, ['revoked', '03-02']);
+
+      const { summary } = await get(`?${MARCH_1_TO_3}`);
+
+      expect(summary).toMatchObject({
+        total_registered: 2,
+        total_redeemed: 1,
+        total_revoked: 2,
+        total_outstanding: 1,
+      });
+    });
+
     it('answers with zeros when there is nothing', async () => {
       const { summary, xVerification } = await get(`?${MARCH_1_TO_3}`);
 
@@ -250,6 +268,23 @@ d('/bcl-affiliation/analytics (integration)', () => {
           revoked_count: 1,
           pending_count: 1,
         },
+      ]);
+    });
+
+    it('counts as pending what was registered in the range and is still open', async () => {
+      await invite('ak_a', '03-01');
+      await invite('ak_a', '02-01', {}, ['claimed', '03-02']);
+      await invite('ak_a', '02-01', {}, ['revoked', '03-02']);
+
+      const { items } = await get(`/top-inviters?${MARCH_1_TO_3}`);
+
+      expect(items).toEqual([
+        expect.objectContaining({
+          registered_count: 1,
+          redeemed_count: 1,
+          revoked_count: 1,
+          pending_count: 1,
+        }),
       ]);
     });
   });
