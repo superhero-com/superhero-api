@@ -129,6 +129,39 @@ d('/tips (integration)', () => {
       expect(await hashes('order_by=amount')).toEqual(ascending.reverse());
     });
 
+    it.each(['type', 'amount', 'created_at'])(
+      'pages through equal values of %s without repeating or missing any',
+      async (orderBy) => {
+        const tips = db.dataSource.getRepository(Tip);
+        // Inserted out of order: Postgres returns ties however it likes.
+        const tied = Array.from({ length: 60 }, (_, i) => ({
+          tx_hash: `th_tied_${(i * 37) % 60}`,
+          sender: { address: bob },
+          receiver: { address: carol },
+          amount: '1',
+          type: 'TIP_PROFILE',
+          created_at: new Date(2026, 0, 2),
+        }));
+        await tips.insert(tied);
+        try {
+          const seen: string[] = [];
+          for (let page = 1; page <= 12; page++) {
+            seen.push(
+              ...(await hashes(
+                `receiver=${carol}&order_by=${orderBy}&limit=5&page=${page}`,
+              )),
+            );
+          }
+
+          expect([...seen].sort()).toEqual(
+            tied.map(({ tx_hash }) => tx_hash).sort(),
+          );
+        } finally {
+          await tips.delete(tied.map(({ tx_hash }) => tx_hash));
+        }
+      },
+    );
+
     it.each([
       'page=0',
       'page=x',
