@@ -53,6 +53,7 @@ d('TransactionProcessorService (integration)', () => {
   let db: IsolatedDb;
   let ds: DataSource;
   let service: TransactionProcessorService;
+  let persistence: TransactionPersistenceService;
   let balanceIndexer: BalanceIndexerService;
   let decodedEvents: unknown[];
   // What another connection can see when each after-commit step runs.
@@ -82,7 +83,7 @@ d('TransactionProcessorService (integration)', () => {
       caller_id: 'ak_creator',
       raw: {
         log: [],
-        return_type: 'ok',
+        returnType: 'ok',
         arguments: [{ value: COLLECTION }, { value: 'HELLO' }],
         return: { value: [{ value: 'ct_dao' }, { value: 'ct_sale' }] },
       },
@@ -155,6 +156,12 @@ d('TransactionProcessorService (integration)', () => {
       markForRefresh: () => recordVisible('mark'),
       updateTokenTrendingScore: async () => undefined,
     } as any;
+    persistence = new TransactionPersistenceService(
+      new AccountService(
+        ds.getRepository(Account),
+        ds.getRepository(Transaction),
+      ),
+    );
     service = new TransactionProcessorService(
       {
         validateTransaction: async () => ({
@@ -165,12 +172,7 @@ d('TransactionProcessorService (integration)', () => {
       new TransactionDataService(
         new AePricingService({} as any, ds.getRepository(CoinPrice)),
       ),
-      new TransactionPersistenceService(
-        new AccountService(
-          ds.getRepository(Account),
-          ds.getRepository(Transaction),
-        ),
-      ),
+      persistence,
       new TransactionsService(factoryService),
       new TokenService(
         ds.getRepository(Token),
@@ -292,6 +294,47 @@ d('TransactionProcessorService (integration)', () => {
     });
     expect(await holders()).toEqual([]);
     expect(visible).toEqual({});
+  });
+
+  it('a trade counts once towards eligibility, and a creation not at all', async () => {
+    const tradeCounts = () =>
+      ds.getRepository(TokenTradeEligibilityCounts).find({
+        select: { sale_address: true, trade_count: true },
+      });
+    await service.processTransaction(create(), Backward);
+    expect(await tradeCounts()).toEqual([]);
+
+    await service.processTransaction(tx(), Backward);
+    await service.processTransaction(tx(), Backward);
+    await service.processTransaction(tx({ hash: 'th_second' }), Backward);
+
+    expect(await tradeCounts()).toEqual([
+      { sale_address: 'ct_sale', trade_count: 2 },
+    ]);
+    expect(await token()).toMatchObject({
+      tx_count: 3,
+      last_sync_tx_count: 3,
+    });
+  });
+
+  it('a trade does not wait for work on another transaction', async () => {
+    await addToken();
+    const other = ds.createQueryRunner();
+    await other.startTransaction();
+    await persistence.lockTransaction('th_other', other.manager);
+
+    const processing = service.processTransaction(tx(), Backward);
+    try {
+      const outcome = await Promise.race([
+        processing.then(() => 'stored'),
+        new Promise((resolve) => setTimeout(resolve, 2_000, 'waiting')),
+      ]);
+      expect(outcome).toBe('stored');
+    } finally {
+      await other.rollbackTransaction();
+      await other.release();
+      await processing;
+    }
   });
 
   it('a trade of an unsupported collection is stored without holders or a price read', async () => {

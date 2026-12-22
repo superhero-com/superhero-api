@@ -1,0 +1,248 @@
+import 'dotenv/config';
+import { Logger } from '@nestjs/common';
+import { Repository } from 'typeorm';
+import { Tx } from '@/mdw-sync/entities/tx.entity';
+import {
+  createIsolatedDatabase,
+  IsolatedDb,
+  refuseCommits,
+  refuseWrites,
+} from '@/test/harness/db';
+import {
+  accountAddress,
+  createSocialPlugins,
+  postTx,
+  SOCIAL_ENTITIES,
+  tipTx,
+} from '@/test/harness/social-plugins';
+import { Tip } from '@/tipping/entities/tip.entity';
+import { SyncDirectionEnum } from '../plugin.interface';
+import { TIP_RECEIVED_EVENT } from './events';
+
+const d = process.env.DB_HOST ? describe : describe.skip;
+
+const { Live, Backward, Reorg } = SyncDirectionEnum;
+const [author, fan] = [1, 2].map(accountAddress);
+const SHORT =
+  'TIP_SHORT:ae_mainnet:ct_2AfnEfCSZCTEkxL5Yoi4Yfq6fF7YapHRaFKDJK3THMXMBspp5z:clip-1';
+
+/** Everything is real but the trending queue and the Shorts lookup. */
+d('SocialTippingPluginSyncService (integration)', () => {
+  let db: IsolatedDb;
+  let tips: Repository<Tip>;
+  let plugins: ReturnType<typeof createSocialPlugins>;
+  let told: unknown[];
+
+  /** Indexes a batch and returns the hashes that will be retried. */
+  const index = async (txs: Tx[], direction = Live) => {
+    const { failed } = await plugins.tipping.processBatch(txs, direction);
+    return failed.map(({ tx }) => tx.hash);
+  };
+  const publish = (...txs: Tx[]) => plugins.social.processBatch(txs, Backward);
+  /** Each stored tip as `[hash, from, to, amount, post]`. */
+  const stored = async () =>
+    (
+      await tips.find({
+        relations: { sender: true, receiver: true, post: true },
+        order: { tx_hash: 'ASC' },
+      })
+    ).map((tip) => [
+      tip.tx_hash,
+      tip.sender.address,
+      tip.receiver.address,
+      tip.amount,
+      tip.post?.id ?? null,
+    ]);
+
+  beforeAll(async () => {
+    Logger.overrideLogger(false);
+    db = await createIsolatedDatabase({
+      entities: SOCIAL_ENTITIES,
+      migrations: [],
+    });
+    await db.dataSource.synchronize();
+    tips = db.dataSource.getRepository(Tip);
+  }, 60_000);
+
+  afterAll(async () => {
+    if (db) await db.drop();
+  }, 60_000);
+
+  beforeEach(async () => {
+    await db.dataSource.query(
+      'TRUNCATE accounts, posts, topics, tips, txs CASCADE',
+    );
+    plugins = createSocialPlugins(db.dataSource);
+    told = [];
+    plugins.events.on(TIP_RECEIVED_EVENT, (payload) => told.push(payload));
+  });
+
+  describe('a tip on a post', () => {
+    it('is stored for the post, and its author is told', async () => {
+      await publish(postTx(1, author, 'hello'));
+
+      // The middleware sends amounts as numbers.
+      expect(
+        await index([tipTx('th_tip', fan, author, 'TIP_POST:1_v3', 1.5e18)]),
+      ).toEqual([]);
+
+      expect(await stored()).toEqual([['th_tip', fan, author, '1.5', '1_v3']]);
+      expect(told).toEqual([
+        {
+          senderAddress: fan,
+          receiverAddress: author,
+          amountAe: '1.5',
+          amountAettos: '1500000000000000000',
+          txHash: 'th_tip',
+          postId: '1_v3',
+        },
+      ]);
+    });
+
+    it('refreshes trending for the tokens of the post and its parent', async () => {
+      await publish(
+        postTx(1, author, 'about #ALPHA'),
+        postTx(2, author, 'and #BETA', ['comment:1_v3']),
+      );
+      plugins.queueTrending.mockClear();
+
+      await index([tipTx('th_tip', fan, author, 'TIP_POST:2_v3')]);
+
+      expect(plugins.queueTrending.mock.calls).toEqual([[['BETA', 'ALPHA']]]);
+    });
+
+    it('is kept when trending cannot be refreshed', async () => {
+      await publish(postTx(1, author, 'about #ALPHA'));
+      plugins.queueTrending.mockRejectedValue(new Error('Redis unavailable'));
+
+      expect(
+        await index([tipTx('th_tip', fan, author, 'TIP_POST:1_v3')]),
+      ).toEqual([]);
+      expect(await tips.count()).toBe(1);
+    });
+
+    it('is ignored when the author sends it', async () => {
+      await publish(postTx(1, author, 'hello'));
+
+      await index([tipTx('th_tip', author, author, 'TIP_POST:1_v3')]);
+
+      expect(await stored()).toEqual([]);
+      expect(told).toEqual([]);
+    });
+  });
+
+  describe('a tip on a profile', () => {
+    it.each(['TIP_PROFILE', 'TIP_POST:'])(
+      'is stored for "%s" without a post',
+      async (payload) => {
+        await publish(postTx(1, author, 'hello'));
+
+        expect(await index([tipTx('th_tip', fan, author, payload)])).toEqual(
+          [],
+        );
+
+        expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
+        expect(told).toEqual([
+          expect.not.objectContaining({ postId: expect.anything() }),
+        ]);
+      },
+    );
+
+    it('is ignored when sent to oneself', async () => {
+      await index([tipTx('th_tip', fan, fan, 'TIP_PROFILE')]);
+
+      expect(await stored()).toEqual([]);
+      expect(told).toEqual([]);
+    });
+  });
+
+  describe('a tip on a Short', () => {
+    // A tip on a Short lives and dies with its indexed transaction.
+    const indexed = async (tx: Tx) => {
+      await db.dataSource.getRepository(Tx).insert({
+        ...tx,
+        block_hash: 'mh_block',
+        micro_index: '0',
+        signatures: [],
+      } as any);
+      return tx;
+    };
+
+    it('is dropped with its transaction', async () => {
+      await index([await indexed(tipTx('th_tip', fan, author, SHORT))]);
+      expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
+      expect(plugins.shortsTips.accepts).toHaveBeenCalledWith(SHORT, author);
+
+      await db.dataSource.getRepository(Tx).delete('th_tip');
+      expect(await stored()).toEqual([]);
+    });
+
+    it('is ignored when unconfirmed, empty, or not for that Short', async () => {
+      const unconfirmed = tipTx('th_unconfirmed', fan, author, SHORT);
+      unconfirmed.block_height = -1;
+      await index([unconfirmed, tipTx('th_empty', fan, author, SHORT, '0')]);
+      plugins.shortsTips.accepts.mockResolvedValue(false);
+      await index([tipTx('th_refused', fan, author, SHORT)]);
+
+      expect(await stored()).toEqual([]);
+      expect(told).toEqual([]);
+    });
+  });
+
+  it('ignores every other transaction', async () => {
+    const plain = tipTx('th_plain', fan, author, '');
+    const broken = tipTx('th_broken', fan, author, 'TIP_PROFILE');
+    broken.raw.payload = 'ba_notbase64check';
+    const call = tipTx('th_call', fan, author, 'TIP_PROFILE');
+    call.type = 'ContractCallTx';
+
+    expect(
+      await index([
+        plain,
+        broken,
+        call,
+        tipTx('th_note', fan, author, 'thanks! TIP_PROFILE'),
+      ]),
+    ).toEqual([]);
+
+    expect(await stored()).toEqual([]);
+  });
+
+  it('stores a tip once, however often it is indexed', async () => {
+    const tx = tipTx('th_tip', fan, author, 'TIP_PROFILE');
+
+    expect(await Promise.all([index([tx]), index([tx])])).toEqual([[], []]);
+    await index([tx], Backward);
+
+    expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
+  });
+
+  it.each([Backward, Reorg])(
+    'stores tips of a %s sync without telling anyone',
+    async (direction) => {
+      await index([tipTx('th_tip', fan, author, 'TIP_PROFILE')], direction);
+
+      expect(await tips.count()).toBe(1);
+      expect(told).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['write', refuseWrites],
+    ['commit', refuseCommits],
+  ])(
+    'retries a tip it could not %s, and tells nobody about it',
+    async (_step, refuse) => {
+      const tx = tipTx('th_tip', fan, author, 'TIP_PROFILE');
+      const restore = await refuse(db.dataSource, 'tips');
+      try {
+        expect(await index([tx])).toEqual(['th_tip']);
+      } finally {
+        await restore();
+      }
+
+      expect(await tips.count()).toBe(0);
+      expect(told).toEqual([]);
+    },
+  );
+});

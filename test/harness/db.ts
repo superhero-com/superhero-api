@@ -306,3 +306,59 @@ export async function createIsolatedSchema(
     },
   };
 }
+
+/** Runs `body` before each row write until the returned function is called. */
+async function beforeWrites(
+  dataSource: DataSource,
+  table: string,
+  events: string,
+  body: string,
+): Promise<() => Promise<void>> {
+  await dataSource.query(`
+    CREATE OR REPLACE FUNCTION before_test_write() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END $$`);
+  await dataSource.query(
+    `CREATE TRIGGER before_test_write BEFORE ${events} ON "${table}"
+     FOR EACH ROW EXECUTE FUNCTION before_test_write()`,
+  );
+  return async () => {
+    await dataSource.query(`DROP TRIGGER before_test_write ON "${table}"`);
+  };
+}
+
+/**
+ * Makes Postgres refuse writes to `table` until the returned function is
+ * called. Unlike a mock, this also aborts the transaction the write is in.
+ */
+export const refuseWrites = (
+  dataSource: DataSource,
+  table: string,
+  events = 'INSERT OR UPDATE',
+) =>
+  beforeWrites(dataSource, table, events, `RAISE EXCEPTION 'write refused';`);
+
+/** Like `beforeWrites`, but runs `body` when each write commits. */
+async function atCommits(
+  dataSource: DataSource,
+  table: string,
+  body: string,
+): Promise<() => Promise<void>> {
+  await dataSource.query(`
+    CREATE OR REPLACE FUNCTION at_test_commit() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NULL; END $$`);
+  await dataSource.query(
+    `CREATE CONSTRAINT TRIGGER at_test_commit
+     AFTER INSERT OR UPDATE ON "${table}" DEFERRABLE INITIALLY DEFERRED
+     FOR EACH ROW EXECUTE FUNCTION at_test_commit()`,
+  );
+  return async () => {
+    await dataSource.query(`DROP TRIGGER at_test_commit ON "${table}"`);
+  };
+}
+
+/**
+ * Lets every write to `table` succeed but refuses its commit, until the
+ * returned function is called.
+ */
+export const refuseCommits = (dataSource: DataSource, table: string) =>
+  atCommits(dataSource, table, `RAISE EXCEPTION 'commit refused';`);

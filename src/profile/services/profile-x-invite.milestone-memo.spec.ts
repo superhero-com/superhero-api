@@ -1,6 +1,5 @@
 jest.mock('../profile.constants', () => ({
-  // The one thing that differs from profile-x-invite.service.spec.ts: rewards
-  // switched on, so the milestone payout actually reaches the spend.
+  // Rewards switched on, so the milestone payout actually reaches the spend.
   PROFILE_REWARDS_DISABLED: false,
   PROFILE_X_INVITE_LINK_BASE_URL: 'https://example.app/invite',
   PROFILE_X_INVITE_CHALLENGE_TTL_SECONDS: 300,

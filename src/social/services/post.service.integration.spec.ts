@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { ACTIVE_NETWORK } from '@/configs';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
-import { Token } from '@/tokens/entities/token.entity';
+import { SOCIAL_ENTITIES } from '@/test/harness/social-plugins';
 import {
   POST_CONTRACTS,
   POST_SYNC_VERSION,
@@ -93,7 +93,7 @@ d('PostService (integration)', () => {
   beforeAll(async () => {
     Logger.overrideLogger(false);
     db = await createIsolatedDatabase({
-      entities: [Post, Topic, Token],
+      entities: SOCIAL_ENTITIES,
       migrations: [],
     });
     await db.dataSource.synchronize();
@@ -106,7 +106,9 @@ d('PostService (integration)', () => {
   }, 60_000);
 
   beforeEach(async () => {
-    await db.dataSource.query('TRUNCATE posts, topics, post_topics CASCADE');
+    await db.dataSource.query(
+      'TRUNCATE accounts, posts, topics, post_topics CASCADE',
+    );
     fetchMock = jest.spyOn(globalThis, 'fetch');
     queueTrending = jest.fn().mockResolvedValue(undefined);
     service = new PostService(posts, topics, {
@@ -145,8 +147,8 @@ d('PostService (integration)', () => {
       });
     });
 
-    it('keeps its author-hidden flag', async () => {
-      await pull([postTx(1, 'not for the feed', ['hidden'])]);
+    it('is hidden when its author says so', async () => {
+      await pull([postTx(1, 'hello', ['hidden'])]);
 
       expect(await stored(1)).toMatchObject({ is_hidden: true });
     });
