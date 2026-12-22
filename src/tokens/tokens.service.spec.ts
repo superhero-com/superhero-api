@@ -12,7 +12,7 @@ import {
 } from './tokens.service';
 import { fetchJson, FetchJsonHttpError } from '@/utils/common';
 import { BondingCurveTokenSale, initTokenSale } from 'bctsl-sdk';
-import { Not } from 'typeorm';
+import { Equal, IsNull, Not, Or } from 'typeorm';
 import { Token } from './entities/token.entity';
 
 jest.mock('@/utils/common', () => {
@@ -1905,6 +1905,7 @@ describe('TokensService', () => {
           sale_address: SALE,
           dao_address: DAO,
           create_tx_hash: CREATE_TX_HASH,
+          collection: COLLECTION,
         }),
         { conflictPaths: ['sale_address'] },
       );
@@ -1912,6 +1913,7 @@ describe('TokensService', () => {
         symbol: 'RTTT',
         name: 'RTTT',
         sale_address: Not(SALE),
+        collection: Or(Equal(COLLECTION), IsNull()),
       });
     });
 
@@ -2320,6 +2322,8 @@ describe('TokensService', () => {
       const qb = {
         where: jest.fn().mockReturnThis(),
         orWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
         getOne: jest.fn().mockResolvedValue(null),
       };
       tokensRepository.createQueryBuilder = jest.fn().mockReturnValue(qb);
@@ -2390,6 +2394,8 @@ describe('TokensService', () => {
       const qb = {
         where: jest.fn().mockReturnThis(),
         orWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
         getOne: jest.fn().mockResolvedValue({
           sale_address: 'ct_sale',
           unlisted: false,
@@ -2415,6 +2421,8 @@ describe('TokensService', () => {
       const qb = {
         where: jest.fn().mockReturnThis(),
         orWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
         getOne: jest.fn().mockResolvedValue({
           sale_address: 'ct_sale',
           unlisted: false,
