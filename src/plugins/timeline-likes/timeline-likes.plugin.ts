@@ -4,7 +4,8 @@ import { Repository } from 'typeorm';
 import { PluginSyncState } from '@/mdw-sync/entities/plugin-sync-state.entity';
 import { Tx, PluginFilter } from '../plugin.interface';
 import { BasePlugin } from '../base-plugin';
-import { TimelineLikesSync, matchesLikes } from './timeline-likes-sync.service';
+import { TimelineLikesSync } from './timeline-likes-sync.service';
+import { matchesLikes } from './timeline-likes.events';
 import { TimelineLikesStore } from './timeline-likes.store';
 import { TimelineLikesBackfill } from './timeline-likes-backfill.service';
 
@@ -40,9 +41,6 @@ export class TimelineLikesPlugin extends BasePlugin {
   }
   protected getSyncService() {
     return this.sync;
-  }
-  onReorg(hashes: string[]) {
-    return this.store.remove(hashes);
   }
   catchUpToHeight(tip: number) {
     return this.backfill.run(tip);

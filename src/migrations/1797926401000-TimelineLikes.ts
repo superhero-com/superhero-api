@@ -2,30 +2,24 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 
 export class TimelineLikes1797926401000 implements MigrationInterface {
   async up(q: QueryRunner) {
+    // The key leads with tx_hash because every deleted transaction cascades here.
     await q.query(`CREATE TABLE timeline_like_events (
-      network text NOT NULL, contract text NOT NULL,
-      tx_hash text NOT NULL, event_index integer NOT NULL,
-      post_id text NOT NULL, wallet text NOT NULL CHECK (wallet <> ''),
+      tx_hash varchar NOT NULL REFERENCES txs(hash) ON DELETE CASCADE,
+      contract text NOT NULL, event_index integer NOT NULL,
+      post_id text NOT NULL, wallet text NOT NULL,
       delta smallint NOT NULL CHECK (delta IN (-1, 1)),
-      PRIMARY KEY (network, contract, tx_hash, event_index)
+      PRIMARY KEY (tx_hash, contract, event_index)
     )`);
-    // The empty wallet holds a post's total. Real wallet keys are ak_ addresses.
-    // A backward sync can temporarily encounter an unlike before the like.
-    await q.query(`CREATE TABLE timeline_like_balances (
-      network text NOT NULL, contract text NOT NULL,
-      post_id text NOT NULL, wallet text NOT NULL, balance bigint NOT NULL,
-      PRIMARY KEY (network, contract, post_id, wallet)
-    )`);
+    await q.query(
+      'CREATE INDEX timeline_like_events_post ON timeline_like_events (contract, post_id, wallet) INCLUDE (delta)',
+    );
     await q.query(`CREATE TABLE timeline_like_coverage (
-      network text NOT NULL, contract text NOT NULL, height integer NOT NULL,
-      target integer, cursor text, ready boolean NOT NULL DEFAULT false,
-      PRIMARY KEY (network, contract)
+      contract text PRIMARY KEY, height integer NOT NULL,
+      target integer, cursor text
     )`);
   }
 
   async down(q: QueryRunner) {
-    await q.query(
-      'DROP TABLE timeline_like_coverage, timeline_like_balances, timeline_like_events',
-    );
+    await q.query('DROP TABLE timeline_like_coverage, timeline_like_events');
   }
 }
