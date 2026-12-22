@@ -200,7 +200,6 @@ Relevant files:
 
 - `src/social/services/post.service.ts`
 - `src/plugins/social/services/post-transaction-processor.service.ts`
-- `src/tipping/services/tips.service.ts`
 - `src/plugins/social-tipping/services/social-tipping-transaction-processor.service.ts`
 
 ### Fast cron refresh
@@ -254,7 +253,6 @@ The breakdown includes:
 | `src/social/utils/content-parser.util.ts` | Extracts normalized `#TOKEN` mentions |
 | `src/social/services/post.service.ts` | Social save path, triggers recalculation |
 | `src/plugins/social/services/post-transaction-processor.service.ts` | Plugin social save path, triggers recalculation |
-| `src/tipping/services/tips.service.ts` | Direct tip save path, triggers recalculation |
 | `src/plugins/social-tipping/services/social-tipping-transaction-processor.service.ts` | Plugin tip save path, triggers recalculation |
 | `src/tokens/tokens.controller.ts` | Exposes score endpoint and sorting |
 

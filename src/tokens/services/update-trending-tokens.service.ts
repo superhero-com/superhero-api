@@ -75,7 +75,8 @@ export class UpdateTrendingTokensService {
       const recentSince = moment()
         .subtract(TRENDING_SCORE_CONFIG.ACTIVITY_LOOKBACK_MINUTES, 'minutes')
         .toDate();
-      const recentSinceDate = moment(recentSince).format('YYYY-MM-DD');
+      // Reads are stored per UTC day.
+      const recentSinceDate = moment.utc(recentSince).format('YYYY-MM-DD');
 
       const [
         latestUniqueTransactions,

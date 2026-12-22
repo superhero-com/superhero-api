@@ -139,7 +139,8 @@ export class TransactionsService {
       tx.function === BCL_FUNCTIONS.create_community ? 2 : 0;
     const volumeRaw =
       tx.raw?.arguments?.[volumeArgumentIndex]?.value?.toString();
-    const amountRaw = tx.raw?.amount?.toString();
+    // Not tx.raw.amount: buyers send more, and the contract returns the rest.
+    const amountRaw = buyLog?.topics?.[1]?.toString();
     const previousSupplyRaw = buyLog?.topics?.[3]?.toString();
     const previousBuyPriceRaw = priceChangeLog?.topics?.[1]?.toString();
     const buyPriceRaw = priceChangeLog?.topics?.[2]?.toString();

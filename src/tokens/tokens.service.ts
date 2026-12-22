@@ -2035,7 +2035,8 @@ export class TokensService {
     const windowStart = moment()
       .subtract(TRENDING_SCORE_CONFIG.WINDOW_HOURS, 'hours')
       .toDate();
-    const windowStartDate = moment(windowStart).format('YYYY-MM-DD');
+    // Reads are stored per UTC day.
+    const windowStartDate = moment.utc(windowStart).format('YYYY-MM-DD');
     const normalizedSymbol = (token.symbol || '').trim().toUpperCase();
 
     const [tradeRows, socialRows] = await Promise.all([
@@ -2115,11 +2116,6 @@ export class TokensService {
             WHERE tip.post_id IN (SELECT id FROM matched_post_ids)
               AND tip.sender_address != tipped_post.sender_address
               AND tip.created_at >= $1
-            UNION ALL
-            SELECT reads.date::timestamp
-            FROM post_reads_daily reads
-            WHERE reads.post_id IN (SELECT id FROM matched_post_ids)
-              AND reads.date >= $3::date
           )
           SELECT
             (SELECT COUNT(*) FROM mentioned_root_posts) AS mention_posts,
@@ -2147,6 +2143,13 @@ export class TokensService {
               WHERE reads.post_id IN (SELECT id FROM matched_post_ids)
                 AND reads.date >= $3::date
             ) AS reads,
+            -- As text: a timestamp would be read as local midnight, not UTC.
+            (
+              SELECT MAX(reads.date)::text
+              FROM post_reads_daily reads
+              WHERE reads.post_id IN (SELECT id FROM matched_post_ids)
+                AND reads.date >= $3::date
+            ) AS last_read_day,
             (SELECT MAX(created_at) FROM social_activity) AS last_social_activity_at
         `,
         [windowStart, normalizedSymbol, windowStartDate],
@@ -2233,9 +2236,10 @@ export class TokensService {
     const lastTradeAt = trade.last_trade_at
       ? new Date(trade.last_trade_at)
       : null;
-    const lastSocialActivityAt = social.last_social_activity_at
-      ? new Date(social.last_social_activity_at)
-      : null;
+    const lastSocialActivityAt = this.getLatestDate(
+      social.last_social_activity_at,
+      social.last_read_day,
+    );
     const lastActivityAt = this.getLatestDate(
       lastTradeAt,
       lastSocialActivityAt,

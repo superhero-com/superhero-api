@@ -2,8 +2,13 @@ import 'dotenv/config';
 import { Logger } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { ACTIVE_NETWORK } from '@/configs';
-import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
-import { Token } from '@/tokens/entities/token.entity';
+import {
+  createIsolatedDatabase,
+  IsolatedDb,
+  refuseWrites,
+} from '@/test/harness/db';
+import { SOCIAL_ENTITIES } from '@/test/harness/social-plugins';
+import { Tip } from '@/tipping/entities/tip.entity';
 import {
   POST_CONTRACTS,
   POST_SYNC_VERSION,
@@ -93,7 +98,7 @@ d('PostService (integration)', () => {
   beforeAll(async () => {
     Logger.overrideLogger(false);
     db = await createIsolatedDatabase({
-      entities: [Post, Topic, Token],
+      entities: SOCIAL_ENTITIES,
       migrations: [],
     });
     await db.dataSource.synchronize();
@@ -106,7 +111,9 @@ d('PostService (integration)', () => {
   }, 60_000);
 
   beforeEach(async () => {
-    await db.dataSource.query('TRUNCATE posts, topics, post_topics CASCADE');
+    await db.dataSource.query(
+      'TRUNCATE accounts, posts, topics, post_topics CASCADE',
+    );
     fetchMock = jest.spyOn(globalThis, 'fetch');
     queueTrending = jest.fn().mockResolvedValue(undefined);
     service = new PostService(posts, topics, {
@@ -145,10 +152,13 @@ d('PostService (integration)', () => {
       });
     });
 
-    it('keeps its author-hidden flag', async () => {
-      await pull([postTx(1, 'not for the feed', ['hidden'])]);
+    it.each([
+      ['hidden', true],
+      ['https://example.com/hidden-valley.gif', false],
+    ])('with "%s" attached is hidden: %s', async (argument, hidden) => {
+      await pull([postTx(1, 'hello', [argument])]);
 
-      expect(await stored(1)).toMatchObject({ is_hidden: true });
+      expect(await stored(1)).toMatchObject({ is_hidden: hidden });
     });
 
     it('gets a slug cut to 60 characters before the id', async () => {
@@ -295,6 +305,26 @@ d('PostService (integration)', () => {
       expect(await threadOf(2)).toEqual(['1_v3', 0]);
       expect(await threadOf(1)).toEqual([null, 1]);
     });
+
+    it('that name themselves as their parent stay plain posts', async () => {
+      const page = [postTx(1, 'hello', ['comment:1_v3'])];
+
+      await pull(page);
+      await pull(page);
+
+      expect(await threadOf(1)).toEqual([null, 0]);
+    });
+
+    it('that take the id of the post they answer become plain posts', async () => {
+      await pull([postTx(7, 'from the lost fork')]);
+
+      await pull([
+        { ...postTx(7, 'final', ['comment:7_v3']), hash: 'th_final' },
+      ]);
+
+      expect(await stored(7)).toMatchObject({ tx_hash: 'th_final' });
+      expect(await threadOf(7)).toEqual([null, 0]);
+    });
   });
 
   describe('topics', () => {
@@ -321,6 +351,17 @@ d('PostService (integration)', () => {
         }),
       ]);
     });
+  });
+
+  it('is kept when its topics cannot be counted', async () => {
+    const restore = await refuseWrites(db.dataSource, 'topics', 'UPDATE');
+    try {
+      await pull([postTx(1, '#alpha')]);
+    } finally {
+      await restore();
+    }
+
+    expect(await storedIds()).toEqual(['1_v3']);
   });
 
   describe('trending scores', () => {
@@ -391,6 +432,16 @@ d('PostService (integration)', () => {
       expect(await threadOf(4)).toEqual(['99_v3', 0]);
     });
 
+    it('detaches a post that is its own parent', async () => {
+      await pull([postTx(1, 'hello', ['comment:1_v3'])]);
+      await posts.update('1_v3', { post_id: '1_v3', total_comments: 1 });
+      await age(1, '2 hours');
+
+      await service.sync();
+
+      expect(await threadOf(1)).toEqual([null, 0]);
+    });
+
     it('does not fail the boot when it cannot run', async () => {
       await db.dataSource.query(
         'ALTER TABLE posts RENAME COLUMN total_comments TO hidden_away',
@@ -403,6 +454,35 @@ d('PostService (integration)', () => {
         );
       }
     });
+  });
+
+  it('attaches tips stored before their post at boot', async () => {
+    const tips = db.dataSource.getRepository(Tip);
+    await db.dataSource.query(
+      'INSERT INTO accounts (address) VALUES ($1), ($2)',
+      [AUTHOR, 'ak_other'],
+    );
+    const tip = (tx_hash: string, receiver: string, type: string) => ({
+      tx_hash,
+      type,
+      amount: '1',
+      sender: { address: 'ak_other' },
+      receiver: { address: receiver },
+    });
+    await tips.save([
+      tip('th_for_post', AUTHOR, 'TIP_POST:1_v3'),
+      tip('th_for_missing_post', AUTHOR, 'TIP_POST:2_v3'),
+      tip('th_for_profile', AUTHOR, 'TIP_PROFILE'),
+      tip('th_not_to_author', 'ak_other', 'TIP_POST:1_v3'),
+    ]);
+    serve([postTx(1, 'hello')]);
+
+    await service.sync();
+
+    const attached = await tips.find({
+      where: { post: { id: '1_v3' } },
+    });
+    expect(attached.map(({ tx_hash }) => tx_hash)).toEqual(['th_for_post']);
   });
 
   describe('a transaction handed over directly', () => {

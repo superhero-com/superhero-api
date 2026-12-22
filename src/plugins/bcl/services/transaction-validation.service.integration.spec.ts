@@ -61,7 +61,7 @@ function call({
     block_height: 900_000,
     micro_time: String(Date.UTC(2026, 0, 1)),
     raw: {
-      return_type: returnType,
+      returnType,
       arguments: args.map((value) => ({ type: 'contract', value })),
       return: { type: 'tuple', value: returned.map((value) => ({ value })) },
       log: [],
@@ -193,7 +193,39 @@ d('BCL trade gate (integration)', () => {
     });
   });
 
+  it('finds the sale in the first argument when the call names no contract', async () => {
+    const tx = call({
+      hash: 'th_no_contract',
+      fn: BCL_FUNCTIONS.buy,
+      contract: undefined,
+      args: [SALE],
+    });
+
+    await expect(validation.validateTransaction(tx)).resolves.toEqual({
+      isValid: true,
+      saleAddress: SALE,
+    });
+    tx.raw.arguments = [{ type: 'int', value: 5 }];
+    await expect(validation.validateTransaction(tx)).resolves.toEqual({
+      isValid: false,
+      saleAddress: null,
+    });
+  });
+
   describe('turns away forged or failed calls', () => {
+    it('a create_community that returned no sale', async () => {
+      await expect(
+        validation.validateTransaction(
+          call({
+            hash: 'th_no_sale',
+            fn: BCL_FUNCTIONS.create_community,
+            contract: FACTORY,
+            returned: ['ct_dao'],
+          }),
+        ),
+      ).resolves.toEqual({ isValid: false, saleAddress: null });
+    });
+
     it.each([BCL_FUNCTIONS.buy, BCL_FUNCTIONS.sell])(
       'a %s on a look-alike contract, even when it names the real sale',
       async (fn) => {

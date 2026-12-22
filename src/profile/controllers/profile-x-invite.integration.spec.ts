@@ -12,12 +12,22 @@ import { ProfileXInviteChallenge } from '../entities/profile-x-invite-challenge.
 import { ProfileXInviteCredit } from '../entities/profile-x-invite-credit.entity';
 import { ProfileXInviteMilestoneReward } from '../entities/profile-x-invite-milestone-reward.entity';
 import { ProfileXInvite } from '../entities/profile-x-invite.entity';
-import { PROFILE_X_INVITE_CHALLENGE_TTL_SECONDS } from '../profile.constants';
+import {
+  PROFILE_X_INVITE_CHALLENGE_TTL_SECONDS,
+  PROFILE_X_INVITE_MILESTONE_THRESHOLD,
+} from '../profile.constants';
 import { ProfileReadService } from '../services/profile-read.service';
 import { ProfileSpendQueueService } from '../services/profile-spend-queue.service';
 import { ProfileXInviteService } from '../services/profile-x-invite.service';
 import { ProfileXPostingRewardService } from '../services/profile-x-posting-reward.service';
 import { ProfileController } from './profile.controller';
+
+// Fixed here, whatever the local .env says.
+jest.mock('../profile.constants', () => ({
+  ...jest.requireActual('../profile.constants'),
+  PROFILE_REWARDS_DISABLED: true,
+  PROFILE_X_INVITE_LINK_BASE_URL: 'https://superhero.test/join/',
+}));
 
 /**
  * The invite routes over HTTP, as a wallet uses them: ask for a challenge,
@@ -160,7 +170,8 @@ d('X invites over HTTP (integration)', () => {
   beforeEach(async () => {
     jest.restoreAllMocks();
     await db.dataSource.query(
-      'TRUNCATE profile_x_invites, profile_x_invite_challenges',
+      `TRUNCATE profile_x_invites, profile_x_invite_challenges,
+         profile_x_invite_credits, profile_x_invite_milestone_rewards`,
     );
     [alice, bob, carol, mallory] = [1, 2, 3, 4].map(() =>
       MemoryAccount.generate(),
@@ -179,6 +190,44 @@ d('X invites over HTTP (integration)', () => {
           invitee_address: null,
           status: 'active',
         }),
+      ]);
+    });
+
+    it('gives a link that carries the code', async () => {
+      const proof = await prove(await challenge(alice, 'create'), alice);
+
+      const { body } = await submitCreate(alice, proof).expect(201);
+
+      expect(body.invite_link).toBe(
+        `https://superhero.test/join?xInvite=${body.code}`,
+      );
+    });
+
+    it('gives another code when someone takes the first one meanwhile', async () => {
+      const save = Repository.prototype.save;
+      let taken: string;
+      jest
+        .spyOn(Repository.prototype, 'save')
+        .mockImplementation(async function (this: Repository<any>, ...args) {
+          const { code } = args[0] as ProfileXInvite;
+          if (code && !taken) {
+            taken = code;
+            await this.insert({ inviter_address: bob.address, code });
+          }
+          return save.apply(this, args);
+        } as typeof save);
+
+      const code = await createInvite(alice);
+
+      expect(code).not.toBe(taken);
+      expect(
+        (await invites()).map((invite) => [
+          invite.code,
+          invite.inviter_address,
+        ]),
+      ).toEqual([
+        [taken, bob.address],
+        [code, alice.address],
       ]);
     });
 
@@ -414,9 +463,40 @@ d('X invites over HTTP (integration)', () => {
     });
   });
 
-  it('reports progress for an inviter without credits while rewards are off', async () => {
+  it('reports the credits and reward an inviter has', async () => {
+    await db.dataSource.getRepository(ProfileXInviteCredit).insert(
+      [bob, carol].map((friend) => ({
+        inviter_address: alice.address,
+        invitee_address: friend.address,
+        invite_code: 'abcdefabcdef',
+      })),
+    );
+    await db.dataSource.getRepository(ProfileXInviteMilestoneReward).insert({
+      inviter_address: alice.address,
+      threshold: PROFILE_X_INVITE_MILESTONE_THRESHOLD,
+      status: 'paid',
+      tx_hash: 'th_reward',
+    });
+
+    const { body } = await api()
+      .get(`/api/profile/${alice.address}/x-invite-progress`)
+      .expect(200);
+
+    expect(body).toEqual({
+      inviter_address: alice.address,
+      verified_friends_count: 2,
+      goal: PROFILE_X_INVITE_MILESTONE_THRESHOLD,
+      remaining_to_goal: PROFILE_X_INVITE_MILESTONE_THRESHOLD - 2,
+      milestone_reward_status: 'paid',
+      milestone_reward_tx_hash: 'th_reward',
+    });
+  });
+
+  it('gives an inviter no credit for a verified friend while rewards are off', async () => {
     const code = await createInvite(alice);
     await expectReply(bind(code, bob), 201);
+
+    await app.get(ProfileXInviteService).processInviteeXVerified(bob.address);
 
     await api()
       .get(`/api/profile/${alice.address}/x-invite-progress`)

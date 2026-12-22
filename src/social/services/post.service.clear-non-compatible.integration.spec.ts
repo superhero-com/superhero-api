@@ -43,7 +43,6 @@ d('PostService.clearNonCompatibleData (integration)', () => {
     } as any);
     const [current, six, seven] = await new TopicManagementService(
       topics,
-      posts,
     ).createOrGetTopics(['current', 'six', 'seven']);
 
     const postData = (returnValue: number, postTopics: Topic[]) =>

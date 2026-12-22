@@ -7,6 +7,7 @@ import { Post } from '@/social/entities/post.entity';
 import { Topic } from '@/social/entities/topic.entity';
 import { detectPostLanguage } from '@/social/utils/post-language.util';
 import { refreshThreadCommentCounts } from '@/social/utils/thread-comment-counts.util';
+import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import {
   IPostContract,
@@ -47,6 +48,9 @@ export class PostPersistenceService {
    * retries) so callers don't have to re-query the parent for things like
    * the author address. Callers using it as a boolean (`if (!validateParentPost…)`)
    * still work via JS truthiness.
+   *
+   * Throws when the lookup itself keeps failing: `null` would store the reply
+   * as a post of its own instead of having it retried.
    */
   async validateParentPost(
     parentPostId: string,
@@ -85,7 +89,7 @@ export class PostPersistenceService {
         });
 
         if (attempt === maxRetries) {
-          return null;
+          throw error;
         }
 
         // Apply exponential backoff delay before retrying on errors
@@ -125,6 +129,11 @@ export class PostPersistenceService {
       return { success: false, error: 'Invalid comment information' };
     }
 
+    // Its own id is in the chain data, but a post can't answer itself.
+    if (postTypeInfo.parentPostId === existingPost.id) {
+      return { success: false, error: 'Post names itself as its parent' };
+    }
+
     // Check if parent post exists. The loaded entity is reused below to
     // avoid a second findOne for the author address.
     const parentPost = await this.validateParentPost(postTypeInfo.parentPostId);
@@ -140,40 +149,28 @@ export class PostPersistenceService {
       };
     }
 
-    try {
-      // Update existing post to be a comment
-      await this.postRepository.update(existingPost.id, {
-        post_id: postTypeInfo.parentPostId,
-      });
+    // Update existing post to be a comment
+    await this.postRepository.update(existingPost.id, {
+      post_id: postTypeInfo.parentPostId,
+    });
 
-      // Update comment count for parent post
-      await this.updatePostCommentCount(postTypeInfo.parentPostId);
+    // Update comment count for parent post
+    await this.updatePostCommentCount(postTypeInfo.parentPostId);
 
-      this.logger.log('Successfully updated existing post as comment', {
-        txHash,
-        postId: existingPost.id,
-        parentPostId: postTypeInfo.parentPostId,
-      });
+    this.logger.log('Successfully updated existing post as comment', {
+      txHash,
+      postId: existingPost.id,
+      parentPostId: postTypeInfo.parentPostId,
+    });
 
-      this.emitCommentCreatedEvent(
-        parentPost,
-        existingPost,
-        txHash,
-        syncDirection,
-      );
+    this.emitCommentCreatedEvent(
+      parentPost,
+      existingPost,
+      txHash,
+      syncDirection,
+    );
 
-      return { success: true, parentPostExists: true };
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      this.logger.error('Failed to process existing post as comment', {
-        txHash,
-        postId: existingPost.id,
-        parentPostId: postTypeInfo.parentPostId,
-        error: errorMessage,
-      });
-      return { success: false, error: errorMessage };
-    }
+    return { success: true, parentPostExists: true };
   }
 
   /**
@@ -290,6 +287,22 @@ export class PostPersistenceService {
         error: errorMessage,
       });
       // Don't throw - comment count update failure shouldn't break the main flow
+    }
+  }
+
+  /**
+   * Attaches the tips indexed before this post
+   */
+  async linkEarlyTips(postId: string): Promise<void> {
+    try {
+      await linkTipsToPosts(this.postRepository.manager, postId);
+    } catch (error) {
+      // The post is already stored; replaying a tip attaches it, and so does
+      // the next boot.
+      this.logger.error('Failed to attach tips to post', {
+        postId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 

@@ -66,10 +66,8 @@ export class Post {
   })
   token_mentions: string[];
 
-  @ManyToMany(() => Topic, (topic) => topic.posts, {
-    cascade: true,
-    eager: false,
-  })
+  // No cascade: it would save the topics too, with the counts they had when read.
+  @ManyToMany(() => Topic, (topic) => topic.posts)
   @JoinTable({
     name: 'post_topics',
     joinColumn: {

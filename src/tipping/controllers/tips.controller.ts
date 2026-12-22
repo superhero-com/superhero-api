@@ -116,7 +116,8 @@ export class TipsController {
     } else {
       query.orderBy(`tip.${orderBy}`, orderDirection);
     }
-    // query.select('*');
+    // Without a unique last key, equal rows can repeat or go missing across pages.
+    query.addOrderBy('tip.tx_hash', orderDirection);
 
     return paginate(query, { page, limit });
   }

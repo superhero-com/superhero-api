@@ -5,11 +5,11 @@ import { Invitation } from '../entities/invitation.entity';
 
 export type BclAffiliationTreeAddressStats = {
   address: string;
-  total_invitation_count: number; // registered as inviter
+  total_invitation_count: number; // registered as inviter, open or not
   total_claimed_invitation_count: number; // redeemed as inviter
   total_revoked_invitation_count: number; // revoked as inviter
-  total_pending_invitation_count: number; // registered - redeemed - revoked as inviter
-  total_amount_ae: number; // sum(amount) as inviter
+  total_pending_invitation_count: number; // still open as inviter
+  total_amount_ae: number; // claimed amount as inviter
   total_received_invitation_count: number; // registered as invitee
 };
 
@@ -38,134 +38,97 @@ export class BclAffiliationTreeService {
       total_amount_ae: number;
     };
   }> {
-    const registered = await this.invitationRepo
-      .createQueryBuilder('r')
-      .select([
-        'r.sender_address AS inviter',
-        'r.invitee_address AS invitee',
-        'r.amount AS amount',
-      ])
-      .where('r.sender_address IS NOT NULL')
-      .andWhere('r.invitee_address IS NOT NULL')
-      .getRawMany<{
-        inviter: string;
-        invitee: string;
-        amount: string | null;
-      }>();
-
-    // Counts per inviter/invitee
-    const inviterRegisteredCount = new Map<string, number>();
-    const inviterAmount = new Map<string, number>();
-    const inviteeReceivedCount = new Map<string, number>();
-    const inviterInvitees = new Map<string, Set<string>>();
-
-    let total_amount_ae = 0;
-    for (const row of registered) {
-      const inviter = row.inviter;
-      const invitee = row.invitee;
-      const amount = Number(row.amount ?? 0) || 0;
-
-      inviterRegisteredCount.set(
-        inviter,
-        (inviterRegisteredCount.get(inviter) ?? 0) + 1,
-      );
-      inviterAmount.set(inviter, (inviterAmount.get(inviter) ?? 0) + amount);
-      inviteeReceivedCount.set(
-        invitee,
-        (inviteeReceivedCount.get(invitee) ?? 0) + 1,
-      );
-      total_amount_ae += amount;
-
-      const set = inviterInvitees.get(inviter) ?? new Set<string>();
-      set.add(invitee);
-      inviterInvitees.set(inviter, set);
-    }
-
-    const [redeemedByInviter, revokedByInviter] = await Promise.all([
+    const [inviters, claimed] = await Promise.all([
       this.invitationRepo
-        .createQueryBuilder('x')
-        .select('x.sender_address', 'inviter')
-        .addSelect('COUNT(*)::int', 'count')
-        .where('x.status = :status', { status: 'claimed' })
-        .andWhere('x.sender_address IS NOT NULL')
-        .groupBy('x.sender_address')
-        .getRawMany<{ inviter: string; count: number }>(),
+        .createQueryBuilder('i')
+        .select('i.sender_address', 'address')
+        .addSelect('COUNT(*)::int', 'registered')
+        .addSelect(
+          `COUNT(*) FILTER (WHERE i.status = 'claimed')::int`,
+          'redeemed',
+        )
+        .addSelect(
+          `COUNT(*) FILTER (WHERE i.status = 'revoked')::int`,
+          'revoked',
+        )
+        .addSelect(
+          `COUNT(*) FILTER (WHERE i.status = 'pending')::int`,
+          'pending',
+        )
+        .groupBy('i.sender_address')
+        .getRawMany<{
+          address: string;
+          registered: number;
+          redeemed: number;
+          revoked: number;
+          pending: number;
+        }>(),
+      // An invitation has no invitee until it is claimed.
       this.invitationRepo
-        .createQueryBuilder('x')
-        .select('x.sender_address', 'inviter')
-        .addSelect('COUNT(*)::int', 'count')
-        .where('x.status = :status', { status: 'revoked' })
-        .andWhere('x.sender_address IS NOT NULL')
-        .groupBy('x.sender_address')
-        .getRawMany<{ inviter: string; count: number }>(),
+        .createQueryBuilder('i')
+        .select([
+          'i.sender_address AS inviter',
+          'i.invitee_address AS invitee',
+          'i.amount AS amount',
+        ])
+        .where('i.invitee_address IS NOT NULL')
+        .getRawMany<{
+          inviter: string;
+          invitee: string;
+          amount: string | null;
+        }>(),
     ]);
 
-    const redeemedCount = new Map(
-      redeemedByInviter.map((r) => [r.inviter, Number(r.count || 0)]),
-    );
-    const revokedCount = new Map(
-      revokedByInviter.map((r) => [r.inviter, Number(r.count || 0)]),
-    );
-
-    const uniqueInviters = new Set(inviterRegisteredCount.keys());
-    const uniqueInvitees = new Set(inviteeReceivedCount.keys());
-
-    const items: BclAffiliationTreeInviterNode[] = [];
-
-    for (const inviter of uniqueInviters) {
-      const registered_count = inviterRegisteredCount.get(inviter) ?? 0;
-      const redeemed_count = redeemedCount.get(inviter) ?? 0;
-      const revoked_count = revokedCount.get(inviter) ?? 0;
-      const pending_count = registered_count - redeemed_count - revoked_count;
-      const amount = inviterAmount.get(inviter) ?? 0;
-
-      const invitees = Array.from(inviterInvitees.get(inviter) ?? []).map(
-        (addr) => {
-          return {
-            address: addr,
-            total_invitation_count: 0,
-            total_claimed_invitation_count: 0,
-            total_revoked_invitation_count: 0,
-            total_pending_invitation_count: 0,
-            total_amount_ae: 0,
-            total_received_invitation_count:
-              inviteeReceivedCount.get(addr) ?? 0,
-          } satisfies BclAffiliationTreeAddressStats;
-        },
+    const countsOf = new Map(inviters.map((row) => [row.address, row]));
+    const amountOf = new Map<string, number>();
+    const receivedBy = new Map<string, number>();
+    const inviteesOf = new Map<string, Set<string>>();
+    for (const { inviter, invitee, amount } of claimed) {
+      amountOf.set(
+        inviter,
+        (amountOf.get(inviter) ?? 0) + (Number(amount) || 0),
       );
-
-      items.push({
-        sender_address: inviter,
-        sender: {
-          address: inviter,
-          total_invitation_count: registered_count,
-          total_claimed_invitation_count: redeemed_count,
-          total_revoked_invitation_count: revoked_count,
-          total_pending_invitation_count: pending_count,
-          total_amount_ae: amount,
-          total_received_invitation_count:
-            inviteeReceivedCount.get(inviter) ?? 0,
-        },
-        invitees,
-        amount,
-      });
+      receivedBy.set(invitee, (receivedBy.get(invitee) ?? 0) + 1);
+      inviteesOf.set(
+        inviter,
+        (inviteesOf.get(inviter) ?? new Set<string>()).add(invitee),
+      );
     }
 
+    // The page keeps one card per address, so an invitee who also invites
+    // needs the same numbers in both places.
+    const statsOf = (address: string): BclAffiliationTreeAddressStats => {
+      const counts = countsOf.get(address);
+      return {
+        address,
+        total_invitation_count: counts?.registered ?? 0,
+        total_claimed_invitation_count: counts?.redeemed ?? 0,
+        total_revoked_invitation_count: counts?.revoked ?? 0,
+        total_pending_invitation_count: counts?.pending ?? 0,
+        total_amount_ae: amountOf.get(address) ?? 0,
+        total_received_invitation_count: receivedBy.get(address) ?? 0,
+      };
+    };
+    const total = (count: 'registered' | 'redeemed' | 'revoked') =>
+      inviters.reduce((sum, row) => sum + row[count], 0);
+
     return {
-      items,
+      items: inviters.map(({ address }) => ({
+        sender_address: address,
+        sender: statsOf(address),
+        invitees: Array.from(inviteesOf.get(address) ?? [], statsOf),
+        amount: amountOf.get(address) ?? 0,
+      })),
       meta: {
-        unique_inviters: uniqueInviters.size,
-        unique_invitees: uniqueInvitees.size,
-        total_registered: registered.length,
-        total_redeemed: redeemedByInviter.reduce(
-          (a, r) => a + Number(r.count || 0),
+        unique_inviters: inviters.length,
+        unique_invitees: receivedBy.size,
+        total_registered: total('registered'),
+        total_redeemed: total('redeemed'),
+        total_revoked: total('revoked'),
+        total_amount_ae: Array.from(amountOf.values()).reduce(
+          (sum, amount) => sum + amount,
           0,
         ),
-        total_revoked: revokedByInviter.reduce(
-          (a, r) => a + Number(r.count || 0),
-          0,
-        ),
-        total_amount_ae,
       },
     };
   }

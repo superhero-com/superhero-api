@@ -481,9 +481,6 @@ export class BclAffiliationAnalyticsService {
       revoked: revokedByDay,
       amount_ae_registered: amountByDay,
     });
-    const total_outstanding =
-      totals.total_registered - totals.total_redeemed - totals.total_revoked;
-
     const avg_amount_ae_per_registered =
       totals.total_registered > 0
         ? amountTotals.total_amount_ae_registered / totals.total_registered
@@ -508,7 +505,6 @@ export class BclAffiliationAnalyticsService {
       series,
       summary: {
         ...totals,
-        total_outstanding,
         ...uniques,
         ...amountTotals,
         avg_amount_ae_per_registered,
@@ -919,6 +915,10 @@ export class BclAffiliationAnalyticsService {
         `COALESCE(SUM(NULLIF(r.amount, '')::numeric), 0)::float`,
         'total_amount_ae',
       )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE r.status = 'pending')::int`,
+        'pending_count',
+      )
       .where('r.created_at >= :startDate', { startDate })
       .andWhere('r.created_at < :endDate', { endDate })
       .andWhere('r.sender_address IS NOT NULL')
@@ -929,7 +929,7 @@ export class BclAffiliationAnalyticsService {
       .getRawMany<
         Pick<
           BclAffiliationTopInviter,
-          'inviter' | 'registered_count' | 'total_amount_ae'
+          'inviter' | 'registered_count' | 'total_amount_ae' | 'pending_count'
         >
       >();
 
@@ -975,10 +975,6 @@ export class BclAffiliationAnalyticsService {
         ...r,
         redeemed_count: redeemedByInviter.get(r.inviter) ?? 0,
         revoked_count: revokedByInviter.get(r.inviter) ?? 0,
-        pending_count:
-          Number(r.registered_count || 0) -
-          (redeemedByInviter.get(r.inviter) ?? 0) -
-          (revokedByInviter.get(r.inviter) ?? 0),
       })),
       queryMs,
     };
@@ -1032,9 +1028,15 @@ export class BclAffiliationAnalyticsService {
       this.invitationRepo
         .createQueryBuilder('r')
         .select('COUNT(*)::int', 'count')
+        // Not registered − redeemed − revoked: those two also count
+        // invitations registered before the range, and could exceed it.
+        .addSelect(
+          `COUNT(*) FILTER (WHERE r.status = 'pending')::int`,
+          'outstanding',
+        )
         .where('r.created_at >= :startDate', { startDate })
         .andWhere('r.created_at < :endDate', { endDate })
-        .getRawOne<{ count: number }>(),
+        .getRawOne<{ count: number; outstanding: number }>(),
       this.invitationRepo
         .createQueryBuilder('r')
         .select('COUNT(*)::int', 'count')
@@ -1055,6 +1057,7 @@ export class BclAffiliationAnalyticsService {
       total_registered: Number(registered?.count || 0),
       total_redeemed: Number(redeemed?.count || 0),
       total_revoked: Number(revoked?.count || 0),
+      total_outstanding: Number(registered?.outstanding || 0),
     };
   }
 
