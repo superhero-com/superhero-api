@@ -8,6 +8,8 @@ describe('TokenService (bcl plugin)', () => {
     const queryBuilder = {
       where: jest.fn().mockReturnThis(),
       orWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       getOne: jest.fn(),
     };
     const tokensRepository = {
@@ -59,6 +61,8 @@ describe('TokenService (bcl plugin)', () => {
       const managerQueryBuilder = {
         where: jest.fn().mockReturnThis(),
         orWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
         getOne: jest
           .fn()
           .mockResolvedValue({ sale_address: 'ct_sale' } as Token),

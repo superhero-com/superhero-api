@@ -231,7 +231,18 @@ export class ProfileXInviteService {
       invite.invitee_address = params.inviteeAddress;
       invite.status = 'bound';
       invite.bound_at = new Date();
-      await inviteRepo.save(invite);
+      try {
+        await inviteRepo.save(invite);
+      } catch (error) {
+        // The lookup above can't see a concurrent bind of this invitee to
+        // another code; the unique index catches it.
+        if (this.isUniqueViolationOn(error, 'invitee_address')) {
+          throw new BadRequestException(
+            'Invitee already bound to another invite',
+          );
+        }
+        throw error;
+      }
 
       return {
         code: invite.code,
@@ -492,6 +503,14 @@ export class ProfileXInviteService {
       throw new BadRequestException('Invalid invite code format');
     }
     return normalized;
+  }
+
+  private isUniqueViolationOn(error: unknown, column: string): boolean {
+    const driverError = (error as any)?.driverError || error;
+    return (
+      String(driverError?.code || '') === '23505' &&
+      String(driverError?.detail || '').includes(`(${column})`)
+    );
   }
 
   private isInviteCodeUniqueConstraintError(error: unknown): boolean {

@@ -4,6 +4,7 @@ import BigNumber from 'bignumber.js';
 import { DataSource } from 'typeorm';
 import { BCL_FUNCTIONS, CURRENCIES } from '@/configs';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
+import { TokenService } from '@/plugins/bcl/services/token.service';
 import { TokenHolderService } from '@/plugins/bcl/services/token-holder.service';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import tgrConfig from '@/token-gated-rooms/config/tgr.config';
@@ -149,6 +150,246 @@ d('TokensService.createTokenFromRawTransaction (integration)', () => {
       symbol: 'BLA',
       address: 'ct_aex9',
       holders_count: 5,
+    });
+  });
+});
+
+// Factory names are unique per collection only, and "-" is valid in every
+// mainnet collection.
+d('TokensService same-name tokens across collections (integration)', () => {
+  let db: IsolatedDb;
+  let ds: DataSource;
+  let service: TokensService;
+  let bclPlugin: TokenService;
+
+  const createTx = (
+    collection: string,
+    sale: string,
+    microTime = 1793759698409,
+  ) => ({
+    hash: `th_${sale}`,
+    micro_time: microTime,
+    tx: {
+      type: 'ContractCallTx',
+      contract_id: FACTORY,
+      caller_id: 'ak_creator',
+      function: 'create_community',
+      return_type: 'ok',
+      arguments: [{ value: collection }, { value: '-' }],
+      return: { value: [{ value: `ct_dao_${sale}` }, { value: sale }] },
+    },
+  });
+  const sales = async () =>
+    (
+      await ds.getRepository(Token).find({
+        order: { sale_address: 'ASC' },
+        select: { sale_address: true },
+      })
+    ).map((token) => token.sale_address);
+
+  /** createToken, with the chain reads it makes answered for `sale`. */
+  const createFromChain = (collection: string, sale: string) => {
+    jest.spyOn(service, 'getTokenContractsBySaleAddress').mockResolvedValue({
+      instance: {
+        metaInfo: async () => ({ token: { name: '-', symbol: '-' } }),
+      },
+    } as any);
+    jest
+      .spyOn(service as any, 'findFactoryCreateTx')
+      .mockResolvedValue(createTx(collection, sale));
+    jest.spyOn(service, 'syncTokenPrice').mockResolvedValue(undefined);
+    return service.createToken(sale as any, true);
+  };
+
+  /** The same create call as the BCL plugin reads it from the Tx table. */
+  const createFromPlugin = (collection: string, sale: string) => {
+    const { hash, micro_time, tx } = createTx(collection, sale);
+    return bclPlugin.createTokenFromRawTransaction({
+      hash,
+      micro_time: String(micro_time),
+      function: tx.function,
+      caller_id: tx.caller_id,
+      raw: tx,
+    } as unknown as Tx);
+  };
+
+  beforeAll(async () => {
+    db = await createIsolatedDatabase({ migrations: [], entities: [Token] });
+    ds = db.dataSource;
+    await ds.synchronize();
+    const factoryService = {
+      getCurrentFactory: async () => ({
+        address: FACTORY,
+        collections: { words: {}, chinese: {} },
+      }),
+    } as any;
+    service = new TokensService(
+      ds.getRepository(Token),
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      factoryService,
+      { add: jest.fn() } as any,
+      {} as any,
+      { mark: jest.fn().mockResolvedValue(1) } as any,
+    );
+    bclPlugin = new TokenService(
+      ds.getRepository(Token),
+      service,
+      factoryService,
+      {} as any,
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    if (db) await db.drop();
+  }, 60_000);
+
+  beforeEach(async () => {
+    jest.restoreAllMocks();
+    await ds.getRepository(Token).clear();
+  });
+
+  it('keeps the first token when another collection indexes the same name', async () => {
+    await service.createTokenFromRawTransaction(createTx('words', 'ct_words'));
+    await service.createTokenFromRawTransaction(
+      createTx('chinese', 'ct_chinese'),
+    );
+
+    expect(await sales()).toEqual(['ct_chinese', 'ct_words']);
+  });
+
+  it('replays each create onto its own row once both names exist', async () => {
+    await service.createTokenFromRawTransaction(createTx('words', 'ct_words'));
+    await service.createTokenFromRawTransaction(
+      createTx('chinese', 'ct_chinese'),
+    );
+    await ds
+      .getRepository(Token)
+      .update('ct_words', { address: 'ct_aex9_words', holders_count: 3 });
+
+    const replayed = await service.storeCreateTransaction(
+      createTx('words', 'ct_words'),
+    );
+
+    expect(replayed.token).toMatchObject({
+      sale_address: 'ct_words',
+      address: 'ct_aex9_words',
+      holders_count: 3,
+    });
+    expect(await sales()).toEqual(['ct_chinese', 'ct_words']);
+  });
+
+  it('still replaces a same-collection token left by a forked create', async () => {
+    await service.createTokenFromRawTransaction(createTx('words', 'ct_forked'));
+    await service.createTokenFromRawTransaction(createTx('words', 'ct_words'));
+
+    expect(await sales()).toEqual(['ct_words']);
+  });
+
+  it('keeps the first token when the indexer creates one from chain reads', async () => {
+    await createFromChain('words', 'ct_words');
+    await createFromChain('chinese', 'ct_chinese');
+
+    expect(await sales()).toEqual(['ct_chinese', 'ct_words']);
+    await expect(
+      ds.getRepository(Token).findOneBy({ sale_address: 'ct_chinese' }),
+    ).resolves.toMatchObject({ collection: 'chinese' });
+  });
+
+  it('still lets a chain-read create replace a same-collection or unplaced token', async () => {
+    await createFromChain('words', 'ct_forked');
+    await ds.getRepository(Token).insert({
+      sale_address: 'ct_unplaced',
+      name: '-',
+      symbol: '-',
+    });
+
+    await createFromChain('words', 'ct_words');
+
+    expect(await sales()).toEqual(['ct_words']);
+  });
+
+  it.each([
+    ['chain reads', () => createFromChain('chinese', 'ct_chinese')],
+    [
+      'the token sync',
+      () => service.storeCreateTransaction(createTx('chinese', 'ct_chinese')),
+    ],
+    ['the BCL plugin', () => createFromPlugin('chinese', 'ct_chinese')],
+  ])(
+    'keeps a half-created token through a same-name create by %s',
+    async (_label, createOther) => {
+      let inserted: () => void;
+      let resume: () => void;
+      const paused = new Promise<void>((resolve) => (inserted = resolve));
+      const resumed = new Promise<void>((resolve) => (resume = resolve));
+      // The first step after the insert.
+      jest.spyOn(service, 'markForRefresh').mockImplementationOnce(async () => {
+        inserted();
+        await resumed;
+      });
+
+      const first = createFromChain('words', 'ct_words');
+      await Promise.race([paused, first]);
+      expect(await sales()).toEqual(['ct_words']);
+      await createOther();
+      resume();
+
+      await expect(first).resolves.toMatchObject({
+        sale_address: 'ct_words',
+        collection: 'words',
+      });
+      expect(await sales()).toEqual(['ct_chinese', 'ct_words']);
+    },
+  );
+
+  describe.each([
+    ['lookupToken', (key: string) => service.lookupToken(key, true)],
+    ['the BCL plugin lookup', (key: string) => bclPlugin.findByAddress(key)],
+  ])('%s with a shared name', (_label, lookup) => {
+    const store = async (collection: string, sale: string, micro?: number) => {
+      await service.storeCreateTransaction(createTx(collection, sale, micro));
+      await ds
+        .getRepository(Token)
+        .update(sale, { address: sale.replace('ct_', 'ct_aex9_') });
+    };
+    const found = async (key: string) => (await lookup(key))?.sale_address;
+
+    it('keeps returning the oldest token after a holder count update', async () => {
+      await store('words', 'ct_words', 1793759698000);
+      await store('chinese', 'ct_chinese', 1793759699000);
+      expect(await found('-')).toBe('ct_words');
+
+      // Each update moves the row to the end of the table.
+      for (const sale of ['ct_words', 'ct_chinese']) {
+        await ds
+          .getRepository(Token)
+          .increment({ sale_address: sale }, 'holders_count', 1);
+        expect(await found('-')).toBe('ct_words');
+      }
+    });
+
+    it('settles equal creation times by sale address', async () => {
+      await store('words', 'ct_words');
+      await store('chinese', 'ct_chinese');
+
+      expect(await found('-')).toBe('ct_chinese');
+    });
+
+    it('returns each token by its own addresses', async () => {
+      await store('words', 'ct_words', 1793759698000);
+      await store('chinese', 'ct_chinese', 1793759699000);
+
+      for (const sale of ['ct_words', 'ct_chinese']) {
+        expect(await found(sale)).toBe(sale);
+        expect(await found(sale.replace('ct_', 'ct_aex9_'))).toBe(sale);
+      }
     });
   });
 });

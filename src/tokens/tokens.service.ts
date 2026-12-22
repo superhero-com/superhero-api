@@ -3,11 +3,13 @@ import { InjectRepository } from '@nestjs/typeorm';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
 import {
   EntityManager,
+  Equal,
   FindOptionsWhere,
   In,
   IsNull,
   MoreThan,
   Not,
+  Or,
   Raw,
   Repository,
   SelectQueryBuilder,
@@ -333,9 +335,21 @@ export class TokensService {
     return this.tokensRepository.findOneBy({ sale_address });
   }
 
-  async findByNameOrSymbol(name: string) {
-    return this.tokensRepository
-      .createQueryBuilder('token')
+  /** With `collection`, only that collection's token or one with none. */
+  async findByNameOrSymbol(name: string, collection?: string) {
+    const query = this.tokensRepository.createQueryBuilder('token');
+    if (collection !== undefined) {
+      return query
+        .where('(token.name = :name OR token.symbol = :name)', {
+          name: normalizeTokenSymbol(name),
+        })
+        .andWhere(
+          '(token.collection = :collection OR token.collection IS NULL)',
+          { collection },
+        )
+        .getOne();
+    }
+    return query
       .where('token.name = :name', { name: normalizeTokenSymbol(name) })
       .orWhere('token.symbol = :name', { name: normalizeTokenSymbol(name) })
       .getOne();
@@ -361,6 +375,9 @@ export class TokensService {
       .orWhere('token.symbol = :symbol', {
         symbol: normalizeTokenSymbol(address),
       })
+      // Collections can share a name; the oldest token keeps it.
+      .orderBy('token.created_at', 'ASC')
+      .addOrderBy('token.sale_address', 'ASC')
       .getOne();
 
     if (!token) {
@@ -542,13 +559,17 @@ export class TokensService {
     // The indexer creates most tokens through here, not the raw-tx creators.
     tokenData.dao_address = createTx.tx.return.value[0]?.value;
     tokenData.create_tx_hash = createTx.hash;
+    // Without it, the row clashes with a same-name token of any collection.
+    tokenData.collection = createTx.tx.arguments?.[0]?.value;
 
-    // prevent duplicate tokens by symbol
+    // prevent duplicate tokens by symbol, within the collection only (see
+    // storeCreateTransaction)
     if (tokenData?.symbol) {
       await this.tokensRepository.delete({
         symbol: tokenData.symbol,
         name: tokenData.name,
         sale_address: Not(saleAddress),
+        collection: Or(Equal(tokenData.collection), IsNull()),
       });
     }
 
@@ -1310,7 +1331,12 @@ export class TokensService {
     const saleAddress = tx?.return?.value[1]?.value;
 
     const tokenName = tx?.arguments?.[1]?.value;
-    let tokenExists = await this.findByNameOrSymbol(tokenName);
+    // Names are unique per collection only, and "-" is valid in every one: a
+    // same-name token elsewhere is another token, not a stale one to replace.
+    let tokenExists = await this.findByNameOrSymbol(
+      tokenName,
+      tx.arguments[0].value,
+    );
 
     if (
       !!tokenExists?.sale_address &&
