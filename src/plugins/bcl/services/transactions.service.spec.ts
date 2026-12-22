@@ -69,7 +69,8 @@ describe('TransactionsService', () => {
         await read(contract(), {
           function: 'buy',
           raw: {
-            amount: '2547054049927760635758',
+            // What the buyer sent. The contract returned 76.41 AE of it.
+            amount: '2623465671425593454831',
             arguments: [{ type: 'int', value: '11962663847953000000000000' }],
             log: MAINNET_BUY_LOG,
           },
@@ -89,7 +90,7 @@ describe('TransactionsService', () => {
         await read(contract(), {
           function: 'create_community',
           raw: {
-            amount: ae('20.4'),
+            amount: ae('21'),
             arguments: [
               { type: 'string', value: 'WORDS-ak_owner' },
               { type: 'string', value: 'CUL' },
@@ -162,7 +163,7 @@ describe('TransactionsService', () => {
         await read(contract(), {
           function: 'buy',
           raw: {
-            amount: ae('0.5'),
+            amount: ae('0.6'),
             arguments: [{ type: 'int', value: ae('18') }],
             log,
           },
