@@ -338,16 +338,22 @@ d('PopularRankingService (integration)', () => {
     ]);
   });
 
-  it('shuffles close posts, but not for a reader with own weights', async () => {
+  it('shuffles close posts anew each day, but not for a reader with own weights', async () => {
     const reads = [89, 55, 34, 21, 13, 8, 5, 3];
     await addPosts(...reads.map((count) => ({ id: `p${count}` })));
     for (const count of reads) await read(`p${count}`, count);
     const byReads = reads.map((count) => `p${count}`);
 
-    const { ids } = await page();
-    expect(ids).not.toEqual(byReads);
-    expect([...ids].sort()).toEqual([...byReads].sort());
-    expect(await ranked()).toEqual(byReads);
+    const orders = new Set<string>();
+    for (let day = 0; day < 5; day++) {
+      const { ids } = await page();
+      expect([...ids].sort()).toEqual([...byReads].sort());
+      expect(await ranked()).toEqual(byReads);
+      orders.add(ids.join());
+      wait(DAY * HOUR);
+    }
+    expect(orders.size).toBe(5);
+    expect(orders).not.toContain(byReads.join());
   });
 
   // Asking for weights ranks on the spot, the default feed serves a stored
