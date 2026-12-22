@@ -27,7 +27,7 @@ d('Token price history API (integration)', () => {
   const get = async (path: string) =>
     (await request(app.getHttpServer()).get(`/tokens${path}`).expect(200)).body;
 
-  const trade = (at: number, ae: string, usd = ae) =>
+  const trade = (at: number, ae: string, usd: string | null = ae) =>
     db.dataSource.getRepository(Transaction).insert({
       tx_hash: `th_${++trades}`,
       sale_address: 'ct_sale',
@@ -39,7 +39,7 @@ d('Token price history API (integration)', () => {
       amount: {} as any,
       unit_price: {} as any,
       buy_price: { ae, usd } as any,
-      market_cap: { ae: `${ae}00`, usd: `${usd}00` } as any,
+      market_cap: { ae: `${ae}00`, usd: usd && `${usd}00` } as any,
       created_at: new Date(at),
     });
 
@@ -185,6 +185,52 @@ d('Token price history API (integration)', () => {
 
       expect(rows).toHaveLength(3_000);
     });
+
+    it('orders high and low by value', async () => {
+      // 10 sorts before 9 as text.
+      await trade(START + 2 * HOUR + 1, '9');
+      await trade(START + 2 * HOUR + 2, '10');
+
+      const [, , candle] = await candles();
+
+      expect(candle.quote).toMatchObject({ high: '10', low: '9' });
+    });
+
+    it('tells prices one aetto apart', async () => {
+      const prices = ['02', '03', '01'].map(
+        (end) => `1.0000000000000000${end}`,
+      );
+      for (const [index, price] of prices.entries()) {
+        await trade(START + 2 * HOUR + index, price);
+      }
+
+      const [, , candle] = await candles();
+
+      expect(candle.quote).toMatchObject({ high: prices[1], low: prices[2] });
+    });
+
+    it.each([0, 1])(
+      'leaves trade %i, without a rate, out of high and low',
+      async (unpriced) => {
+        const inUsd = ['20', '30', '10'];
+        inUsd.splice(unpriced, 0, null);
+        for (const [index, usd] of inUsd.entries()) {
+          await trade(START + 2 * HOUR + index, '1', usd);
+        }
+
+        const [, , candle] = await candles('convertTo=usd');
+
+        expect(candle).toMatchObject({
+          timeHigh: new Date(
+            START + 2 * HOUR + inUsd.indexOf('30'),
+          ).toISOString(),
+          timeLow: new Date(
+            START + 2 * HOUR + inUsd.indexOf('10'),
+          ).toISOString(),
+          quote: { high: '30', low: '10' },
+        });
+      },
+    );
   });
 
   it('GET /tokens/:address/history pages candles from the newest', async () => {

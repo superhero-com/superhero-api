@@ -391,16 +391,24 @@ export class TransactionHistoryService {
 
     let high = open;
     let low = open;
+    let highPrice: BigNumber | undefined;
+    let lowPrice: BigNumber | undefined;
     let volume = 0;
     let total_supply = new BigNumber(0);
     let market_cap = new BigNumber(0);
 
     intervalData.forEach((record) => {
-      if (record.buy_price[props.convertTo] > high.buy_price[props.convertTo]) {
-        high = record;
-      }
-      if (record.buy_price[props.convertTo] < low.buy_price[props.convertTo]) {
-        low = record;
+      const price = new BigNumber(record.buy_price[props.convertTo]);
+      // NaN when the trade has no rate for this currency.
+      if (!price.isNaN()) {
+        if (!highPrice || price.gt(highPrice)) {
+          high = record;
+          highPrice = price;
+        }
+        if (!lowPrice || price.lt(lowPrice)) {
+          low = record;
+          lowPrice = price;
+        }
       }
       volume += record.volume?.toNumber() ?? 0;
       total_supply = record.total_supply;
