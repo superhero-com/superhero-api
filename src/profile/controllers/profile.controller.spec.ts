@@ -1,174 +1,109 @@
+import { encode, Encoding } from '@aeternity/aepp-sdk';
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import request from 'supertest';
+import { Invitation } from '@/affiliation/entities/invitation.entity';
+import { ProfileReadService } from '../services/profile-read.service';
+import { ProfileXInviteService } from '../services/profile-x-invite.service';
+import { ProfileXPostingRewardService } from '../services/profile-x-posting-reward.service';
 import { ProfileController } from './profile.controller';
 
-describe('ProfileController', () => {
-  const validAddress1 = 'ak_2EZDUTjrzPUikzNereYcBHMYHXaLTn9F6SJJhw6kDEiP4F4Amo';
-  const validAddress2 = 'ak_2maNN7AsevCiv546m1TLrSxCFSDeVHif7S7pSsdPS2VXEbkbG';
+const account = (id: number) =>
+  encode(Buffer.alloc(32, id), Encoding.AccountAddress);
+const alice = account(1);
+const bob = account(2);
 
-  const getController = (overrides?: {
-    profileXInviteService?: any;
-    profileXPostingRewardService?: any;
-    invitationRepository?: any;
-  }) => {
-    const profileXInviteService =
-      overrides?.profileXInviteService || ({} as any);
-    const profileXPostingRewardService =
-      overrides?.profileXPostingRewardService || ({} as any);
-    const invitationRepository =
-      overrides?.invitationRepository ||
-      ({
-        count: jest.fn().mockResolvedValue(0),
-        createQueryBuilder: jest.fn().mockReturnValue({
-          select: jest.fn().mockReturnThis(),
-          where: jest.fn().mockReturnThis(),
-          getRawOne: jest.fn().mockResolvedValue({ total: '0' }),
-        }),
-      } as any);
-    const profileReadService = {
-      getProfilesByAddresses: jest.fn().mockResolvedValue([]),
-    } as any;
-    const controller = new ProfileController(
-      profileReadService,
-      profileXInviteService,
-      profileXPostingRewardService,
-      invitationRepository,
-    );
-    return { controller, profileReadService };
+// What the routes accept. What they answer: profile.controller.integration.spec.ts;
+// the invite routes: profile-x-invite.integration.spec.ts.
+describe('ProfileController requests', () => {
+  let app: INestApplication;
+  const profiles = {
+    getProfilesByAddresses: jest.fn(async (addresses: string[]) => addresses),
+    getProfileFeed: jest.fn(async (limit: number, offset: number) => ({
+      limit,
+      offset,
+    })),
   };
+  const get = (path: string) => request(app.getHttpServer()).get(path);
 
-  it('parses addresses query for batch endpoint', async () => {
-    const { controller, profileReadService } = getController();
-
-    await controller.getProfiles(`${validAddress1}, ${validAddress2}`);
-
-    expect(profileReadService.getProfilesByAddresses).toHaveBeenCalledWith([
-      validAddress1,
-      validAddress2,
-    ]);
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      controllers: [ProfileController],
+      providers: [
+        { provide: ProfileReadService, useValue: profiles },
+        { provide: ProfileXInviteService, useValue: {} },
+        { provide: ProfileXPostingRewardService, useValue: {} },
+        { provide: getRepositoryToken(Invitation), useValue: {} },
+      ],
+    }).compile();
+    app = module.createNestApplication({ logger: false });
+    await app.init();
   });
 
-  it('creates invite and returns generated link payload', async () => {
-    const profileXInviteService = {
-      createInvite: jest
-        .fn()
-        .mockResolvedValue({ code: 'abc', invite_link: 'abc' }),
-    } as any;
-    const { controller } = getController({ profileXInviteService });
+  afterAll(async () => {
+    await app?.close();
+  });
 
-    await controller.createXInvite({
-      inviter_address: 'ak_1',
-      challenge_nonce: 'a'.repeat(24),
-      challenge_expires_at: '123',
-      signature_hex: 'b'.repeat(128),
-    } as any);
+  describe('GET /profile?addresses=', () => {
+    it('takes a comma-separated list, ignoring blanks', async () => {
+      const { body } = await get(
+        `/profile?addresses=${alice},%20${bob}%20,,`,
+      ).expect(200);
 
-    expect(profileXInviteService.createInvite).toHaveBeenCalledWith({
-      inviterAddress: 'ak_1',
-      challengeNonce: 'a'.repeat(24),
-      challengeExpiresAt: 123,
-      signatureHex: 'b'.repeat(128),
+      expect(body).toEqual([alice, bob]);
+    });
+
+    it('takes no addresses at all', async () => {
+      expect((await get('/profile').expect(200)).body).toEqual([]);
+    });
+
+    it('takes up to 100 addresses', async () => {
+      const addresses = Array.from({ length: 101 }, (_, id) => account(id));
+
+      const { body } = await get(
+        `/profile?addresses=${addresses.slice(1)}`,
+      ).expect(200);
+      expect(body).toHaveLength(100);
+
+      const refused = await get(`/profile?addresses=${addresses}`).expect(400);
+      expect(refused.body.message).toBe(
+        'addresses must contain at most 100 entries',
+      );
+    });
+
+    it('names the address it refuses', async () => {
+      const { body } = await get(`/profile?addresses=${alice},ak_nope`).expect(
+        400,
+      );
+
+      expect(body.message).toBe(
+        'addresses contains invalid account address ak_nope',
+      );
     });
   });
 
-  it('binds invite with challenge proof payload', async () => {
-    const profileXInviteService = {
-      bindInvite: jest.fn().mockResolvedValue({ status: 'bound' }),
-    } as any;
-    const { controller } = getController({ profileXInviteService });
+  describe('GET /profile/feed', () => {
+    it.each([
+      ['', { limit: 20, offset: 0 }],
+      ['?limit=5&offset=10', { limit: 5, offset: 10 }],
+    ])('reads the page from "%s"', async (query, page) => {
+      expect((await get(`/profile/feed${query}`).expect(200)).body).toEqual(
+        page,
+      );
+    });
 
-    await controller.bindXInvite('abc123def456', {
-      invitee_address: 'ak_2',
-      challenge_nonce: 'c'.repeat(24),
-      challenge_expires_at: '456',
-      signature_hex: 'd'.repeat(128),
-    } as any);
-
-    expect(profileXInviteService.bindInvite).toHaveBeenCalledWith({
-      code: 'abc123def456',
-      inviteeAddress: 'ak_2',
-      challengeNonce: 'c'.repeat(24),
-      challengeExpiresAt: 456,
-      signatureHex: 'd'.repeat(128),
+    it('refuses a page that is not a number', async () => {
+      await get('/profile/feed?limit=all').expect(400);
+      await get('/profile/feed?offset=none').expect(400);
     });
   });
 
-  it('creates invite challenge', async () => {
-    const profileXInviteService = {
-      createChallenge: jest.fn().mockResolvedValue({ nonce: 'n' }),
-    } as any;
-    const { controller } = getController({ profileXInviteService });
-
-    await controller.createXInviteChallenge({
-      address: 'ak_2',
-      purpose: 'bind',
-      code: 'abc123def456',
-    } as any);
-
-    expect(profileXInviteService.createChallenge).toHaveBeenCalledWith({
-      address: 'ak_2',
-      purpose: 'bind',
-      code: 'abc123def456',
-    });
-  });
-
-  it('gets invite progress', async () => {
-    const profileXInviteService = {
-      getProgress: jest.fn().mockResolvedValue({ verified_friends_count: 1 }),
-    } as any;
-    const { controller } = getController({ profileXInviteService });
-
-    await controller.getXInviteProgress('ak_2');
-    expect(profileXInviteService.getProgress).toHaveBeenCalledWith('ak_2');
-  });
-
-  it('gets combined rewards progress', async () => {
-    const profileXInviteService = {
-      getProgress: jest.fn().mockResolvedValue({ verified_friends_count: 3 }),
-    } as any;
-    const profileXPostingRewardService = {
-      getRewardStatus: jest.fn().mockResolvedValue({ status: 'pending' }),
-    } as any;
-    const invitationRepository = {
-      count: jest
-        .fn()
-        .mockResolvedValueOnce(12)
-        .mockResolvedValueOnce(5)
-        .mockResolvedValueOnce(2)
-        .mockResolvedValueOnce(4)
-        .mockResolvedValueOnce(3),
-      createQueryBuilder: jest.fn().mockReturnValue({
-        select: jest.fn().mockReturnThis(),
-        where: jest.fn().mockReturnThis(),
-        getRawOne: jest.fn().mockResolvedValue({ total: '42.5' }),
-      }),
-    } as any;
-    const { controller } = getController({
-      profileXInviteService,
-      profileXPostingRewardService,
-      invitationRepository,
-    });
-
-    const result = await controller.getRewardsProgress('ak_2');
-    expect(profileXPostingRewardService.getRewardStatus).toHaveBeenCalledWith(
-      'ak_2',
-    );
-    expect(profileXInviteService.getProgress).toHaveBeenCalledWith('ak_2');
-    expect(result).toEqual({
-      address: 'ak_2',
-      x_posting_reward: { status: 'pending' },
-      x_invite_reward: { verified_friends_count: 3 },
-      affiliation: {
-        as_inviter: {
-          total_invitations: 12,
-          claimed_invitations: 5,
-          revoked_invitations: 2,
-          pending_invitations: 5,
-          total_amount_ae: 42.5,
-        },
-        as_invitee: {
-          total_received_invitations: 4,
-          claimed_received_invitations: 3,
-        },
-      },
-    });
-  });
+  it.each(['', '/rewards-progress', '/x-invite-progress'])(
+    'GET /profile/:address%s refuses anything but an account address',
+    async (route) => {
+      await get(`/profile/ak_nope${route}`).expect(400);
+      await get(`/profile/${alice.replace('ak_', 'ct_')}${route}`).expect(400);
+    },
+  );
 });

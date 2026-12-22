@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
@@ -61,10 +62,13 @@ d('Block sync without micro blocks (integration)', () => {
   let db: IsolatedDb;
   let processBatch: jest.Mock;
   let blockSync: BlockSyncService;
+  let isRelevant: (tx: Tx) => boolean;
+  let pageLimit: number | undefined;
 
   const config = {
     get: (key: string, fallback?: unknown) =>
-      key === 'mdw.middlewareUrl' ? MDW : fallback,
+      ({ 'mdw.middlewareUrl': MDW, 'mdw.pageLimit': pageLimit })[key] ??
+      fallback,
   };
   // The mock throws on these too, but a caller could swallow that error.
   const microBlockRequests = () =>
@@ -77,6 +81,7 @@ d('Block sync without micro blocks (integration)', () => {
     );
 
   beforeAll(async () => {
+    Logger.overrideLogger(false);
     db = await createIsolatedDatabase({
       entities: [KeyBlock, Tx, SyncState, PluginSyncState],
       migrations: [BaseSchema1718900000000],
@@ -112,13 +117,15 @@ d('Block sync without micro blocks (integration)', () => {
         next: '/v3/transactions?cursor=2',
       };
     });
+    isRelevant = () => true;
+    pageLimit = undefined;
     processBatch = jest.fn().mockResolvedValue(undefined);
     blockSync = new BlockSyncService(
       db.dataSource.getRepository(Tx),
       db.dataSource.getRepository(KeyBlock),
       config as any,
       {
-        filterRelevantTransactions: (txs: Tx[]) => txs,
+        filterRelevantTransactions: (txs: Tx[]) => txs.filter(isRelevant),
         processBatch,
       } as any,
     );
@@ -153,6 +160,122 @@ d('Block sync without micro blocks (integration)', () => {
       [expect.objectContaining({ hash: 'th_100' })],
       SyncDirectionEnum.Backward,
     );
+  });
+
+  describe('key blocks', () => {
+    it('are dated by the chain, with defaults for a missing nonce and pow', async () => {
+      (fetchJson as jest.Mock).mockResolvedValue({
+        data: [
+          { ...keyBlock(100), nonce: undefined, pow: undefined },
+          { ...keyBlock(101), nonce: 7 },
+        ],
+        next: null,
+      });
+
+      await blockSync.syncBlocks(100, 101);
+
+      const blocks = await db.dataSource
+        .getRepository(KeyBlock)
+        .find({ order: { height: 'ASC' } });
+      expect(
+        blocks.map(({ nonce, pow, created_at }) => [nonce, pow, created_at]),
+      ).toEqual([
+        ['0', [], new Date(1_700_000_000_100)],
+        ['7', [1, 2], new Date(1_700_000_000_101)],
+      ]);
+    });
+
+    it('are read from every page', async () => {
+      (fetchJson as jest.Mock)
+        .mockResolvedValueOnce({
+          data: [keyBlock(100)],
+          next: '/v3/key-blocks?cursor=101',
+        })
+        .mockResolvedValueOnce({ data: [keyBlock(101)], next: null });
+
+      await blockSync.syncBlocks(100, 101);
+
+      expect(fetchJson).toHaveBeenLastCalledWith(
+        `${MDW}/v3/key-blocks?cursor=101`,
+      );
+      expect(await db.dataSource.getRepository(KeyBlock).count()).toBe(2);
+    });
+  });
+
+  // The middleware rejects a page size above 100.
+  it.each([
+    [100, 100, 1],
+    [100, 199, 100],
+    [100, 900, 100],
+  ])(
+    'asks for blocks %i-%i in pages of %i and never more than 100 transactions',
+    async (from, to, blocksPerPage) => {
+      pageLimit = 1000;
+
+      await blockSync.syncBlockRange(from, to);
+
+      const [blocks, txs] = (fetchJson as jest.Mock).mock.calls.map(
+        ([url]) => new URL(url).searchParams,
+      );
+      expect(blocks.get('scope')).toBe(`gen:${from}-${to}`);
+      expect(blocks.get('limit')).toBe(String(blocksPerPage));
+      expect(txs.get('scope')).toBe(`gen:${from}-${to}`);
+      expect(txs.get('limit')).toBe('100');
+    },
+  );
+
+  describe('transactions', () => {
+    const page = (...data: unknown[]) =>
+      (fetchJson as jest.Mock).mockResolvedValue({ data, next: null });
+    const storedHashes = async () =>
+      (
+        await db.dataSource.query('SELECT hash FROM txs ORDER BY block_height')
+      ).map(({ hash }: { hash: string }) => hash);
+
+    it('no plugin wants are not stored, but still count as seen on chain', async () => {
+      // Validation deletes stored transactions that are missing from this map.
+      isRelevant = ({ hash }) => hash === 'th_101';
+      page(middlewareTx(100), middlewareTx(101));
+
+      await expect(blockSync.syncTransactions(100, 101, true)).resolves.toEqual(
+        new Map([
+          [100, ['th_100']],
+          [101, ['th_101']],
+        ]),
+      );
+
+      expect(await storedHashes()).toEqual(['th_101']);
+      expect(processBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('that send coins to their own sender are ignored', async () => {
+      const spend = (height: number, recipient: string) => ({
+        ...middlewareTx(height),
+        tx: { type: 'SpendTx', sender_id: 'ak_a', recipient_id: recipient },
+      });
+      page(spend(100, 'ak_a'), spend(101, 'ak_b'));
+
+      await expect(blockSync.syncTransactions(100, 101, true)).resolves.toEqual(
+        new Map([[101, ['th_101']]]),
+      );
+
+      expect(await storedHashes()).toEqual(['th_101']);
+    });
+
+    it('reach plugins with what plugins stored on them before', async () => {
+      page(middlewareTx(100));
+      await blockSync.syncTransactions(100, 100, true);
+      await db.dataSource.query(
+        `UPDATE txs SET logs = '{"bcl": 1}', data = '{"dex": 2}'`,
+      );
+      processBatch.mockClear();
+
+      await blockSync.syncTransactions(100, 100, true);
+
+      expect(processBatch.mock.calls[0][0]).toEqual([
+        expect.objectContaining({ logs: { bcl: 1 }, data: { dex: 2 } }),
+      ]);
+    });
   });
 
   describe('re-syncing stored rows', () => {
