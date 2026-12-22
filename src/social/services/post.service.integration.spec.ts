@@ -270,11 +270,14 @@ d('PostService (integration)', () => {
       expect(await threadOf(3)).toEqual(['2_v3', 0]);
     });
 
-    it('may name their parent without the contract version', async () => {
-      await pull([postTx(1, 'root'), postTx(2, 'reply', ['comment:1'])]);
+    it.each(['comment:1', 'comment: 1 ', 'comment: 1_v3 '])(
+      'find their parent when it is written as "%s"',
+      async (reference) => {
+        await pull([postTx(1, 'root'), postTx(2, 'reply', [reference])]);
 
-      expect(await threadOf(2)).toEqual(['1_v3', 0]);
-    });
+        expect(await threadOf(2)).toEqual(['1_v3', 0]);
+      },
+    );
 
     it('become plain posts when they name no parent', async () => {
       await pull([postTx(1, 'reply to nothing', ['comment:'])]);
