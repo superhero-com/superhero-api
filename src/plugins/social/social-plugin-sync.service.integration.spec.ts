@@ -120,10 +120,13 @@ d('SocialPluginSyncService (integration)', () => {
       expect(await stored(1)).toMatchObject({ content: '', media: [IMAGE] });
     });
 
-    it('is hidden when its author says so', async () => {
-      await index([postTx(1, alice, 'hello', ['hidden'])]);
+    it.each([
+      ['hidden', true],
+      ['https://example.com/hidden-valley.gif', false],
+    ])('with "%s" attached is hidden: %s', async (argument, hidden) => {
+      await index([postTx(1, alice, 'hello', [argument])]);
 
-      expect(await stored(1)).toMatchObject({ is_hidden: true });
+      expect(await stored(1)).toMatchObject({ is_hidden: hidden });
     });
 
     it('is stored once when the indexers deliver it together', async () => {

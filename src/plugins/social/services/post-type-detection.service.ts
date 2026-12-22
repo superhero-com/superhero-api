@@ -52,8 +52,9 @@ export class PostTypeDetectionService {
       }
     }
 
-    postTypeInfo.isHidden = argument.value.some((arg) =>
-      arg.value?.includes('hidden'),
+    // The whole argument: image URLs in the same list can contain the word.
+    postTypeInfo.isHidden = argument.value.some(
+      (arg) => arg.value === 'hidden',
     );
 
     postTypeInfo.isBclSale = argument.value.some((arg) =>

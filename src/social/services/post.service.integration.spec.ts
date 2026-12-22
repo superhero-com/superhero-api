@@ -152,10 +152,13 @@ d('PostService (integration)', () => {
       });
     });
 
-    it('is hidden when its author says so', async () => {
-      await pull([postTx(1, 'hello', ['hidden'])]);
+    it.each([
+      ['hidden', true],
+      ['https://example.com/hidden-valley.gif', false],
+    ])('with "%s" attached is hidden: %s', async (argument, hidden) => {
+      await pull([postTx(1, 'hello', [argument])]);
 
-      expect(await stored(1)).toMatchObject({ is_hidden: true });
+      expect(await stored(1)).toMatchObject({ is_hidden: hidden });
     });
 
     it('gets a slug cut to 60 characters before the id', async () => {
