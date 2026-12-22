@@ -357,14 +357,15 @@ export class TransactionHistoryService {
           intervalData[intervalData.length - 1],
         );
       } else if (fillGaps && previousData) {
-        result.push(
-          this.aggregateIntervalData(
-            [previousData],
-            intervalStart,
-            intervalEnd,
-            props,
-          ),
+        const quiet = this.aggregateIntervalData(
+          [previousData],
+          intervalStart,
+          intervalEnd,
+          props,
         );
+        // Only the price carries over; that trade's volume is already counted.
+        quiet.quote.volume = 0;
+        result.push(quiet);
       }
 
       intervalStart = intervalEnd;

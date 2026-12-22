@@ -231,6 +231,12 @@ d('Token price history API (integration)', () => {
         });
       },
     );
+
+    it('reports no volume for quiet hours', async () => {
+      const volumes = (await candles()).map(({ quote }) => quote.volume);
+
+      expect(volumes).toEqual([0, 15, 0, 0]);
+    });
   });
 
   it('GET /tokens/:address/history pages candles from the newest', async () => {
