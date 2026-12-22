@@ -562,9 +562,13 @@ d('PopularRankingService (integration)', () => {
       expect((await page()).ids).toEqual(['b', 'a']);
     });
 
-    it('drops a post hidden since, at once from the page and soon from the count', async () => {
+    // The parent of a reply can be indexed after it.
+    it.each<[string, Partial<Post>]>([
+      ['hidden', { is_hidden: true }],
+      ['found to be a reply', { post_id: 'b' }],
+    ])('drops a post since %s, soon also from the count', async (_, change) => {
       await page();
-      await ds.getRepository(Post).update('a', { is_hidden: true });
+      await ds.getRepository(Post).update('a', change);
 
       expect((await page()).ids).toEqual(['b']);
       wait(15_000);

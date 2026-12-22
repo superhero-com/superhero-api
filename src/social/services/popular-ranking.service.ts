@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { Post } from '../entities/post.entity';
 import { Tip } from '@/tipping/entities/tip.entity';
 import { TrendingTag } from '@/trending-tags/entities/trending-tags.entity';
@@ -334,7 +334,7 @@ export class PopularRankingService implements OnModuleDestroy {
         where: {
           id: In(chunk),
           is_hidden: false,
-          post_id: null,
+          post_id: IsNull(),
           // When a content-language filter is active, the ranked cache stays
           // language-agnostic (one shared cache); membership is narrowed here.
           ...(language ? { language } : {}),
@@ -511,7 +511,7 @@ export class PopularRankingService implements OnModuleDestroy {
         ? await this.postRepository.findBy({
             id: In(postIds),
             is_hidden: false,
-            post_id: null,
+            post_id: IsNull(),
           })
         : [];
 
