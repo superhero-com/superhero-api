@@ -129,6 +129,11 @@ export class PostPersistenceService {
       return { success: false, error: 'Invalid comment information' };
     }
 
+    // Its own id is in the chain data, but a post can't answer itself.
+    if (postTypeInfo.parentPostId === existingPost.id) {
+      return { success: false, error: 'Post names itself as its parent' };
+    }
+
     // Check if parent post exists. The loaded entity is reused below to
     // avoid a second findOne for the author address.
     const parentPost = await this.validateParentPost(postTypeInfo.parentPostId);

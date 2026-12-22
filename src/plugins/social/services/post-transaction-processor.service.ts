@@ -172,9 +172,15 @@ export class PostTransactionProcessorService {
     // `parentPost.sender_address` without a second findOne.
     let parentPost: Post | null = null;
     if (postTypeInfo.isComment && postTypeInfo.parentPostId) {
-      parentPost = await this.persistenceService.validateParentPost(
-        postTypeInfo.parentPostId,
-      );
+      // The post it is about to replace can still hold its own id.
+      const answersItself =
+        postTypeInfo.parentPostId ===
+        this.persistenceService.generatePostId(tx, contract);
+      parentPost = answersItself
+        ? null
+        : await this.persistenceService.validateParentPost(
+            postTypeInfo.parentPostId,
+          );
       if (!parentPost) {
         this.logger.warn(
           'Cannot create comment: parent post not found after retries',

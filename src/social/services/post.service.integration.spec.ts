@@ -305,6 +305,26 @@ d('PostService (integration)', () => {
       expect(await threadOf(2)).toEqual(['1_v3', 0]);
       expect(await threadOf(1)).toEqual([null, 1]);
     });
+
+    it('that name themselves as their parent stay plain posts', async () => {
+      const page = [postTx(1, 'hello', ['comment:1_v3'])];
+
+      await pull(page);
+      await pull(page);
+
+      expect(await threadOf(1)).toEqual([null, 0]);
+    });
+
+    it('that take the id of the post they answer become plain posts', async () => {
+      await pull([postTx(7, 'from the lost fork')]);
+
+      await pull([
+        { ...postTx(7, 'final', ['comment:7_v3']), hash: 'th_final' },
+      ]);
+
+      expect(await stored(7)).toMatchObject({ tx_hash: 'th_final' });
+      expect(await threadOf(7)).toEqual([null, 0]);
+    });
   });
 
   describe('topics', () => {
@@ -410,6 +430,16 @@ d('PostService (integration)', () => {
       expect(await threadOf(2)).toEqual(['1_v3', 0]);
       expect(await threadOf(3)).toEqual([null, 0]);
       expect(await threadOf(4)).toEqual(['99_v3', 0]);
+    });
+
+    it('detaches a post that is its own parent', async () => {
+      await pull([postTx(1, 'hello', ['comment:1_v3'])]);
+      await posts.update('1_v3', { post_id: '1_v3', total_comments: 1 });
+      await age(1, '2 hours');
+
+      await service.sync();
+
+      expect(await threadOf(1)).toEqual([null, 0]);
     });
 
     it('does not fail the boot when it cannot run', async () => {

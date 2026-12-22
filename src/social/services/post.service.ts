@@ -484,11 +484,14 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
         return null;
       }
 
+      const id = this.generatePostId(transaction, contract);
+
       // For new comments, validate parent post exists with retry logic
       if (postTypeInfo.isComment && postTypeInfo.parentPostId) {
-        const parentPostExists = await this.validateParentPost(
-          postTypeInfo.parentPostId,
-        );
+        // The post it is about to replace can still hold its own id.
+        const parentPostExists =
+          postTypeInfo.parentPostId !== id &&
+          (await this.validateParentPost(postTypeInfo.parentPostId));
         if (!parentPostExists) {
           this.logger.warn(
             'Cannot create comment: parent post not found after retries',
@@ -518,7 +521,6 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       const topics = await this.createOrGetTopics(parsedContent.topics);
 
       // Create post data with proper validation
-      const id = this.generatePostId(transaction, contract);
       const slug = this.generatePostSlug(parsedContent.content, id);
       const postData: ICreatePostData = {
         id: id,
@@ -843,6 +845,11 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       return { success: false, error: 'Invalid comment information' };
     }
 
+    // Its own id is in the chain data, but a post can't answer itself.
+    if (postTypeInfo.parentPostId === existingPost.id) {
+      return { success: false, error: 'Post names itself as its parent' };
+    }
+
     // Check if parent post exists
     const parentPostExists = await this.validateParentPost(
       postTypeInfo.parentPostId,
@@ -918,7 +925,8 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
    *
    * Set-based instead of a per-comment validate+getCount() loop: one UPDATE
    * converts every comment whose parent is still missing back to a standalone
-   * post, then `recountAllThreadComments` repairs every thread whose
+   * post, as well as any post that is its own parent, then
+   * `recountAllThreadComments` repairs every thread whose
    * total_comments no longer add up -- this also catches up parents that only
    * just appeared (their comment count update was a no-op while the parent
    * row didn't exist yet), which is the actual race this cleanup exists for.
@@ -938,11 +946,13 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
 
       const orphanResult = await this.postRepository.query(`
         UPDATE posts
-        SET post_id = NULL
+        SET post_id = NULL,
+            total_comments = CASE WHEN post_id = id THEN 0 ELSE total_comments END
         WHERE post_id IS NOT NULL
           AND created_at < NOW() - INTERVAL '${ORPHAN_CLEANUP_GRACE_PERIOD}'
           AND NOT EXISTS (
-            SELECT 1 FROM posts parent WHERE parent.id = posts.post_id
+            SELECT 1 FROM posts parent
+            WHERE parent.id = posts.post_id AND parent.id <> posts.id
           )
       `);
 

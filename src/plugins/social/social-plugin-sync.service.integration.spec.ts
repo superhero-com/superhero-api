@@ -253,6 +253,20 @@ d('SocialPluginSyncService (integration)', () => {
         },
       );
     });
+
+    it('takes the id from the post it answers without answering itself', async () => {
+      await index([postTx(7, alice, 'from the lost fork')]);
+      const reply = {
+        ...postTx(7, bob, 'final', ['comment:7_v3']),
+        hash: 'th_final',
+      };
+
+      expect(await index([reply])).toEqual([]);
+
+      expect(await stored(7)).toMatchObject({ tx_hash: 'th_final' });
+      expect(await threadOf(7)).toEqual([null, 0]);
+      expect(told).toEqual([]);
+    });
   });
 
   describe('a comment', () => {
@@ -369,6 +383,15 @@ d('SocialPluginSyncService (integration)', () => {
 
       expect(await threadOf(2)).toEqual(['1_v3', 0]);
       expect(await threadOf(1)).toEqual([null, 1]);
+    });
+
+    it('that names itself as its parent stays a plain post', async () => {
+      const tx = postTx(1, alice, 'hello', ['comment:1_v3']);
+
+      await index([tx]);
+      await index([tx]);
+
+      expect(await threadOf(1)).toEqual([null, 0]);
     });
 
     it.each([Backward, Reorg])(
