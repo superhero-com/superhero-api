@@ -578,13 +578,61 @@ d('ProfileXPostingRewardService (integration)', () => {
     it('may be renamed', async () => {
       await refer();
       await check();
-      nextDay();
       x.users[0].username = 'anna';
+
+      for (let day = 0; day < 2; day++) {
+        nextDay();
+        await refer();
+        await check();
+      }
+
+      expect(sent).toEqual([
+        'welcome: 5',
+        ...Array(3).fill('post: 10'),
+        '3-day streak: 50',
+      ]);
+      expect(await status()).toMatchObject({
+        x_username: 'ann',
+        x_user_id: '100',
+      });
+    });
+
+    it('keeps its streak when it is linked again by a new name', async () => {
       await refer();
-
       await check();
+      nextDay();
+      await refer();
+      await check();
+      x.users[0].username = 'anna';
+      // Its posts can't be counted again to find the streak.
+      x.posts.shift();
+      nextDay();
 
-      expect(sent).toEqual(['welcome: 5', 'post: 10', 'post: 10']);
+      await link(ANN, 'anna');
+      expect((await status()).current_streak_days).toBe(0);
+      await refer({ id: '2000' });
+
+      expect((await check()).qualified_posts_count).toBe(3);
+      expect(sent).toEqual([
+        'welcome: 5',
+        ...Array(3).fill('post: 10'),
+        '3-day streak: 50',
+      ]);
+    });
+
+    it('that takes the old name of another one can earn too', async () => {
+      post('superhero.com');
+      await check();
+      x.users[0].username = 'anna';
+      nextDay();
+      await check();
+      x.users.push({ id: '400', username: 'ann', followers: 500 });
+      await link(BOB, 'ann');
+      post('superhero.com', { by: '400' });
+
+      await check(BOB);
+
+      expect(transfers.map(({ to }) => to)).toEqual([ANN, BOB]);
     });
 
     it('is found by name when its id is gone, but not when X is down', async () => {
@@ -604,8 +652,9 @@ d('ProfileXPostingRewardService (integration)', () => {
     });
 
     it('can be swapped before it earned, and the new one starts from zero', async () => {
-      configure({ PROFILE_X_ONBOARDING_THRESHOLD: 2 });
+      configure({ PROFILE_X_ONBOARDING_THRESHOLD: 3 });
       post('superhero.com', { id: '5000' });
+      post('superhero.com', { id: '5001' });
       expect((await check()).remaining_to_goal).toBe(1);
       nextDay();
 
@@ -863,6 +912,20 @@ d('ProfileXPostingRewardService (integration)', () => {
       expect(bonuses()).toEqual([]);
     });
 
+    it('is not paid again after another X account was linked meanwhile', async () => {
+      for (let day = 0; day < 3; day++) await dayWithPost();
+
+      await link(ANN, 'bob');
+      await link(ANN, 'ann');
+      // Counted anew, the three days would now end a day later.
+      x.posts.shift();
+      await refer({ id: '2000' });
+      await check();
+
+      expect(sent.at(-1)).toBe('post: 10');
+      expect(bonuses()).toHaveLength(1);
+    });
+
     it('is shown as over once a check found a day without a post', async () => {
       await dayWithPost();
       const streak = async () => (await status()).current_streak_days;
@@ -1081,9 +1144,9 @@ d('ProfileXPostingRewardService (integration)', () => {
       expect(await attempts()).toEqual([]);
     });
 
-    it('pays nothing the previous X account of the address had earned', async () => {
+    it('pays the welcome reward only for the X account that earned it', async () => {
       await link(ANN, 'ann');
-      post('superhero.com');
+      await refer();
       spend = async () => {
         throw new Error('nonce is used');
       };
@@ -1092,9 +1155,17 @@ d('ProfileXPostingRewardService (integration)', () => {
       wait(HOUR);
 
       await setLink(ANN, 'bob');
+      for (let day = 0; day < 2; day++) {
+        await visit();
+        nextDay();
+      }
       await visit();
+      expect(sent).toEqual(['post: 10']);
 
-      expect(sent).toEqual([]);
+      await setLink(ANN, 'ann');
+      nextDay();
+      await visit();
+      expect(sent).toEqual(['post: 10', 'welcome: 5']);
     });
 
     it('pays what is owed only while X is linked', async () => {

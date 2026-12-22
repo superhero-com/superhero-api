@@ -249,18 +249,26 @@ describe('the unauthenticated refresh only settles wallets that are owed somethi
     expect(runPayouts).not.toHaveBeenCalled();
   });
 
-  it('runs the payout pass when the onboarding reward is earned and unpaid', async () => {
-    const h = await build({
-      status: 'pending',
-      qualified_posts_count: 1,
-      tx_hash: null,
-    });
-    const runPayouts = settleOnly(h.service);
+  // Without an x_user_id, no scan has confirmed the linked account yet.
+  it.each([
+    ['runs', '100', 1],
+    ['skips', null, 0],
+  ])(
+    '%s the payout pass for an earned onboarding reward of X account %s',
+    async (_runs, x_user_id, times) => {
+      const h = await build({
+        status: 'pending',
+        x_user_id,
+        qualified_posts_count: 1,
+        tx_hash: null,
+      });
+      const runPayouts = settleOnly(h.service);
 
-    await (h.service as any).refreshInBackgroundIfDue(ADDRESS);
+      await (h.service as any).refreshInBackgroundIfDue(ADDRESS);
 
-    expect(runPayouts).toHaveBeenCalledTimes(1);
-  });
+      expect(runPayouts).toHaveBeenCalledTimes(times);
+    },
+  );
 
   it('runs the payout pass when a per-post reward row is due', async () => {
     const h = await build(
@@ -360,6 +368,7 @@ describe('the unauthenticated refresh only settles wallets that are owed somethi
   it('does not settle while the failure backoff is still running', async () => {
     const h = await build({
       status: 'failed',
+      x_user_id: '100',
       qualified_posts_count: 1,
       tx_hash: null,
       next_retry_at: new Date(Date.now() + 60 * 60 * 1000),
