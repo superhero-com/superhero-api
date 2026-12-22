@@ -175,15 +175,13 @@ describe('TransactionProcessorService', () => {
       ).toEqual(['ak_old']);
     });
 
-    it('is still stored when recounting a replaced creator fails', async () => {
+    it('is rejected when recounting a replaced creator fails, so it is retried', async () => {
       persistence.cleanupOldTransactions.mockResolvedValue(['ak_old']);
       persistence.refreshAccountFromTransactions.mockRejectedValue(
         new Error('insert failed'),
       );
 
-      expect(await run(create)).toMatchObject({
-        savedTransaction: { id: 1 },
-      });
+      await expect(run(create)).rejects.toThrow('insert failed');
     });
   });
 

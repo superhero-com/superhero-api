@@ -10,7 +10,11 @@ import { CoinPrice } from '@/ae-pricing/entities/coin-price.entity';
 import { BCL_FACTORY } from '@/configs/contracts';
 import { NETWORK_ID_MAINNET } from '@/configs/network';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
-import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
+import {
+  createIsolatedDatabase,
+  IsolatedDb,
+  refuseWrites,
+} from '@/test/harness/db';
 import {
   installTransactionPriceColumns,
   TEST_RATES,
@@ -107,6 +111,10 @@ d('TransactionProcessorService (integration)', () => {
       holder.address,
       holder.balance.toFixed(),
     ]);
+  const tradeCounts = () =>
+    ds.getRepository(TokenTradeEligibilityCounts).find({
+      select: { sale_address: true, trade_count: true },
+    });
   const hashes = async () =>
     (
       await ds.getRepository(Transaction).find({ order: { tx_hash: 'ASC' } })
@@ -296,11 +304,38 @@ d('TransactionProcessorService (integration)', () => {
     expect(visible).toEqual({});
   });
 
-  it('a trade counts once towards eligibility, and a creation not at all', async () => {
-    const tradeCounts = () =>
-      ds.getRepository(TokenTradeEligibilityCounts).find({
-        select: { sale_address: true, trade_count: true },
+  // Once stored it would be skipped, and its counts stay wrong.
+  it.each(['token', 'accounts', 'token_trade_eligibility_counts'])(
+    'a trade that cannot be counted in %s is rejected, and counted by the retry',
+    async (table) => {
+      await addToken();
+      const restore = await refuseWrites(ds, table);
+      try {
+        await expect(
+          service.processTransaction(tx(), Backward),
+        ).rejects.toThrow('write refused');
+      } finally {
+        await restore();
+      }
+      expect(await hashes()).toEqual([]);
+
+      await service.processTransaction(tx(), Backward);
+
+      expect(await hashes()).toEqual(['th_trade']);
+      expect(await token()).toMatchObject({
+        tx_count: 1,
+        last_sync_tx_count: 1,
       });
+      expect(
+        await ds.getRepository(Account).findOneBy({ address: 'ak_trader' }),
+      ).toMatchObject({ total_tx_count: 1, total_buy_tx_count: 1 });
+      expect(await tradeCounts()).toEqual([
+        { sale_address: 'ct_sale', trade_count: 1 },
+      ]);
+    },
+  );
+
+  it('a trade counts once towards eligibility, and a creation not at all', async () => {
     await service.processTransaction(create(), Backward);
     expect(await tradeCounts()).toEqual([]);
 
@@ -404,6 +439,31 @@ d('TransactionProcessorService (integration)', () => {
       expect(
         await ds.getRepository(Account).findOneBy({ address: 'ak_stale' }),
       ).toMatchObject({ total_tx_count: 1, total_created_tokens: 0 });
+    });
+
+    it('is rejected when the account of the row it replaces cannot be recounted, and the retry repairs it', async () => {
+      await addToken();
+      await service.processTransaction(
+        create({ hash: 'th_stale', caller_id: 'ak_stale' }),
+        Backward,
+      );
+      // Not its own account, which is new and so inserted.
+      const restore = await refuseWrites(ds, 'accounts', 'UPDATE');
+      try {
+        await expect(
+          service.processTransaction(create(), Backward),
+        ).rejects.toThrow('write refused');
+      } finally {
+        await restore();
+      }
+      expect(await hashes()).toEqual(['th_stale']);
+
+      await service.processTransaction(create(), Backward);
+
+      expect(await hashes()).toEqual(['th_create']);
+      expect(
+        await ds.getRepository(Account).findOneBy({ address: 'ak_stale' }),
+      ).toMatchObject({ total_tx_count: 0, total_created_tokens: 0 });
     });
   });
 });
