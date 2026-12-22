@@ -723,7 +723,7 @@ export class ProfileXPostingRewardService {
       const reward = await this.postingRewardRepository.findOne({
         where: { address },
       });
-      if (!reward || reward.status === 'blocked_x_identity_conflict') {
+      if (!reward) {
         return;
       }
 
@@ -759,6 +759,9 @@ export class ProfileXPostingRewardService {
         // Only when something actually changed — a re-link is rare, and this
         // is a read path that should not write on every request.
         await this.postingRewardRepository.save(reward);
+      }
+      if (reward.status === 'blocked_x_identity_conflict') {
+        return;
       }
 
       // Settle anything already earned but stuck, BEFORE the cooldown gate.
@@ -1037,6 +1040,12 @@ export class ProfileXPostingRewardService {
     reward.current_streak_days = 0;
     reward.qualified_posts_count = 0;
     reward.x_lookup_failure_count = 0;
+    if (reward.status === 'blocked_x_identity_conflict') {
+      // The block was about the previous account. If this address was paid
+      // before, its tx_hash still stops a second payout.
+      reward.status = 'pending';
+      reward.error = null;
+    }
     return true;
   }
 
@@ -1080,7 +1089,11 @@ export class ProfileXPostingRewardService {
     address: string,
   ): Promise<ProfileXPostingReward> {
     const reward = await this.bootstrapCandidate(address);
-    reward.error = null;
+    // A block outlasts the check, so its reason has to as well.
+    reward.error =
+      reward.status === 'blocked_x_identity_conflict'
+        ? 'x_identity_already_rewarded'
+        : null;
     await this.postingRewardRepository.save(reward);
     await this.ensureReferralCodePersisted(reward);
     return reward;
@@ -1104,7 +1117,7 @@ export class ProfileXPostingRewardService {
               { address },
               {
                 status: 'blocked_x_identity_conflict',
-                error: 'X identity already claimed by another reward row',
+                error: 'x_identity_already_rewarded',
               },
             );
             return;
@@ -1276,6 +1289,8 @@ export class ProfileXPostingRewardService {
         conflictingReward.status === 'paid')
     ) {
       rewardEntry.status = 'blocked_x_identity_conflict';
+      // Unique, and the other row may hold it.
+      rewardEntry.x_user_id = null;
       rewardEntry.error = 'x_identity_already_rewarded';
       await this.saveScanState(rewardEntry);
       return;

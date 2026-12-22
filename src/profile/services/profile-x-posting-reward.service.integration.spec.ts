@@ -643,10 +643,87 @@ d('ProfileXPostingRewardService (integration)', () => {
       await link(BOB, 'ann');
       await refer({}, BOB);
 
-      expect((await check(BOB)).status).toBe('failed');
-
+      const refused = {
+        status: 'failed',
+        error: 'This X account is already being used for another reward.',
+      };
+      expect(await check(BOB)).toMatchObject(refused);
+      expect((await attempts()).at(-1)).toBe(
+        'manual_recheck failed x_identity_already_rewarded',
+      );
       expect(x.reads).toEqual(['by/username/ann']);
       expect(sent).toEqual([]);
+
+      nextDay();
+      expect(await check(BOB)).toMatchObject(refused);
+      expect(x.reads).toEqual(['by/username/ann']);
+      // The admin dashboard reads the column.
+      expect(
+        await ds
+          .getRepository(ProfileXPostingReward)
+          .findOneBy({ address: BOB }),
+      ).toMatchObject({ error: 'x_identity_already_rewarded' });
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['a link transaction', () => link(BOB, 'cat')],
+      [
+        'opening the page with another one linked',
+        async () => {
+          await setLink(BOB, 'cat');
+          await visit(BOB);
+        },
+      ],
+    ])('that was refused can be swapped by %s', async (_case, swap) => {
+      await check();
+      await link(BOB, 'ann');
+      await check(BOB);
+
+      await swap();
+
+      expect(await status(BOB)).toMatchObject({
+        status: 'pending',
+        error: null,
+      });
+      nextDay();
+      await refer({ by: '300' }, BOB);
+      await check(BOB);
+      expect(transfers.map(({ to }) => to)).toEqual([BOB, BOB]);
+    });
+
+    it('that is swapped after a block does not pay an address again', async () => {
+      post('superhero.com');
+      await check();
+      // Earlier versions blocked addresses that had already been paid.
+      await ds
+        .getRepository(ProfileXPostingReward)
+        .update(ANN, { status: 'blocked_x_identity_conflict' });
+
+      for (const username of ['cat', 'ann']) {
+        nextDay();
+        await link(ANN, username);
+        post('superhero.com');
+        await check();
+      }
+
+      expect((await status()).status).toBe('paid');
+      expect(sent).toEqual(['welcome: 5']);
+    });
+
+    it('that two addresses check at once is given to one of them', async () => {
+      await link(BOB, 'ann');
+      post('superhero.com');
+
+      const checked = await Promise.all([check(ANN), check(BOB)]);
+
+      expect(checked.map(({ status }) => status).sort()).toEqual([
+        'failed',
+        'paid',
+      ]);
+      expect(checked.find(({ status }) => status === 'failed').error).toMatch(
+        'already being used',
+      );
+      expect(sent).toEqual(['welcome: 5']);
     });
 
     it('that earned for an address earns nothing for another one later', async () => {
