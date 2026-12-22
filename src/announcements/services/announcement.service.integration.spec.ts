@@ -76,6 +76,13 @@ d('AnnouncementService claim protocol (integration)', () => {
       migrations: [],
       entities: [Announcement, AnnouncementTarget],
     });
+    // A stale-claim cutoff computed in Node would be off by the gap between
+    // Node's zone and Postgres's; UTC+14 makes that gap real on CI and dev boxes.
+    await db.dataSource.query(
+      `ALTER DATABASE "${db.name}" SET TimeZone = 'Pacific/Kiritimati'`,
+    );
+    await db.dataSource.destroy();
+    await db.dataSource.initialize();
     ds = db.dataSource;
     await ds.synchronize();
     service = new AnnouncementService(
