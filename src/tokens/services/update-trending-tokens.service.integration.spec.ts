@@ -14,6 +14,7 @@ import { SOCIAL_ENTITIES } from '@/test/harness/social-plugins';
 import { Tip } from '@/tipping/entities/tip.entity';
 import { Transaction } from '@/transactions/entities/transaction.entity';
 import { Token } from '../entities/token.entity';
+import { TokensService } from '../tokens.service';
 import { UpdateTrendingTokensService } from './update-trending-tokens.service';
 
 const d = process.env.DB_HOST ? describe : describe.skip;
@@ -28,6 +29,19 @@ d('UpdateTrendingTokensService (integration)', () => {
   let rescore: jest.Mock;
 
   const ago = (minutes: number) => new Date(Date.now() - minutes * MINUTE);
+  /** Stops the clock without stopping the database driver's timers. */
+  const setClock = (now: string) =>
+    jest.useFakeTimers({
+      now: new Date(now),
+      doNotFake: [
+        'nextTick',
+        'setImmediate',
+        'setInterval',
+        'setTimeout',
+        'clearInterval',
+        'clearTimeout',
+      ],
+    });
   /** The symbols of each batch sent for a new score. */
   const rescored = () =>
     rescore.mock.calls.map(([tokens]) =>
@@ -114,6 +128,7 @@ d('UpdateTrendingTokensService (integration)', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -180,6 +195,26 @@ d('UpdateTrendingTokensService (integration)', () => {
       await addTip('stale', 121);
 
       expect(await rescoredSymbols()).toEqual(['PARENT', 'TIPPED']);
+    });
+
+    it('takes the tokens of posts read that UTC day', async () => {
+      // Two hours back it is the 24th in UTC, but the 25th further east.
+      setClock('2026-03-24T23:30:00Z');
+      await addTokens(
+        ...['READ', 'PARENT', 'STALE'].map((symbol) => ({ symbol })),
+      );
+      await addPost('parent', 5000, { token_mentions: ['PARENT'] });
+      await addPost('read', 5000, {
+        token_mentions: ['READ'],
+        post_id: 'parent',
+      });
+      await addPost('stale', 5000, { token_mentions: ['STALE'] });
+      await ds.getRepository(PostReadsDaily).insert([
+        { post_id: 'read', date: '2026-03-24', reads: 1 },
+        { post_id: 'stale', date: '2026-03-23', reads: 1 },
+      ]);
+
+      expect(await rescoredSymbols()).toEqual(['PARENT', 'READ']);
     });
 
     it('takes at most one batch, the longest unscored first, then the newest', async () => {
@@ -285,6 +320,40 @@ d('UpdateTrendingTokensService (integration)', () => {
 
       expect(rescore).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it('scores a token on the reads since the UTC day its window starts in', async () => {
+    // The window starts at 23:30 on the 24th in UTC, on the 25th further east.
+    setClock('2026-03-25T23:30:00Z');
+    await addTokens({ symbol: 'READ' });
+    // Posted before midnight UTC, so the read of the 25th is the latest activity.
+    await addPost('read', 23.75 * 60, { token_mentions: ['READ'] });
+    await ds.getRepository(PostReadsDaily).insert([
+      { post_id: 'read', date: '2026-03-23', reads: 100 },
+      { post_id: 'read', date: '2026-03-24', reads: 3 },
+      { post_id: 'read', date: '2026-03-25', reads: 4 },
+    ]);
+    const tokens: TokensService = new (TokensService as any)(
+      ds.getRepository(Token),
+      {},
+      ds.getRepository(Transaction),
+      ds.getRepository(Post),
+    );
+
+    const metrics = await tokens.calculateTokenTrendingMetrics(
+      await ds.getRepository(Token).findOneByOrFail({ symbol: 'READ' }),
+    );
+
+    expect(metrics.social_signals.reads).toMatchObject({ raw: 7 });
+    expect(metrics).toMatchObject({
+      last_social_activity_at: new Date('2026-03-25T00:00:00Z'),
+      age_hours_since_last_activity: 23.5,
+    });
+    const { biasHours, gravity } = TRENDING_SCORE_CONFIG.DECAY;
+    expect(metrics.trending_score.result).toBeCloseTo(
+      metrics.trending_score.pre_decay / (1 + 23.5 / biasHours) ** gravity,
+      5,
+    );
   });
 
   describe('at startup', () => {

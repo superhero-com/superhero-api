@@ -241,8 +241,11 @@ jobs:
         run: npm ci
 
       # In band: the specs create and drop their own databases. Social-graph
-      # starts its own server and already runs above.
+      # starts its own server and already runs above. East of UTC, where using
+      # the local day instead of the UTC day fails.
       - name: Run database integration specs
+        env:
+          TZ: Asia/Dubai
         run: npm test -- --runInBand --testPathPatterns 'integration\.spec\.ts$' --testPathIgnorePatterns social-graph
 
       # Here rather than above: the census selection test needs the database.
