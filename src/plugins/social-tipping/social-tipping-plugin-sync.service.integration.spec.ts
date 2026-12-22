@@ -12,6 +12,7 @@ import {
 import {
   accountAddress,
   createSocialPlugins,
+  POSTED_AT,
   postTx,
   SOCIAL_ENTITIES,
   tipTx,
@@ -336,6 +337,14 @@ d('SocialTippingPluginSyncService (integration)', () => {
     await index([tx], Backward);
 
     expect(await stored()).toEqual([['th_tip', fan, author, '1', null]]);
+  });
+
+  it('dates a tip by its transaction, however late it is indexed', async () => {
+    await index([tipTx('th_tip', fan, author, 'TIP_PROFILE')], Backward);
+
+    expect(await tips.find()).toEqual([
+      expect.objectContaining({ created_at: new Date(POSTED_AT) }),
+    ]);
   });
 
   it.each([Backward, Reorg])(

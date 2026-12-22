@@ -212,6 +212,7 @@ export class SocialTippingTransactionProcessorService {
         receiver: receiverAccount,
         amount,
         type: tipType,
+        created_at: new Date(Number(tx.micro_time)),
         ...(parseShortTip(tipType) ? { indexed_tx: { hash: tx.hash } } : {}),
       },
       {
