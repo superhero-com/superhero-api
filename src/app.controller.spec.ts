@@ -123,6 +123,12 @@ describe('AppController', () => {
         bclBlockNumber: 0,
       });
     });
+
+    it('counts every day of an uptime over a month', async () => {
+      startedAt.subtract(44, 'days');
+
+      expect((await get('/stats')).uptime).toBe('45d 2h 3m 4s');
+    });
   });
 
   it('GET /factory returns the current factory', async () => {
