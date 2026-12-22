@@ -17,6 +17,7 @@ import { BlockSyncService } from './block-sync.service';
 export class IndexerService implements OnModuleInit {
   private readonly logger = new Logger(IndexerService.name);
   private isRunning = false;
+  private tipRefresh?: Promise<number>;
   private syncInterval: NodeJS.Timeout;
 
   constructor(
@@ -103,7 +104,13 @@ export class IndexerService implements OnModuleInit {
     this.syncInterval = setInterval(async () => {
       if (!this.isRunning) {
         await this.sync();
+        return;
       }
+      // A long batch must not hold back the tip and plugin catch-up. A failure
+      // here also hits the next batch, which logs it at error.
+      await this.refreshTip().catch((error) =>
+        this.logger.debug(`Tip refresh during backfill failed: ${error}`),
+      );
     }, syncIntervalMs);
     // Don't keep the process alive solely for this poll — onModuleDestroy
     // clears it on a real shutdown, but a test that skips that lifecycle
@@ -121,119 +128,125 @@ export class IndexerService implements OnModuleInit {
 
     try {
       // Note: Block validation runs periodically via cron job, not during sync
-
-      // Get current sync state
-      const syncState = await this.syncStateRepository.findOne({
-        where: { id: 'global' },
-      });
-
-      if (!syncState) {
-        this.logger.error('No sync state found');
-        return;
-      }
-
-      // Get tip height from MDW
-      const middlewareUrl = this.configService.get<string>('mdw.middlewareUrl');
-      const status = await fetchJson(`${middlewareUrl}/v3/status`);
-      const tipHeight = status.mdw_height;
-
-      // Update tip height
-      await this.syncStateRepository.update(
-        { id: 'global' },
-        { tip_height: tipHeight },
-      );
-
-      // Live websocket delivery is not a contiguous coverage guarantee. Resume
-      // opted-in plugin checkpoints even when global backward sync is complete.
-      await this.pluginRegistryService.catchUpToHeight(tipHeight);
-
-      // Get target backward sync height (stop at 0 or configured start height)
-      const targetBackwardHeight = 0; // Could be configurable in the future
-      const currentBackwardHeight =
-        syncState.backward_synced_height ?? tipHeight;
-
-      // Check if backward sync is complete
-      if (currentBackwardHeight <= targetBackwardHeight) {
-        this.logger.debug(
-          'Backward sync complete, no more blocks to sync backward',
-        );
-        return;
-      }
-
-      // Determine sync mode based on how much we need to sync backward
-      const remainingBlocks = currentBackwardHeight - targetBackwardHeight;
-      const shouldUseBulkMode =
-        remainingBlocks >
-        this.configService.get<number>('mdw.bulkModeThreshold', 100);
-
-      // Update bulk mode state if it changed
-      if (syncState.is_bulk_mode !== shouldUseBulkMode) {
-        await this.syncStateRepository.update(
-          { id: 'global' },
-          { is_bulk_mode: shouldUseBulkMode },
-        );
-
-        // Emit event when transitioning from bulk to normal mode
-        if (syncState.is_bulk_mode && !shouldUseBulkMode) {
-          this.logger.log(
-            'Transitioning from bulk mode to normal backward sync mode',
-          );
-          this.eventEmitter.emit('sync.bulk-complete');
-        } else if (!syncState.is_bulk_mode && shouldUseBulkMode) {
-          this.logger.log('Entering bulk mode for backward sync');
-        }
-
-        // Emit event to invalidate subscriber cache
-        this.eventEmitter.emit('sync.bulk-mode-changed');
-      }
-
-      // Sync backward: from currentBackwardHeight down to targetBackwardHeight
-      const batchSize = shouldUseBulkMode
-        ? this.configService.get<number>('mdw.bulkModeBatchBlocks', 1000)
-        : this.configService.get<number>('mdw.backfillBatchBlocks', 50);
-
-      // Calculate range: endHeight is higher (more recent), startHeight is lower (older)
-      // We sync from endHeight down to startHeight
-      const endHeight = currentBackwardHeight;
-      const startHeight = Math.max(
-        targetBackwardHeight,
-        endHeight - batchSize + 1,
-      );
-
-      if (shouldUseBulkMode) {
-        // Use parallel processing in bulk mode
-        await this.syncBlocksParallelBackward(startHeight, endHeight);
-      } else {
-        // Use sequential processing
-        await this.blockSyncService.syncBlockRange(
-          startHeight,
-          endHeight,
-          true,
-        );
-      }
-
-      // Update backward sync state (decrease backward_synced_height as we go backward)
-      const newBackwardHeight = startHeight - 1;
-      await this.syncStateRepository.update(
-        { id: 'global' },
-        {
-          backward_synced_height: newBackwardHeight,
-          last_synced_height: newBackwardHeight, // Keep for backward compatibility
-          last_synced_hash: '', // Will be updated when we store the block
-        },
-      );
-
-      this.isRunning = false;
-      // Check if there's more work to do and continue immediately if so
-      // This allows fast continuous syncing when batches complete quickly
-      if (newBackwardHeight > targetBackwardHeight) {
-        return this.sync();
+      while (await this.syncBatch()) {
+        // Next batch at once, so the backfill moves as fast as batches finish.
       }
     } catch (error: any) {
       this.logger.error('Backward sync failed', error);
     } finally {
       this.isRunning = false;
     }
+  }
+
+  /** Ticks and batches share one in-flight refresh, so they never overlap. */
+  private refreshTip(): Promise<number> {
+    this.tipRefresh ??= this.fetchTipAndCatchUp().finally(() => {
+      this.tipRefresh = undefined;
+    });
+    return this.tipRefresh;
+  }
+
+  private async fetchTipAndCatchUp(): Promise<number> {
+    const middlewareUrl = this.configService.get<string>('mdw.middlewareUrl');
+    const status = await fetchJson(`${middlewareUrl}/v3/status`);
+    const tipHeight = status.mdw_height;
+
+    await this.syncStateRepository.update(
+      { id: 'global' },
+      { tip_height: tipHeight },
+    );
+
+    // Live websocket delivery is not a contiguous coverage guarantee. Resume
+    // opted-in plugin checkpoints even when global backward sync is complete.
+    await this.pluginRegistryService.catchUpToHeight(tipHeight);
+    return tipHeight;
+  }
+
+  /** Syncs the next backward batch; resolves true while more remain. */
+  private async syncBatch(): Promise<boolean> {
+    const syncState = await this.syncStateRepository.findOne({
+      where: { id: 'global' },
+    });
+
+    if (!syncState) {
+      this.logger.error('No sync state found');
+      return false;
+    }
+
+    const tipHeight = await this.refreshTip();
+
+    // Get target backward sync height (stop at 0 or configured start height)
+    const targetBackwardHeight = 0; // Could be configurable in the future
+    const currentBackwardHeight = syncState.backward_synced_height ?? tipHeight;
+
+    // Check if backward sync is complete
+    if (currentBackwardHeight <= targetBackwardHeight) {
+      this.logger.debug(
+        'Backward sync complete, no more blocks to sync backward',
+      );
+      return false;
+    }
+
+    // Determine sync mode based on how much we need to sync backward
+    const remainingBlocks = currentBackwardHeight - targetBackwardHeight;
+    const shouldUseBulkMode =
+      remainingBlocks >
+      this.configService.get<number>('mdw.bulkModeThreshold', 100);
+
+    // Update bulk mode state if it changed
+    if (syncState.is_bulk_mode !== shouldUseBulkMode) {
+      await this.syncStateRepository.update(
+        { id: 'global' },
+        { is_bulk_mode: shouldUseBulkMode },
+      );
+
+      // Emit event when transitioning from bulk to normal mode
+      if (syncState.is_bulk_mode && !shouldUseBulkMode) {
+        this.logger.log(
+          'Transitioning from bulk mode to normal backward sync mode',
+        );
+        this.eventEmitter.emit('sync.bulk-complete');
+      } else if (!syncState.is_bulk_mode && shouldUseBulkMode) {
+        this.logger.log('Entering bulk mode for backward sync');
+      }
+
+      // Emit event to invalidate subscriber cache
+      this.eventEmitter.emit('sync.bulk-mode-changed');
+    }
+
+    // Sync backward: from currentBackwardHeight down to targetBackwardHeight
+    const batchSize = shouldUseBulkMode
+      ? this.configService.get<number>('mdw.bulkModeBatchBlocks', 1000)
+      : this.configService.get<number>('mdw.backfillBatchBlocks', 50);
+
+    // Calculate range: endHeight is higher (more recent), startHeight is lower (older)
+    // We sync from endHeight down to startHeight
+    const endHeight = currentBackwardHeight;
+    const startHeight = Math.max(
+      targetBackwardHeight,
+      endHeight - batchSize + 1,
+    );
+
+    if (shouldUseBulkMode) {
+      // Use parallel processing in bulk mode
+      await this.syncBlocksParallelBackward(startHeight, endHeight);
+    } else {
+      // Use sequential processing
+      await this.blockSyncService.syncBlockRange(startHeight, endHeight, true);
+    }
+
+    // Update backward sync state (decrease backward_synced_height as we go backward)
+    const newBackwardHeight = startHeight - 1;
+    await this.syncStateRepository.update(
+      { id: 'global' },
+      {
+        backward_synced_height: newBackwardHeight,
+        last_synced_height: newBackwardHeight, // Keep for backward compatibility
+        last_synced_hash: '', // Will be updated when we store the block
+      },
+    );
+
+    return newBackwardHeight > targetBackwardHeight;
   }
 
   /**
