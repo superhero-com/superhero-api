@@ -132,9 +132,7 @@ describe('AePricingService', () => {
     expect(result.eur).toEqual(new BigNumber(0.18));
   });
 
-  // The transactions trigger (migration 1718900000048) divides each fiat by
-  // its AE amount to get the rate back: exact only for the unrounded product.
-  it('should write the exact product, as the transactions price columns expect', async () => {
+  it('should return the exact product, unrounded', async () => {
     coinPriceRepository.query.mockResolvedValue([
       { id: 1, rates: TEST_RATES, created_at: new Date() },
     ]);
@@ -143,6 +141,21 @@ describe('AePricingService', () => {
     const result = await service.getPriceData(new BigNumber(ae));
 
     expect(JSON.stringify(result)).toBe(priceJson(ae));
+  });
+
+  it('should return the rates of the latest DB snapshot', async () => {
+    const rates = buildCompleteRates();
+    coinPriceRepository.query.mockResolvedValue([
+      { id: 1, rates, created_at: new Date() },
+    ]);
+    await expect(service.getLatestRates()).resolves.toEqual(rates);
+  });
+
+  it('should return no rates while neither the DB nor the cache has complete ones', async () => {
+    coinPriceRepository.query.mockResolvedValue([]);
+    coinGeckoService.getAeternityRates.mockResolvedValue({ usd: 0.1 });
+
+    await expect(service.getLatestRates()).resolves.toBeNull();
   });
 
   it('should memoize the rates snapshot across getPriceData calls within the TTL', async () => {

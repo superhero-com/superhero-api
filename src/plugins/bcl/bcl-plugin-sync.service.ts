@@ -1,6 +1,7 @@
 import { AeSdkService } from '@/ae/ae-sdk.service';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import { TokenWebsocketGateway } from '@/tokens/token-websocket.gateway';
+import { toTransactionResponseRow } from '@/transactions/utils/transaction-prices';
 import { Injectable, Logger } from '@nestjs/common';
 import { BasePluginSyncService } from '../base-plugin-sync.service';
 import { SyncDirection, SyncDirectionEnum } from '../plugin.interface';
@@ -42,7 +43,7 @@ export class BclPluginSyncService extends BasePluginSyncService {
         // Broadcast transaction via WebSocket
         this.tokenWebsocketGateway?.handleTokenHistory({
           sale_address: result.txData.sale_address,
-          data: result.txData,
+          data: toTransactionResponseRow(result.txData),
           token: result.transactionToken,
         });
       }

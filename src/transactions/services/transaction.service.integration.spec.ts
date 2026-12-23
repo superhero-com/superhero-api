@@ -11,7 +11,9 @@ import {
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import {
   installTransactionPriceColumns,
+  NO_PRICE_JSON,
   priceJson,
+  storedPriceJson,
   TEST_RATES,
 } from '@/test/harness/transaction-prices';
 import { TokenTradeEligibilityCounts } from '@/tokens/entities/token-trade-eligibility-counts.entity';
@@ -92,7 +94,7 @@ d('TransactionService.saveTransaction (integration)', () => {
       migrations: [],
     });
     await db.dataSource.synchronize();
-    await installTransactionPriceColumns(db.dataSource);
+    await installTransactionPriceColumns(db.dataSource, { keepJson: true });
     await db.dataSource
       .getRepository(CoinPrice)
       .insert({ rates: TEST_RATES as any });
@@ -133,14 +135,14 @@ d('TransactionService.saveTransaction (integration)', () => {
     jest.restoreAllMocks();
   });
 
-  it('stores a buy with its trader, amounts and prices in every currency', async () => {
+  it('stores and returns a buy with its trader, amounts and prices in every currency', async () => {
     const trade = buy('th_buy');
 
-    await service.saveTransaction(trade);
+    const returned = await service.saveTransaction(trade);
 
     const price = (ae: string) => JSON.parse(priceJson(ae));
     const [row] = await transactions().find();
-    expect(JSON.parse(JSON.stringify(row))).toEqual({
+    const expected = {
       tx_hash: 'th_buy',
       sale_address: SALE,
       tx_type: 'buy',
@@ -158,7 +160,12 @@ d('TransactionService.saveTransaction (integration)', () => {
       // The price after the trade times the supply after it.
       market_cap: price('24'),
       sell_price: null,
-    });
+    };
+    expect(JSON.parse(JSON.stringify(row))).toEqual(expected);
+    expect(JSON.parse(JSON.stringify(returned))).toEqual(expected);
+    expect(await storedPriceJson(db.dataSource, 'th_buy')).toEqual(
+      NO_PRICE_JSON,
+    );
   });
 
   it('counts each trade once, however often it is replayed', async () => {

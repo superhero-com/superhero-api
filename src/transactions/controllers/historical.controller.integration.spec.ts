@@ -36,10 +36,9 @@ d('Token price history API (integration)', () => {
       address: 'ak_buyer',
       volume: new BigNumber(5),
       total_supply: new BigNumber(1000),
-      amount: {} as any,
-      unit_price: {} as any,
-      buy_price: { ae, usd } as any,
-      market_cap: { ae: `${ae}00`, usd: usd && `${usd}00` } as any,
+      buy_price_ae: ae,
+      market_cap_ae: new BigNumber(ae).times(100).toFixed(),
+      rate_usd: usd && new BigNumber(usd).div(ae).toFixed(),
       created_at: new Date(at),
     });
 

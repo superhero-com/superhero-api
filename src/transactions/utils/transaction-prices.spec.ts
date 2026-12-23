@@ -1,15 +1,19 @@
 import BigNumber from 'bignumber.js';
 import { CURRENCIES } from '@/configs';
+import { priceJson, TEST_RATES } from '@/test/harness/transaction-prices';
+import { CurrencyRates } from '@/utils/types';
 import { Transaction } from '../entities/transaction.entity';
 import {
   buildPriceDto,
   buildRowPrices,
+  PRICE_COLUMNS,
   priceInCurrencySql,
   priceJsonSql,
   priceSql,
   RATE_CODES,
   toTransactionResponseRow,
   TRANSACTION_PRICE_FIELDS,
+  tradePriceColumns,
 } from './transaction-prices';
 
 const RATES = {
@@ -74,6 +78,46 @@ describe('transaction prices', () => {
     });
   });
 
+  describe('tradePriceColumns', () => {
+    const prices = {
+      amount: new BigNumber('20.435672688958921094'),
+      unit_price: new BigNumber('1e-12'),
+      previous_buy_price: new BigNumber(NaN),
+      buy_price: new BigNumber(0),
+      market_cap: new BigNumber('1.5e+21'),
+    };
+
+    it.each([
+      ['the latest rates', TEST_RATES],
+      // A JS double with 17 digits.
+      ['a long rate', { ...TEST_RATES, usd: 0.1 + 0.2 }],
+      ['no rates', null],
+    ])('stores what rebuilds to the same response at %s', (_, rates) => {
+      const row = tradePriceColumns(prices, rates as CurrencyRates);
+
+      const rebuilt = buildRowPrices(row);
+      for (const column of PRICE_COLUMNS) {
+        expect(JSON.stringify(rebuilt[column])).toBe(
+          priceJson(prices[column].toString(), rates),
+        );
+      }
+    });
+
+    it('writes plain decimals and no json', () => {
+      const row = tradePriceColumns(prices, TEST_RATES as CurrencyRates);
+
+      expect(row).toMatchObject({
+        unit_price_ae: '0.000000000001',
+        previous_buy_price_ae: 'NaN',
+        market_cap_ae: '1500000000000000000000',
+        rate_xau: '0.000000982',
+      });
+      expect(Object.keys(row).sort()).toEqual(
+        [...TRANSACTION_PRICE_FIELDS].sort(),
+      );
+    });
+  });
+
   it('multiplies exactly as BigNumber does on any numeric text', () => {
     let seed = 11;
     const random = () =>
@@ -133,6 +177,15 @@ describe('transaction prices', () => {
       buildPriceDto('20.435672688958921094', RATES),
     );
     expect(response.previous_buy_price).toBeNull();
+  });
+
+  it('adds the prices to a row that has no key for them', () => {
+    const row = { tx_hash: 'th_1', ...priceRow() };
+
+    expect(toTransactionResponseRow(row)).toEqual({
+      tx_hash: 'th_1',
+      ...buildRowPrices(row),
+    });
   });
 
   it('writes the SQL for each currency from its own rate column', () => {

@@ -4,14 +4,22 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DataSource, QueryRunner, Repository } from 'typeorm';
 import { TransactionPriceColumns1718900000048 } from '@/migrations/1718900000048-TransactionPriceColumns';
+import { TransactionPriceJsonOptional1798012800000 } from '@/migrations/1798012800000-TransactionPriceJsonOptional';
 import { REFRESH_ALL_TOKEN_PERFORMANCE_SQL } from '@/tokens/utils/token-performance-sql.util';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
-import { priceJson, TEST_RATES } from '@/test/harness/transaction-prices';
+import {
+  NO_PRICE_JSON,
+  priceJson,
+  storedPriceJson,
+  TEST_RATES,
+} from '@/test/harness/transaction-prices';
+import { CurrencyRates } from '@/utils/types';
 import {
   PRICE_COLUMNS,
   priceJsonSql,
   toTransactionResponseRow,
   TRANSACTION_PRICE_FIELDS,
+  tradePriceColumns,
 } from '../utils/transaction-prices';
 import { Transaction } from './transaction.entity';
 
@@ -171,14 +179,17 @@ async function indexDefinitions(ds: DataSource): Promise<string[]> {
   );
 }
 
-async function insertLegacy(ds: DataSource, row: LegacyRow): Promise<void> {
+// Writes a trade as releases before migration 1798012800000 do: json only.
+async function storeLegacy(ds: DataSource, row: LegacyRow): Promise<void> {
   const price = (column: (typeof PRICE_COLUMNS)[number]) =>
     row.prices[column] === undefined ? priceJson('1') : row.prices[column];
   await ds.query(
     `INSERT INTO transactions
        (tx_hash, sale_address, tx_type, block_height, address, volume,
         amount, unit_price, previous_buy_price, buy_price, market_cap, created_at)
-     VALUES ($1, 'ct_sale', $2, 1, 'ak_trader', $3, $4, $5, $6, $7, $8, $9)`,
+     VALUES ($1, 'ct_sale', $2, 1, 'ak_trader', $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (tx_hash) DO UPDATE SET
+       ${PRICE_COLUMNS.map((c) => `${c} = EXCLUDED.${c}`).join(', ')}`,
     [
       row.hash,
       row.type ?? 'buy',
@@ -189,7 +200,7 @@ async function insertLegacy(ds: DataSource, row: LegacyRow): Promise<void> {
   );
 }
 
-d('transactions price columns (migration 1718900000048)', () => {
+d('transactions price columns', () => {
   let db: IsolatedDb;
   let ds: DataSource;
   let runner: QueryRunner;
@@ -208,6 +219,7 @@ d('transactions price columns (migration 1718900000048)', () => {
     runner = ds.createQueryRunner();
 
     // Back to json only, then up() again over rows written before it.
+    await new TransactionPriceJsonOptional1798012800000().down(runner);
     await new TransactionPriceColumns1718900000048().down(runner);
     columnsAfterDown = (
       await ds.query(
@@ -227,9 +239,10 @@ d('transactions price columns (migration 1718900000048)', () => {
       [JSON.stringify(SNAPSHOT_RATES), JSON.stringify(TEST_RATES)],
     );
     for (const row of [...ROWS, ...LEGACY_ONLY]) {
-      await insertLegacy(ds, row);
+      await storeLegacy(ds, row);
     }
     await new TransactionPriceColumns1718900000048().up(runner);
+    await new TransactionPriceJsonOptional1798012800000().up(runner);
     repository = ds.getRepository(Transaction);
   }, 120_000);
 
@@ -238,13 +251,14 @@ d('transactions price columns (migration 1718900000048)', () => {
     if (db) await db.drop();
   }, 60_000);
 
-  const storedJson = async (hash: string) =>
-    (
-      await ds.query(
-        `SELECT ${PRICE_COLUMNS.map((c) => `${c}::text AS ${c}`).join(', ')} FROM transactions WHERE tx_hash = $1`,
-        [hash],
-      )
-    )[0] as Record<string, string | null>;
+  // Every test starts from the trades stored before the migrations.
+  afterEach(async () => {
+    await ds.query('DELETE FROM transactions WHERE tx_hash <> ALL($1)', [
+      [...ROWS, ...LEGACY_ONLY].map((row) => row.hash),
+    ]);
+  });
+
+  const storedJson = (hash: string) => storedPriceJson(ds, hash);
 
   it('down() removes every column and function it added', async () => {
     expect(columnsAfterDown).toEqual(
@@ -342,35 +356,112 @@ d('transactions price columns (migration 1718900000048)', () => {
     }
   });
 
-  it('fills the columns on insert and recomputes them on an upsert', async () => {
-    const base = {
-      tx_hash: 'th_live',
-      sale_address: 'ct_sale',
-      tx_type: 'buy',
-      block_height: 2,
-      address: 'ak_trader',
-      volume: new BigNumber(1),
-      protocol_reward: new BigNumber(0),
-      total_supply: new BigNumber(1),
-      created_at: new Date(),
-    };
-    const prices = (rates: Record<string, number>) =>
-      Object.fromEntries(
-        PRICE_COLUMNS.map((c) => [c, JSON.parse(priceJson('7.5', rates))]),
-      );
+  const baseRow = (tx_hash: string) => ({
+    tx_hash,
+    sale_address: 'ct_sale',
+    tx_type: 'buy',
+    block_height: 2,
+    address: 'ak_trader',
+    volume: new BigNumber(1),
+    protocol_reward: new BigNumber(0),
+    total_supply: new BigNumber(1),
+    created_at: new Date(),
+  });
+  const samePrice = (ae: string) =>
+    Object.fromEntries(
+      PRICE_COLUMNS.map((c) => [c, new BigNumber(ae)]),
+    ) as Record<(typeof PRICE_COLUMNS)[number], BigNumber>;
+  const everyColumn = (json: string) =>
+    Object.fromEntries(PRICE_COLUMNS.map((c) => [c, json]));
+  const storeTrade = (
+    hash: string,
+    prices: Record<(typeof PRICE_COLUMNS)[number], BigNumber>,
+    rates: Record<string, number> | null,
+    trades = repository,
+  ) =>
+    trades.upsert(
+      {
+        ...baseRow(hash),
+        ...tradePriceColumns(prices, rates as CurrencyRates),
+      },
+      { conflictPaths: ['tx_hash'] },
+    );
 
-    await repository.upsert({ ...base, ...prices(TEST_RATES) } as any, {
-      conflictPaths: ['tx_hash'],
-    });
-    let entity = await repository.findOneByOrFail({ tx_hash: 'th_live' });
+  it.each([
+    ['th_new', '7.5', TEST_RATES],
+    ['th_new_small', '1.23e-9', TEST_RATES],
+    // No other column has a price to take the rates from.
+    ['th_new_unpriced', 'NaN', SNAPSHOT_RATES],
+    ['th_new_no_rates', '7.5', null],
+  ])(
+    'stores %s without json and loads the same response',
+    async (hash, ae, rates) => {
+      await storeTrade(hash, samePrice(ae), rates);
+
+      expect(await storedJson(hash)).toEqual(NO_PRICE_JSON);
+      const entity = await repository.findOneByOrFail({ tx_hash: hash });
+      for (const column of PRICE_COLUMNS) {
+        expect(JSON.stringify(entity[column])).toBe(priceJson(ae, rates));
+      }
+      expect(entity.rate_usd).toBe(rates ? String(rates.usd) : null);
+      expect(Object.keys(entity.toJSON())).toEqual(LEGACY_FIELDS);
+    },
+  );
+
+  it('gives a re-processed trade its new prices, whatever json it still has', async () => {
+    await storeLegacy(ds, { hash: 'th_again', prices: trade });
+
+    await storeTrade('th_again', samePrice('7.5'), SNAPSHOT_RATES);
+
+    const entity = await repository.findOneByOrFail({ tx_hash: 'th_again' });
+    for (const column of PRICE_COLUMNS) {
+      expect(JSON.stringify(entity[column])).toBe(
+        priceJson('7.5', SNAPSHOT_RATES),
+      );
+    }
+  });
+
+  // What a rollback of the release that drops the json columns runs on.
+  it('stores and loads a trade once the json columns are gone', async () => {
+    await runner.startTransaction();
+    try {
+      await runner.query(
+        'DROP TRIGGER "transactions_sync_price_columns" ON transactions',
+      );
+      await runner.query(
+        `ALTER TABLE transactions ${PRICE_COLUMNS.map((c) => `DROP COLUMN ${c}`).join(', ')}`,
+      );
+      const trades = runner.manager.getRepository(Transaction);
+
+      await storeTrade('th_no_json', samePrice('7.5'), TEST_RATES, trades);
+
+      const entity = await trades.findOneByOrFail({ tx_hash: 'th_no_json' });
+      const [raw] = await runner.query(
+        `SELECT * FROM transactions WHERE tx_hash = 'th_no_json'`,
+      );
+      for (const loaded of [entity, toTransactionResponseRow(raw)]) {
+        for (const column of PRICE_COLUMNS) {
+          expect(JSON.stringify(loaded[column])).toBe(priceJson('7.5'));
+        }
+      }
+    } finally {
+      await runner.rollbackTransaction();
+    }
+  });
+
+  // How the previous release writes a trade, should it be rolled back to.
+  it('still fills the columns from json on insert and on an upsert', async () => {
+    const store = async (prices: LegacyRow['prices']) => {
+      await storeLegacy(ds, { hash: 'th_live', prices });
+      return repository.findOneByOrFail({ tx_hash: 'th_live' });
+    };
+
+    let entity = await store(everyColumn(priceJson('7.5')));
     expect(entity.rate_usd).toBe(String(TEST_RATES.usd));
     expect(entity.buy_price).toEqual(JSON.parse(priceJson('7.5')));
 
     // A re-processed trade is priced at the rates of the second pass.
-    await repository.upsert({ ...base, ...prices(SNAPSHOT_RATES) } as any, {
-      conflictPaths: ['tx_hash'],
-    });
-    entity = await repository.findOneByOrFail({ tx_hash: 'th_live' });
+    entity = await store(everyColumn(priceJson('7.5', SNAPSHOT_RATES)));
     expect(entity.rate_usd).toBe(String(SNAPSHOT_RATES.usd));
     expect(entity.buy_price).toEqual(
       JSON.parse(priceJson('7.5', SNAPSHOT_RATES)),
@@ -378,21 +469,52 @@ d('transactions price columns (migration 1718900000048)', () => {
 
     // Re-priced as 0 / NaN only: the rates come from the nearest snapshot,
     // not from the row's earlier values.
-    const unpriced = Object.fromEntries(
-      PRICE_COLUMNS.map((c) => [
-        c,
-        JSON.parse(priceJson(c === 'amount' ? '0' : 'NaN')),
-      ]),
-    );
-    await repository.upsert({ ...base, ...unpriced } as any, {
-      conflictPaths: ['tx_hash'],
+    entity = await store({
+      ...everyColumn(priceJson('NaN')),
+      amount: priceJson('0'),
     });
-    entity = await repository.findOneByOrFail({ tx_hash: 'th_live' });
     expect(entity.rate_usd).toBe(String(TEST_RATES.usd));
     expect(entity.amount_ae).toBe('0');
   });
 
-  it('check script reports only the objects that cannot be rebuilt', async () => {
+  it('check script reports only the prices that would be lost', async () => {
+    const plain = (ae: string) =>
+      JSON.stringify(
+        Object.fromEntries([
+          ['ae', ae],
+          ...Object.entries(TEST_RATES).map(([code, rate]) => [
+            code,
+            new BigNumber(ae).times(rate).toFixed(),
+          ]),
+        ]),
+      );
+    const unpriced = JSON.stringify({
+      ae: 'NaN',
+      ...Object.fromEntries(Object.keys(TEST_RATES).map((c) => [c, null])),
+    });
+    for (const [hash, prices] of [
+      ['th_plain_notation', everyColumn(plain('0.0001'))],
+      ['th_ae_only', everyColumn('{"ae":"2"}')],
+      // As stored for a token created without a first buy, in May 2026.
+      ['th_null_for_nan', { ...everyColumn(unpriced), amount: priceJson('0') }],
+    ] as const) {
+      await storeLegacy(ds, { hash, prices });
+    }
+    // Corrupted after the trigger ran, each in another way.
+    await storeLegacy(ds, { hash: 'th_lost_rate', prices: trade });
+    await ds.query(
+      `UPDATE transactions SET rate_usd = NULL WHERE tx_hash = 'th_lost_rate'`,
+    );
+    await storeLegacy(ds, { hash: 'th_lost_price', prices: trade });
+    await ds.query(
+      `UPDATE transactions SET market_cap_ae = NULL WHERE tx_hash = 'th_lost_price'`,
+    );
+    // Stored without json, so nothing else holds the lost price.
+    await storeTrade('th_lost_number', samePrice('7.5'), TEST_RATES);
+    await ds.query(
+      `UPDATE transactions SET buy_price_ae = NULL WHERE tx_hash = 'th_lost_number'`,
+    );
+
     const script = readFileSync(
       join(__dirname, '../../../scripts/check-transaction-price-columns.sql'),
       'utf8',
@@ -407,10 +529,35 @@ d('transactions price columns (migration 1718900000048)', () => {
       cells: string;
       examples: string[] | null;
     }> = await ds.query(select);
-    const notSame = rows
-      .filter((row) => row.outcome !== 'same')
-      .map((row) => [row.column_name, row.outcome, row.examples]);
-    expect(notSame).toEqual([['buy_price', 'differs', ['th_mixed_rates']]]);
+    const of = (outcome: string) =>
+      Object.fromEntries(
+        rows
+          .filter((row) => row.outcome === outcome)
+          .map((row) => [
+            row.column_name,
+            outcome === 'differs' ? row.examples.sort() : Number(row.cells),
+          ]),
+      );
+    expect(of('differs')).toEqual({
+      amount: ['th_lost_rate'],
+      unit_price: ['th_lost_rate'],
+      previous_buy_price: ['th_lost_rate'],
+      buy_price: ['th_lost_number', 'th_lost_rate', 'th_mixed_rates'],
+      market_cap: ['th_lost_price', 'th_lost_rate'],
+    });
+    expect(of('reformatted')).toEqual({
+      amount: 2,
+      unit_price: 3,
+      previous_buy_price: 3,
+      buy_price: 3,
+      market_cap: 3,
+    });
+    expect(of('numbers_only')).toEqual({
+      amount: 1,
+      unit_price: 1,
+      previous_buy_price: 1,
+      market_cap: 1,
+    });
   });
 
   it('formats numerics in SQL exactly as BigNumber#toJSON does', async () => {
@@ -451,6 +598,7 @@ d('transactions price columns (migration 1718900000048)', () => {
       .filter((query) =>
         [
           ...TRANSACTION_PRICE_FIELDS,
+          ...PRICE_COLUMNS.map((column) => `"${column}"`),
           'IDX_TRANSACTION_SALE_ADDRESS_BUY_PRICE_AE',
         ].some((name) => query.includes(name)),
       );
@@ -470,5 +618,45 @@ d('transactions price columns (migration 1718900000048)', () => {
     expect(plan.map((row) => row['QUERY PLAN']).join('\n')).toContain(
       'IDX_TRANSACTION_SALE_ADDRESS_BUY_PRICE_AE',
     );
+  });
+
+  it('gives the previous release its json and trigger back on a revert', async () => {
+    const trades = [
+      ['th_new', '7.5', TEST_RATES],
+      ['th_new_unpriced', 'NaN', SNAPSHOT_RATES],
+      ['th_new_no_rates', '7.5', null],
+    ] as const;
+    for (const [hash, ae, rates] of trades) {
+      await storeTrade(hash, samePrice(ae), rates);
+    }
+    const numbers = () =>
+      ds.query(
+        `SELECT tx_hash, ${TRANSACTION_PRICE_FIELDS.join(', ')} FROM transactions ORDER BY tx_hash`,
+      );
+    const before = await numbers();
+
+    const migration = new TransactionPriceJsonOptional1798012800000();
+    await migration.down(runner);
+    try {
+      for (const [hash, ae, rates] of trades) {
+        for (const json of Object.values(await storedJson(hash))) {
+          expect(json).toBe(priceJson(ae, rates));
+        }
+      }
+      expect(await numbers()).toEqual(before);
+      await expect(
+        storeTrade('th_after_revert', samePrice('1'), TEST_RATES),
+      ).rejects.toMatchObject({ code: '23502' });
+
+      await storeLegacy(ds, { hash: 'th_previous_release', prices: trade });
+      const entity = await repository.findOneByOrFail({
+        tx_hash: 'th_previous_release',
+      });
+      for (const column of PRICE_COLUMNS) {
+        expect(JSON.stringify(entity[column])).toBe(trade[column]);
+      }
+    } finally {
+      await migration.up(runner);
+    }
   });
 });

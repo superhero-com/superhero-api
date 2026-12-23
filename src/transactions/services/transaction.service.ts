@@ -12,6 +12,10 @@ import BigNumber from 'bignumber.js';
 import moment from 'moment';
 import { Repository } from 'typeorm';
 import { Transaction } from '../entities/transaction.entity';
+import {
+  toTransactionResponseRow,
+  tradePriceColumns,
+} from '../utils/transaction-prices';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import {
   TRADE_ELIGIBLE_TX_TYPES,
@@ -148,14 +152,16 @@ export class TransactionService {
       : _unit_price;
     const _market_cap = _buy_price.times(total_supply);
 
-    const [amount, unit_price, previous_buy_price, buy_price, market_cap] =
-      await Promise.all([
-        this.aePricingService.getPriceData(_amount),
-        this.aePricingService.getPriceData(_unit_price),
-        this.aePricingService.getPriceData(_previous_buy_price),
-        this.aePricingService.getPriceData(_buy_price),
-        this.aePricingService.getPriceData(_market_cap),
-      ]);
+    const prices = tradePriceColumns(
+      {
+        amount: _amount,
+        unit_price: _unit_price,
+        previous_buy_price: _previous_buy_price,
+        buy_price: _buy_price,
+        market_cap: _market_cap,
+      },
+      await this.aePricingService.getLatestRates(),
+    );
 
     const txData = {
       sale_address: saleAddress,
@@ -165,12 +171,8 @@ export class TransactionService {
       address: rawTransaction.tx.callerId,
       volume,
       protocol_reward,
-      amount,
-      unit_price,
-      previous_buy_price,
-      buy_price,
+      ...prices,
       total_supply,
-      market_cap,
       created_at: moment(rawTransaction.microTime).toDate(),
       verified:
         !_should_revalidate &&
@@ -195,7 +197,7 @@ export class TransactionService {
       }
     }
 
-    return transaction;
+    return toTransactionResponseRow(transaction);
   }
 
   async parseTransactionData(rawTransaction: ITransaction): Promise<{
