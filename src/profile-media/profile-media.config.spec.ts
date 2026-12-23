@@ -89,6 +89,19 @@ describe('profile media configuration', () => {
     expect(profileMediaConfig).toThrow(/endpoint/);
   });
 
+  it('takes the daily limit of post images from the environment', () => {
+    const name = 'PROFILE_MEDIA_POST_UPLOADS_PER_DAY';
+    expect(profileMediaConfig().postUploadsPerDay).toBe(100);
+    process.env[name] = '';
+    expect(profileMediaConfig().postUploadsPerDay).toBe(100);
+    process.env[name] = '500';
+    expect(profileMediaConfig().postUploadsPerDay).toBe(500);
+    for (const value of ['0', '-1', '1.5', 'many', '100001']) {
+      process.env[name] = value;
+      expect(profileMediaConfig).toThrow(name);
+    }
+  });
+
   it.each(['SHORTS_WEB_ORIGIN', 'SUPERHERO_API_URL'])(
     'validates %s as a trusted HTTPS origin in production',
     (name) => {
