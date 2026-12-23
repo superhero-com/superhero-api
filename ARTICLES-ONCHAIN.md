@@ -51,7 +51,7 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
 
 5. Send the post from the writer's wallet: Tipping v3 `post_without_tip(content, media)` with exactly the returned `content` and `media`. The post id it returns is the article id (`/articles/<n>_v3`).
 
-Edit: repeat 2–5 with `supersedes` set to the article id. The new post carries `article-edit:<article id>`; readers show the newest version by the same writer. An `article-edit` from another wallet is ignored.
+Edit: repeat 2–5 with `supersedes` set to the article id. The new post carries `article-edit:<article id>`; readers show the newest version by the same writer. An `article-edit` from another wallet is ignored, since anyone can post one straight to the contract. `POST /documents` answers `400` when `supersedes` is another wallet's article or is itself an edit, and `409` when it is not indexed yet: retry shortly.
 
 Feeds (`/api/feed`, `/api/posts`, `/api/posts/popular`) leave edit posts out, so comments and tips stay on the first version. `/api/posts/:id` and `/api/posts?search=` still return them.
 

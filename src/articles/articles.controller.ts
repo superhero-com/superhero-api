@@ -12,7 +12,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiOkResponse,
   ApiOperation,
   ApiServiceUnavailableResponse,
@@ -78,6 +80,12 @@ export class ArticlesController {
   @ApiOperation({
     summary:
       'Pin an article document to IPFS. Returns the content and media for the Tipping post the writer signs.',
+  })
+  @ApiBadRequestResponse({
+    description: 'Invalid document, or `supersedes` is not your own article',
+  })
+  @ApiConflictResponse({
+    description: 'The `supersedes` article is not indexed yet; try again',
   })
   @ApiServiceUnavailableResponse({ description: 'IPFS storage unavailable' })
   async document(

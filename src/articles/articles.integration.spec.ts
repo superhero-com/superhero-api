@@ -300,8 +300,12 @@ d('articles on chain and IPFS (integration)', () => {
       supersedes: id,
     });
     expect(edit.doc.media).toEqual([edit.doc.reference, `article-edit:${id}`]);
-    // Bob cannot take over Alice's article with his own edit post.
-    await publish(bob, BOB, { title: 'Hijack', body: 'no', supersedes: id });
+    // Bob cannot take over Alice's article by posting the marker himself.
+    const { doc: bobs } = await publish(bob, BOB, { title: 'Bob', body: 'no' });
+    const forged = await chainPost(BOB, 'Hijack', [
+      bobs.reference,
+      `article-edit:${id}`,
+    ]);
 
     const read = await api().get(`/api/articles/${id}`).expect(200);
     expect(read.body).toMatchObject({
@@ -313,6 +317,7 @@ d('articles on chain and IPFS (integration)', () => {
     });
     // The edit post's own id opens the same article.
     expect((await api().get(`/api/articles/${edit.id}`)).body.id).toBe(id);
+    await api().get(`/api/articles/${forged}`).expect(404);
 
     const list = (await api().get('/api/articles?author=' + ALICE)).body;
     const titles = list.items.map((item: { title: string }) => item.title);
@@ -321,6 +326,49 @@ d('articles on chain and IPFS (integration)', () => {
     expect(list.items.find((i: { id: string }) => i.id === edit.id)).toBe(
       undefined,
     );
+  });
+
+  it("pins a new version only of the writer's own article", async () => {
+    const { id } = await publish(alice, ALICE, { title: 'Mine', body: 'v1' });
+    const edit = await publish(alice, ALICE, {
+      title: 'Mine',
+      body: 'v2',
+      supersedes: id,
+    });
+    const plain = await chainPost(ALICE, 'just a post', []);
+    const comment = await chainPost(ALICE, 'reply', [edit.doc.reference], {
+      parent: plain,
+    });
+    const hidden = await chainPost(ALICE, 'hidden', [edit.doc.reference], {
+      hidden: true,
+    });
+    await ds.query(`UPDATE profile_media_assets SET last_linked_at = NULL`);
+    const pinned = storage.pinned.size;
+    const supersede = (token: string, supersedes: string) =>
+      api()
+        .post('/api/articles/documents')
+        .set('Authorization', token)
+        .send({ title: 'T', body: `![x](${imageRef('a')})`, supersedes });
+
+    expect((await supersede(bob, id).expect(400)).body.message).toMatch(
+      /your own articles/,
+    );
+    for (const other of [edit.id, plain, comment, hidden])
+      await supersede(alice, other).expect(400);
+    expect(
+      (await supersede(alice, '999999_v3').expect(409)).body.message,
+    ).toMatch(/try again shortly/i);
+
+    expect(storage.pinned.size).toBe(pinned);
+    const kept = await ds.query(
+      `SELECT cid FROM profile_media_assets WHERE last_linked_at IS NOT NULL`,
+    );
+    expect(kept).toEqual([]);
+
+    await supersede(alice, id).expect(200);
+    await ds.query(`DELETE FROM posts WHERE id = ANY($1::text[])`, [
+      [id, edit.id, plain, comment, hidden],
+    ]);
   });
 
   it('lists only top-level, visible article posts, newest first, with a cursor', async () => {
@@ -356,7 +404,7 @@ d('articles on chain and IPFS (integration)', () => {
     expect(titles).not.toContain('just a post');
     expect(titles).not.toContain('reply');
     expect(titles).not.toContain('Hijack');
-    expect(titles).toEqual(['Draft two', 'My first article']);
+    expect(titles).toEqual(['Bob', 'Draft two', 'My first article']);
     expect(new Set(all.map((i: { id: string }) => i.id)).size).toBe(all.length);
     await api().get(`/api/articles/${hidden.id}`).expect(404);
     await api().get('/api/articles/not-an-id').expect(404);

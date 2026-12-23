@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -161,6 +162,32 @@ export class ArticlesReader {
       images: manifest.images,
       manifest,
     };
+  }
+
+  /** Refuses a new version of anything but the writer's own article. */
+  async assertEditable(id: string, owner: string) {
+    const [post]: {
+      sender_address: string;
+      media: unknown;
+      post_id: string | null;
+      is_hidden: boolean;
+    }[] = await this.db.query(
+      `SELECT sender_address, media, post_id, is_hidden FROM posts WHERE id = $1`,
+      [id],
+    );
+    if (!post)
+      throw new ConflictException(
+        'This article is not indexed yet. Try again shortly.',
+      );
+    if (post.sender_address !== owner)
+      throw new BadRequestException('You can only edit your own articles.');
+    const { cid, edits } = articleMedia(post.media);
+    if (edits)
+      throw new BadRequestException(
+        'Edit the original article, not one of its versions.',
+      );
+    if (!cid || post.post_id || post.is_hidden)
+      throw new BadRequestException('This post is not a published article.');
   }
 
   private async post(id: string): Promise<Row | undefined> {
