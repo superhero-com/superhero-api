@@ -1,5 +1,6 @@
 import { TX_FUNCTIONS } from '@/configs';
 import { Transaction } from '@/transactions/entities/transaction.entity';
+import { MARKET_CAP_SUM_SQL } from '@/transactions/utils/transaction-prices';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -309,15 +310,7 @@ export class CacheDailyAnalyticsDataService {
     }
 
     const [result] = await this.transactionsRepository.query(
-      `SELECT COALESCE(SUM(cap.market_cap), 0) AS total
-       FROM (
-         SELECT DISTINCT ON (sale_address)
-           NULLIF(market_cap_ae, 'NaN') AS market_cap
-         FROM transactions
-         WHERE market_cap_ae IS NOT NULL
-           AND created_at <= $1
-         ORDER BY sale_address, created_at DESC
-       ) cap`,
+      MARKET_CAP_SUM_SQL,
       [date],
     );
     return new BigNumber(result.total || 0);
