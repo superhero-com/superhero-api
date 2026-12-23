@@ -17,18 +17,10 @@ const popularPost = {
   total_comments: 0,
 };
 
-function createPopularController(
-  popularRankingService: object,
-  hydratedPosts: object[] = [],
-) {
+function createPopularController(popularRankingService: object) {
   return new PostsController(
-    {
-      createQueryBuilder: jest.fn().mockReturnValue({
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue(hydratedPosts),
-      }),
-    } as any,
+    // The ranking already returns whole posts; only its failure reads more.
+    {} as any,
     {} as any,
     popularRankingService as any,
     {} as any,
@@ -246,9 +238,7 @@ describe('PostsController', () => {
         totalItems: 1,
       }),
     };
-    const popularController = createPopularController(popularRankingService, [
-      popularPost,
-    ]);
+    const popularController = createPopularController(popularRankingService);
 
     await popularController.popular({
       page: 1,
@@ -276,9 +266,7 @@ describe('PostsController', () => {
         items.map((item) => ({ id: item.id })),
       ),
     };
-    const popularController = createPopularController(popularRankingService, [
-      popularPost,
-    ]);
+    const popularController = createPopularController(popularRankingService);
 
     const response = await popularController.popular({
       page: 1,
@@ -293,8 +281,12 @@ describe('PostsController', () => {
       expect.objectContaining({ comments: 'high' }),
     );
     expect(response.debug).toEqual([{ id: 'post-popular' }]);
-    expect(response.items.map((item: { id: string }) => item.id)).toEqual([
-      'post-popular',
+    expect(response.items).toEqual([
+      {
+        ...popularPost,
+        type: 'post',
+        sender: expect.objectContaining({ address: 'ak_author' }),
+      },
     ]);
   });
 

@@ -34,13 +34,13 @@ d('PopularRankingService (integration)', () => {
   let polls: PopularRankingContentItem[];
   let serial: number;
 
-  const newService = () =>
+  const newService = (getRankingCandidates = async () => polls) =>
     new PopularRankingService(
       ds.getRepository(Post),
       ds.getRepository(Tip),
       ds.getRepository(TrendingTag),
       ds.getRepository(PostReadsDaily),
-      [{ name: 'poll', getRankingCandidates: async () => polls }],
+      [{ name: 'poll', getRankingCandidates }],
     );
 
   const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * HOUR);
@@ -458,20 +458,9 @@ d('PopularRankingService (integration)', () => {
 
     it('that cannot be read do not hold up the posts', async () => {
       await addPosts({ id: 'a' });
-      const failing = new PopularRankingService(
-        ds.getRepository(Post),
-        ds.getRepository(Tip),
-        ds.getRepository(TrendingTag),
-        ds.getRepository(PostReadsDaily),
-        [
-          {
-            name: 'poll',
-            getRankingCandidates: async () => {
-              throw new Error('no polls');
-            },
-          },
-        ],
-      );
+      const failing = newService(async () => {
+        throw new Error('no polls');
+      });
 
       expect(await ranked({ from: failing })).toEqual(['a']);
     });
@@ -524,6 +513,45 @@ d('PopularRankingService (integration)', () => {
     }
 
     expect(served.sort()).toEqual([...byOneAuthor, 'b'].sort());
+  });
+
+  it('serves whole posts and polls, whoever ranked them', async () => {
+    await addPosts(
+      { id: 'a', media: ['one.png'], hours: 1 },
+      { id: 'b', language: 'de', hours: 2 },
+    );
+    polls = [poll('p', 3)];
+    const posts = await ds
+      .getRepository(Post)
+      .find({ order: { created_at: 'DESC' } });
+
+    for (const weights of [undefined, DEFAULTS]) {
+      const { items } = await service.getPopularPostsPage(
+        'all',
+        10,
+        0,
+        undefined,
+        weights,
+      );
+      expect(items).toHaveLength(3);
+      expect(items).toEqual(expect.arrayContaining([...posts, ...polls]));
+    }
+  });
+
+  it('leaves out a post hidden while its page is read', async () => {
+    await addPosts({ id: 'a', hours: 1 }, { id: 'b', hours: 2 });
+    polls = [poll('p', 3)];
+    let hide = false;
+    // Polls are read between the two reads of the posts.
+    const from = newService(async () => {
+      if (hide) await ds.getRepository(Post).update('a', { is_hidden: true });
+      return polls;
+    });
+    expect((await page({ from })).ids.sort()).toEqual(['a', 'b', 'poll:p']);
+
+    hide = true;
+
+    expect((await page({ from })).ids.sort()).toEqual(['b', 'poll:p']);
   });
 
   describe('the stored ranking', () => {
