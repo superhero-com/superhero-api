@@ -6,6 +6,7 @@ import { createIsolatedSchema, IsolatedSchema } from '@/test/harness/db';
 import { RoomMembership } from '../entities/room-membership.entity';
 import { RoomRetiredPubkey } from '../entities/room-retired-pubkey.entity';
 import { TGR_PUBKEY_RETIRED } from '../events';
+import { IdentityBackfillService } from './identity-backfill.service';
 import { IdentityService } from './identity.service';
 
 // The real module pulls @noble/* ESM that ts-jest cannot transform.
@@ -208,6 +209,77 @@ d('IdentityService.setMemberPubkey (integration)', () => {
       await other.release();
     }
   }, 30_000);
+});
+
+d('IdentityBackfillService (integration)', () => {
+  let db: IsolatedSchema;
+
+  beforeAll(async () => {
+    db = await createIsolatedSchema({
+      entities: [Account, RoomMembership, RoomRetiredPubkey],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await db?.drop();
+  }, 60_000);
+
+  it('rewrites only the members that hold another key', async () => {
+    const accounts = db.dataSource.getRepository(Account);
+    const memberships = db.dataSource.getRepository(RoomMembership);
+    const seed = async (
+      member: string,
+      linked: string | null,
+      stored: (string | null)[],
+    ) => {
+      await accounts.save({
+        address: member,
+        links: linked ? { nostr: linked } : {},
+      });
+      await memberships.save(
+        stored.map((key, i) => ({
+          sale_address: `ct_${i}`,
+          member_address: member,
+          member_pubkey: key as any,
+        })),
+      );
+    };
+    await seed('ak_linked', K1, [K1, K1]);
+    await seed('ak_mixed', K1, [K1, null]);
+    await seed('ak_relinked', K2, [K1]);
+    await seed('ak_unlinked', null, [null, null]);
+    await seed('ak_was_linked', null, [K1, null]);
+
+    const config = { nostrLinkProvider: 'nostr', backfillBatchSize: 2 } as any;
+    const identity = new IdentityService(
+      accounts,
+      memberships,
+      db.dataSource.getRepository(RoomRetiredPubkey),
+      config,
+      new EventEmitter2(),
+    );
+    const write = jest.spyOn(identity, 'setMemberPubkey');
+    const backfill = new IdentityBackfillService(
+      accounts,
+      memberships,
+      identity,
+      config,
+    );
+    const written = () =>
+      write.mock.calls.map(([target, key]) => [target, key]);
+    const expected = { scanned: 5, linked: 3, unlinked: 2 };
+
+    await expect(backfill.run()).resolves.toEqual(expected);
+    expect(written()).toEqual([
+      [{ member_address: 'ak_mixed' }, K1],
+      [{ member_address: 'ak_relinked' }, K2],
+      [{ member_address: 'ak_was_linked' }, null],
+    ]);
+
+    write.mockClear();
+    await expect(backfill.run()).resolves.toEqual(expected);
+    expect(written()).toEqual([]);
+  });
 });
 
 /** Waits until a backend is blocked by `pid`, i.e. until the race is set up. */

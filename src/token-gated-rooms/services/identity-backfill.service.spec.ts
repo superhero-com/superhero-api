@@ -37,6 +37,7 @@ describe('IdentityBackfillService (Task 05)', () => {
   let memberQb: {
     innerJoin: jest.Mock;
     select: jest.Mock;
+    addSelect: jest.Mock;
     where: jest.Mock;
     groupBy: jest.Mock;
     orderBy: jest.Mock;
@@ -48,6 +49,7 @@ describe('IdentityBackfillService (Task 05)', () => {
     memberQb = {
       innerJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       groupBy: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
@@ -94,10 +96,10 @@ describe('IdentityBackfillService (Task 05)', () => {
 
   it('resolves linked holders (hex + npub), leaves unlinked/malformed null', async () => {
     memberQb.getRawMany.mockResolvedValueOnce([
-      { member_address: LINKED_HEX },
-      { member_address: LINKED_NPUB },
-      { member_address: NO_NOSTR },
-      { member_address: MALFORMED },
+      { member_address: LINKED_HEX, pubkeys: [null] },
+      { member_address: LINKED_NPUB, pubkeys: [null] },
+      { member_address: NO_NOSTR, pubkeys: [HEX] },
+      { member_address: MALFORMED, pubkeys: [HEX] },
     ]);
     accountRepo.find.mockResolvedValueOnce([
       { address: LINKED_HEX, links: { [PROVIDER]: HEX } },
@@ -124,18 +126,46 @@ describe('IdentityBackfillService (Task 05)', () => {
     expect(await identity.getPubkeyForAddress(LINKED_HEX)).toBe(HEX);
   });
 
+  it('writes only the members whose rows hold another key', async () => {
+    const OTHER = 'b'.repeat(64);
+    memberQb.getRawMany.mockResolvedValueOnce([
+      { member_address: LINKED_HEX, pubkeys: [HEX, OTHER] },
+      { member_address: LINKED_NPUB, pubkeys: [HEX] },
+      { member_address: NO_NOSTR, pubkeys: [null] },
+      { member_address: MALFORMED, pubkeys: [HEX, null] },
+    ]);
+    accountRepo.find.mockResolvedValueOnce([
+      { address: LINKED_HEX, links: { [PROVIDER]: HEX } },
+      { address: LINKED_NPUB, links: { [PROVIDER]: NPUB } },
+      { address: MALFORMED, links: { [PROVIDER]: 'deadbeef' } },
+    ]);
+
+    await expect(backfill.run()).resolves.toEqual({
+      scanned: 4,
+      linked: 2,
+      unlinked: 2,
+    });
+
+    expect(pubkeyWrites()).toEqual([
+      [LINKED_HEX, HEX],
+      [MALFORMED, null],
+    ]);
+    // The boot still seeds the cache for members it doesn't write.
+    expect(identity.cacheSize).toBe(2);
+  });
+
   it('is cursor-batched: pages until a short batch and never writes eligibility/relay_state', async () => {
     // batchSize 2 → two full pages then a short page ends the loop.
     memberQb.getRawMany
       .mockResolvedValueOnce([
-        { member_address: 'ak_a' },
-        { member_address: 'ak_b' },
+        { member_address: 'ak_a', pubkeys: [HEX] },
+        { member_address: 'ak_b', pubkeys: [HEX] },
       ])
       .mockResolvedValueOnce([
-        { member_address: 'ak_c' },
-        { member_address: 'ak_d' },
+        { member_address: 'ak_c', pubkeys: [HEX] },
+        { member_address: 'ak_d', pubkeys: [HEX] },
       ])
-      .mockResolvedValueOnce([{ member_address: 'ak_e' }]);
+      .mockResolvedValueOnce([{ member_address: 'ak_e', pubkeys: [HEX] }]);
     accountRepo.find.mockResolvedValue([]); // all unlinked
 
     const result = await backfill.run({ batchSize: 2 });
@@ -158,19 +188,5 @@ describe('IdentityBackfillService (Task 05)', () => {
     expect(pubkeyWrites()).toEqual(
       ['ak_a', 'ak_b', 'ak_c', 'ak_d', 'ak_e'].map((a) => [a, null]),
     );
-  });
-
-  it('is idempotent: a second run produces the same writes', async () => {
-    memberQb.getRawMany
-      .mockResolvedValueOnce([{ member_address: LINKED_HEX }])
-      .mockResolvedValueOnce([{ member_address: LINKED_HEX }]);
-    accountRepo.find.mockResolvedValue([
-      { address: LINKED_HEX, links: { [PROVIDER]: HEX } },
-    ]);
-
-    const a = await backfill.run();
-    const b = await backfill.run();
-    expect(a).toEqual(b);
-    expect(a).toEqual({ scanned: 1, linked: 1, unlinked: 0 });
   });
 });
