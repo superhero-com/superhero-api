@@ -182,50 +182,29 @@ export class DexTokenService {
       return null;
     }
 
-    // Liquidity-depth proxy: the smaller of the two reserves, normalised to
-    // human units by each token's decimals so pools with different-decimal
-    // tokens are compared apples-to-apples. Used to pick the deepest charting
-    // pool (after the WAE-preference below, which is what actually matters).
-    const liquidity = (pair: Pair) => {
+    // Compare the smaller reserve in human units across different decimals.
+    const pools = candidates.map((pair) => {
       const r0 = humanAmount(pair.reserve0, pair.token0?.decimals);
       const r1 = humanAmount(pair.reserve1, pair.token1?.decimals);
-      return BigNumber.min(r0, r1).toNumber();
-    };
+      const depth = BigNumber.min(r0, r1).toNumber();
+      return {
+        pair,
+        depth,
+        liquid: depth > 0,
+        wae: isWae(pair.token0?.address) || isWae(pair.token1?.address),
+      };
+    });
 
-    const isWaePair = (pair: Pair) =>
-      isWae(pair.token0?.address) || isWae(pair.token1?.address);
-
-    // Prefer a WAE pair so the series is AE-denominated — but only among WAE
-    // pools that actually have liquidity. Otherwise an empty/zero-liquidity WAE
-    // pool would be chosen over an active non-WAE pool, producing useless or
-    // empty charts. With no liquid WAE pool, fall back to the deepest pool among
-    // all candidates.
-    // Preference order:
-    //  1. liquid WAE pools → AE-denominated and tradeable (best charts/prices)
-    //  2. any liquid pool  → non-WAE, but at least has real liquidity
-    //  3. dead WAE pools   → every pool is drained: still prefer a WAE pair so
-    //                        the last-known price / chart stays AE-denominated
-    //                        instead of depending on query order
-    //  4. anything left    → all dead and none against WAE
-    const liquidWaePairs = candidates.filter(
-      (candidate) => isWaePair(candidate) && liquidity(candidate) > 0,
-    );
-    const liquidPairs = candidates.filter(
-      (candidate) => liquidity(candidate) > 0,
-    );
-    const waePairs = candidates.filter(isWaePair);
-    const pool =
-      liquidWaePairs.length > 0
-        ? liquidWaePairs
-        : liquidPairs.length > 0
-          ? liquidPairs
-          : waePairs.length > 0
-            ? waePairs
-            : candidates;
-
-    const pair = pool.reduce((best, current) =>
-      liquidity(current) > liquidity(best) ? current : best,
-    );
+    // Liquidity comes first, or an empty WAE pool would beat an active one and
+    // leave the chart empty. WAE comes next, even among drained pools, so the
+    // price stays in AE.
+    const { pair } = pools.reduce((best, current) => {
+      if (current.liquid !== best.liquid) {
+        return current.liquid ? current : best;
+      }
+      if (current.wae !== best.wae) return current.wae ? current : best;
+      return current.depth > best.depth ? current : best;
+    });
 
     // The base (quote) token is the one that is NOT the requested token.
     const basePosition: 'token0' | 'token1' =

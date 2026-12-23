@@ -11,7 +11,6 @@ import { AccountTokensController } from './account-tokens.controller';
 import { TokenHolder } from './entities/token-holders.entity';
 import { TokenRank } from './entities/token-rank.entity';
 import { Token } from './entities/token.entity';
-import { TokensService } from './tokens.service';
 
 const d = process.env.DB_HOST ? describe : describe.skip;
 
@@ -90,7 +89,6 @@ d('GET /accounts/:address/tokens (integration)', () => {
     ]);
 
     const factory = { getCurrentFactory: async () => ({ address: FACTORY }) };
-    const stub = {} as any;
     const module = await Test.createTestingModule({
       controllers: [AccountTokensController],
       providers: [
@@ -103,17 +101,6 @@ d('GET /accounts/:address/tokens (integration)', () => {
           useValue: dataSource.getRepository(Token),
         },
         { provide: CommunityFactoryService, useValue: factory },
-        {
-          provide: TokensService,
-          useValue: new TokensService(
-            dataSource.getRepository(Token),
-            ...([stub, stub, stub, stub, stub, stub, stub, stub] as const),
-            factory as any,
-            stub,
-            stub,
-            stub,
-          ),
-        },
       ],
     }).compile();
     app = module.createNestApplication();
@@ -185,6 +172,14 @@ d('GET /accounts/:address/tokens (integration)', () => {
           ['SOLD', '0'],
         ],
       );
+    });
+
+    it('reports zero for created tokens without a holding', async () => {
+      expect(byName(await holdings(bob, `creator_address=${bob}`))).toEqual([
+        ['HIDDEN', '0'],
+        ['LEGACY', '0'],
+        ['PINEAPPLE', '0'],
+      ]);
     });
 
     it('lists owned tokens, ranked like holdings', async () => {

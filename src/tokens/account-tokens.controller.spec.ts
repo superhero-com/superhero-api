@@ -7,7 +7,6 @@ import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { AccountTokensController } from './account-tokens.controller';
 import { TokenHolder } from './entities/token-holders.entity';
 import { Token } from './entities/token.entity';
-import { TokensService } from './tokens.service';
 
 const alice = encode(Buffer.alloc(32, 1), Encoding.AccountAddress);
 
@@ -24,7 +23,6 @@ describe('AccountTokensController without a database', () => {
         getRepositoryToken(TokenHolder),
         getRepositoryToken(Token),
         CommunityFactoryService,
-        TokensService,
       ].map((provide) => ({ provide, useValue: {} })),
     }).compile();
     app = module.createNestApplication({ logger: false });

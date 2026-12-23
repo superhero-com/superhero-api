@@ -559,7 +559,7 @@ export class PairHistoryService {
       // `last_price`, which also let a single dust-state transaction (exploded
       // ratio) define the whole bucket. DISTINCT ON + ORDER BY created_at DESC
       // picks the genuine last value per bucket instead.
-      const data = await queryRunner.query(
+      let rows = await queryRunner.query(
         `
           SELECT DISTINCT ON (truncated_time)
             truncated_time,
@@ -592,10 +592,9 @@ export class PairHistoryService {
         return isSanePrice(price) ? price.toString() : null;
       };
 
-      let result;
-      if (data.length <= 1) {
-        // If no transactions found for interval, get latest 4 transactions
-        const latestTransactions = await queryRunner.query(
+      if (rows.length <= 1) {
+        // Too few trades in the timeframe to draw a line: show the latest 4.
+        rows = await queryRunner.query(
           `
             SELECT
               created_at as truncated_time,
@@ -608,30 +607,17 @@ export class PairHistoryService {
           `,
           [pair.address],
         );
-
-        result = latestTransactions
-          .map((item) => ({
-            last_price: toPrice(item.last_ratio1),
-            end_time: item.truncated_time,
-          }))
-          .filter((item) => item.last_price !== null);
-      } else {
-        result = data
-          .map((item) => ({
-            last_price: toPrice(item.last_ratio1),
-            end_time: item.truncated_time,
-          }))
-          .filter((item) => item.last_price !== null);
       }
 
-      // prevent duplicate with same end_time
-      result = result.filter(
-        (item, index) =>
-          index ==
-          result.findIndex((t) =>
-            moment(t.end_time).isSame(moment(item.end_time)),
-          ),
-      );
+      const result: ITransactionPreviewPrice[] = [];
+      const seenTimes = new Set<number>();
+      for (const row of rows) {
+        const price = toPrice(row.last_ratio1);
+        const time = moment(row.truncated_time).valueOf();
+        if (price === null || seenTimes.has(time)) continue;
+        seenTimes.add(time);
+        result.push({ last_price: price, end_time: row.truncated_time });
+      }
 
       return {
         result,
