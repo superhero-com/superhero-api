@@ -17,6 +17,9 @@ import {
 } from '@/test/harness/db';
 import {
   installTransactionPriceColumns,
+  NO_PRICE_JSON,
+  priceJson,
+  storedPriceJson,
   TEST_RATES,
 } from '@/test/harness/transaction-prices';
 import tgrConfig from '@/token-gated-rooms/config/tgr.config';
@@ -136,7 +139,7 @@ d('TransactionProcessorService (integration)', () => {
     });
     ds = db.dataSource;
     await ds.synchronize();
-    await installTransactionPriceColumns(ds);
+    await installTransactionPriceColumns(ds, { keepJson: true });
     await ds.getRepository(CoinPrice).insert({ rates: TEST_RATES as any });
 
     const events = new EventEmitter2();
@@ -217,9 +220,10 @@ d('TransactionProcessorService (integration)', () => {
   describe('a live buy', () => {
     beforeEach(() => addToken());
 
-    it('is stored with its amounts and prices', async () => {
+    it('is stored with its amounts and prices in every currency', async () => {
       await service.processTransaction(tx(), Live);
 
+      const price = (ae: string) => JSON.parse(priceJson(ae));
       const stored = await ds
         .getRepository(Transaction)
         .findOneByOrFail({ tx_hash: 'th_trade' });
@@ -229,19 +233,18 @@ d('TransactionProcessorService (integration)', () => {
         address: 'ak_trader',
         block_height: 500,
         created_at: new Date(TRADED_AT),
+        amount: price('2'),
+        unit_price: price('0.2'),
+        previous_buy_price: price('0.1'),
+        buy_price: price('0.3'),
+        market_cap: price('30'),
       });
       expect(
-        [
-          stored.volume,
-          stored.protocol_reward,
-          stored.total_supply,
-          stored.amount.ae,
-          stored.unit_price.ae,
-          stored.previous_buy_price.ae,
-          stored.buy_price.ae,
-          stored.market_cap.ae,
-        ].map(Number),
-      ).toEqual([10, 1, 100, 2, 0.2, 0.1, 0.3, 30]);
+        [stored.volume, stored.protocol_reward, stored.total_supply].map(
+          Number,
+        ),
+      ).toEqual([10, 1, 100]);
+      expect(await storedPriceJson(ds, 'th_trade')).toEqual(NO_PRICE_JSON);
     });
 
     it('moves the token cursor, its counters and price, the holder and the trader', async () => {

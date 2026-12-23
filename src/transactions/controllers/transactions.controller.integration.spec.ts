@@ -3,17 +3,21 @@ import { encode, Encoding } from '@aeternity/aepp-sdk';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import BigNumber from 'bignumber.js';
 import request from 'supertest';
 import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import {
   installTransactionPriceColumns,
   priceJson,
+  TEST_RATES,
 } from '@/test/harness/transaction-prices';
 import { TokenRank } from '@/tokens/entities/token-rank.entity';
 import { Token, UNRANKED_TOKEN_RANK } from '@/tokens/entities/token.entity';
 import { TokensService } from '@/tokens/tokens.service';
+import { CurrencyRates } from '@/utils/types';
 import { Transaction } from '../entities/transaction.entity';
+import { tradePriceColumns } from '../utils/transaction-prices';
 import { TransactionsController } from './transactions.controller';
 
 const d = process.env.DB_HOST ? describe : describe.skip;
@@ -25,6 +29,16 @@ const alice = account(1);
 const bob = account(2);
 
 const price = (ae: string) => JSON.parse(priceJson(ae));
+const PRICES = {
+  amount: price('3'),
+  unit_price: price('0.15'),
+  previous_buy_price: price('0.1'),
+  buy_price: price('0.2'),
+  market_cap: price('24'),
+};
+// How prices are stored is not part of a response.
+const internalFields = (trade: object) =>
+  Object.keys(trade).filter((key) => /_ae$|^rate_/.test(key));
 
 d('Transactions API (integration)', () => {
   let db: IsolatedDb;
@@ -47,11 +61,16 @@ d('Transactions API (integration)', () => {
     tx_type: 'buy',
     block_height: n,
     created_at: new Date(Date.UTC(2026, 0, 1, 0, n)),
-    amount: price('3'),
-    unit_price: price('0.15'),
-    previous_buy_price: price('0.1'),
-    buy_price: price('0.2'),
-    market_cap: price('24'),
+    ...tradePriceColumns(
+      {
+        amount: new BigNumber('3'),
+        unit_price: new BigNumber('0.15'),
+        previous_buy_price: new BigNumber('0.1'),
+        buy_price: new BigNumber('0.2'),
+        market_cap: new BigNumber('24'),
+      },
+      TEST_RATES as CurrencyRates,
+    ),
   });
 
   beforeAll(async () => {
@@ -135,6 +154,10 @@ d('Transactions API (integration)', () => {
       currentPage: 1,
     });
     expect(page.items[0]).not.toHaveProperty('token');
+    for (const trade of page.items) {
+      expect(trade).toMatchObject(PRICES);
+      expect(internalFields(trade)).toEqual([]);
+    }
   });
 
   it('pages without overlap', async () => {
@@ -198,16 +221,9 @@ d('Transactions API (integration)', () => {
         tx_hash: txHash(1),
         sale_address: 'ct_sale_RANKED',
         address: alice,
-        amount: price('3'),
-        unit_price: price('0.15'),
-        previous_buy_price: price('0.1'),
-        buy_price: price('0.2'),
-        market_cap: price('24'),
+        ...PRICES,
       });
-      // How prices are stored is not part of the response.
-      expect(Object.keys(body)).not.toEqual(
-        expect.arrayContaining([expect.stringMatching(/_ae$|^rate_/)]),
-      );
+      expect(internalFields(body)).toEqual([]);
     });
 
     it('answers 404 for a hash that is not indexed, and indexes nothing', async () => {
