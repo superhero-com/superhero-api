@@ -16,7 +16,6 @@ import { ApiOkResponsePaginated } from '../utils/api-type';
 import { TokenHolderDto } from './dto/token-holder.dto';
 import { TokenHolder } from './entities/token-holders.entity';
 import { Token } from './entities/token.entity';
-import { TokensService } from './tokens.service';
 import { loadTokenRanks, visibleTokenRank } from './utils/token-rank.util';
 import {
   AeAccountAddressPipe,
@@ -36,7 +35,6 @@ export class AccountTokensController {
     @InjectRepository(Token)
     private readonly tokenRepository: Repository<Token>,
     private readonly communityFactoryService: CommunityFactoryService,
-    private readonly tokensService: TokensService,
   ) {
     //
   }
@@ -112,6 +110,7 @@ export class AccountTokensController {
       const holdings = tokenAddresses.length
         ? await this.tokenHolderRepository
             .createQueryBuilder('token_holder')
+            .select(['token_holder.aex9_address', 'token_holder.balance'])
             .where('token_holder.address = :address', {
               address: owner_address || creator_address,
             })
@@ -120,6 +119,9 @@ export class AccountTokensController {
             })
             .getMany()
         : [];
+      const balances = new Map(
+        holdings.map((holding) => [holding.aex9_address, holding.balance]),
+      );
       const ranks = await loadTokenRanks(
         this.tokenRepository.manager,
         tokensQueryResult.items.map((token) => token.sale_address),
@@ -135,21 +137,19 @@ export class AccountTokensController {
             }),
           },
           address: owner_address || creator_address,
-          balance:
-            holdings.find((holder) => holder.aex9_address === token.address)
-              ?.balance || '0',
+          balance: balances.get(token.address) || '0',
         })),
       } as any;
     }
     const queryBuilder =
       this.tokenHolderRepository.createQueryBuilder('token_holder');
 
-    queryBuilder.orderBy(`token_holder.amount`, 'DESC');
     queryBuilder.where('token_holder.address = :address', {
       address: address,
     });
     queryBuilder.orderBy(`token_holder.${orderBy}`, orderDirection);
-    queryBuilder.leftJoinAndSelect(
+    queryBuilder.leftJoinAndMapOne(
+      'token_holder.token',
       Token,
       'token',
       'token.address = token_holder.aex9_address',
@@ -166,17 +166,7 @@ export class AccountTokensController {
       });
     }
 
-    if (creator_address) {
-      queryBuilder.andWhere('token.creator_address = :creator_address', {
-        creator_address,
-      });
-    } else if (owner_address) {
-      queryBuilder.andWhere('token.owner_address = :owner_address', {
-        owner_address,
-      });
-    } else {
-      queryBuilder.andWhere('token_holder.balance > 0');
-    }
+    queryBuilder.andWhere('token_holder.balance > 0');
 
     if (search) {
       queryBuilder.andWhere('token.name ILIKE :search', {
@@ -184,43 +174,22 @@ export class AccountTokensController {
       });
     }
 
-    // Get the token holders with their tokens
-    const tokenHolders = await paginate<TokenHolder>(queryBuilder, {
-      page,
-      limit,
-    });
-
-    const tokenIds = tokenHolders.items
-      .map((holder) => holder.aex9_address)
-      .filter(
-        (aex9_address): aex9_address is string => aex9_address !== undefined,
-      );
-
-    const tokens = await this.tokensService.getTokensByAex9Address(
-      tokenIds as any,
+    const tokenHolders = await paginate(queryBuilder, { page, limit });
+    // The factory filter leaves only holdings that have a token.
+    const tokens = tokenHolders.items.map(
+      (holder) => (holder as TokenHolder & { token: Token }).token,
     );
 
     const ranks = await loadTokenRanks(
       this.tokenRepository.manager,
       tokens.map((token) => token.sale_address),
     );
-
-    tokenHolders.items.forEach((holder) => {
-      if (holder.aex9_address) {
-        const token = tokens.find(
-          (token) => token.address === holder.aex9_address,
-        );
-        (holder as any).token = {
-          ...token,
-          rank: token
-            ? visibleTokenRank({
-                rank: ranks.get(token.sale_address),
-                unlisted: token.unlisted,
-              })
-            : undefined,
-        };
-      }
-    });
+    for (const token of tokens) {
+      (token as Token & { rank?: number }).rank = visibleTokenRank({
+        rank: ranks.get(token.sale_address),
+        unlisted: token.unlisted,
+      });
+    }
 
     return tokenHolders;
   }

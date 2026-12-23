@@ -346,12 +346,25 @@ describe('DexTokenService', () => {
     it('still prefers a liquid WAE pool over a deeper non-WAE pool', async () => {
       const { service } = setupWithPairs([
         makePair('ct_deep_nonwae', 'ct_token', 'ct_mid', 1, 1, '999', '999'),
-        makePair('ct_wae', 'ct_token', DEX_CONTRACTS.wae, 1, 1, '100', '100'),
+        makePair('ct_wae', DEX_CONTRACTS.wae, 'ct_token', 1, 1, '100', '100'),
       ]);
 
       const best = await service.findBestPairForToken('ct_token');
 
       expect(best?.pair.address).toBe('ct_wae');
+      expect(best?.basePosition).toBe('token0');
+    });
+
+    it('ranks a pool by its smaller reserve', async () => {
+      const { service } = setupWithPairs([
+        makePair('ct_thin_mid', 'ct_token', 'ct_mid', 1, 1, '1000', '1'),
+        makePair('ct_balanced', 'ct_token', 'ct_mid', 1, 1, '50', '50'),
+        makePair('ct_thin_token', 'ct_token', 'ct_mid', 1, 1, '1', '1000'),
+      ]);
+
+      const best = await service.findBestPairForToken('ct_token');
+
+      expect(best?.pair.address).toBe('ct_balanced');
     });
 
     it('falls back to the deepest pool when no WAE pair exists', async () => {
@@ -368,10 +381,8 @@ describe('DexTokenService', () => {
     });
 
     it('ranks depth in human units, not raw reserves (decimal-aware)', async () => {
-      // Pair A: token has 6 decimals, reserve 1_000_000 (=1.0 human) paired
-      // with mid at reserve 5 (tiny). Pair B: token 6 decimals reserve
-      // 2_000_000 (=2.0 human) with mid reserve 10. Raw min would pick A's
-      // mid-side 5; human-normalised depth should still pick the deeper pool B.
+      // Smaller reserve: A holds 1 mid (5 tokens), B holds 3 of each. Raw, the
+      // 6-decimal token is the smaller number in both, and A has more of it.
       const withDecimals = (address: string, r0: string, r1: string): any => ({
         address,
         token0: { address: 'ct_token', decimals: 6 },
@@ -380,8 +391,8 @@ describe('DexTokenService', () => {
         reserve1: r1,
       });
       const { service } = setupWithPairs([
-        withDecimals('ct_a', '1000000', '5000000000000000000'),
-        withDecimals('ct_b', '2000000', '10000000000000000000'),
+        withDecimals('ct_a', '5000000', '1000000000000000000'),
+        withDecimals('ct_b', '3000000', '3000000000000000000'),
       ]);
 
       const best = await service.findBestPairForToken('ct_token');

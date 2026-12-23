@@ -5,7 +5,6 @@ import {
   EntityManager,
   Equal,
   FindOptionsWhere,
-  In,
   IsNull,
   MoreThan,
   Not,
@@ -1254,15 +1253,6 @@ export class TokensService {
       },
       passes,
     };
-  }
-
-  async getTokensByAex9Address(aex9Addresses: string[]): Promise<Token[]> {
-    if (!aex9Addresses.length) {
-      return [];
-    }
-    return this.tokensRepository.find({
-      where: { address: In(aex9Addresses) },
-    });
   }
 
   async createTokenFromRawTransaction(rawTransaction: any): Promise<Token> {

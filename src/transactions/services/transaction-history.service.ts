@@ -493,47 +493,32 @@ export class TransactionHistoryService {
     const types = {
       '1d': {
         interval: '20 minutes',
-        unit: 'minute',
-        size: 20,
         timeframe: '1 day',
         intervalMs: 20 * 60 * 1000,
       },
       '7d': {
         interval: '1 hour',
-        unit: 'hour',
-        size: 1,
         timeframe: '7 days',
         intervalMs: 60 * 60 * 1000,
       },
       '30d': {
         interval: '1 hours',
-        unit: 'hour',
-        size: 1,
         timeframe: '30 days',
         intervalMs: 60 * 60 * 1000,
       },
       '90d': {
         interval: '4 hours',
-        unit: 'hour',
-        size: 4,
         timeframe: '90 days',
         intervalMs: 4 * 60 * 60 * 1000,
       },
       '180d': {
         interval: '4 hours',
-        unit: 'hour',
-        size: 4,
         timeframe: '180 days',
         intervalMs: 4 * 60 * 60 * 1000,
       },
     };
 
-    const { interval, unit, size, timeframe } = types[intervalType];
-
-    const bucketExpr =
-      size > 1
-        ? `DATE_TRUNC('day', t.created_at) + INTERVAL '${size} ${unit}' * FLOOR(EXTRACT('${unit}' FROM t.created_at) / ${size})`
-        : `DATE_TRUNC('${unit}', t.created_at)`;
+    const { interval, timeframe } = types[intervalType];
 
     // Select the closing (latest) transaction price per bucket via DISTINCT ON
     const sparseData: Array<{ truncated_time: Date; last_price: number }> =
@@ -544,7 +529,7 @@ export class TransactionHistoryService {
           price AS last_price
         FROM (
           SELECT
-            ${bucketExpr} AS bucket,
+            date_bin('${interval}', t.created_at, TIMESTAMP '2000-01-01') AS bucket,
             t.created_at,
             t.buy_price_ae::float8 AS price
           FROM transactions t
