@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { BaseSchema1718900000000 } from '@/migrations/1718900000000-BaseSchema';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import BigNumber from 'bignumber.js';
+import moment, { Moment } from 'moment';
 import { DEX_CONTRACTS } from '../config/dex-contracts.config';
 import { DexTokenSummary } from '../entities/dex-token-summary.entity';
 import { DexToken } from '../entities/dex-token.entity';
@@ -17,7 +18,7 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const E18 = '000000000000000000';
 
-d('PairHistoryService.calculatePairSummary (integration)', () => {
+d('PairHistoryService (integration)', () => {
   let db: IsolatedDb;
   let service: PairHistoryService;
   let pairs: Pair[];
@@ -81,6 +82,11 @@ d('PairHistoryService.calculatePairSummary (integration)', () => {
         address: 'ct_a_b',
         token0: { address: 'ct_a' },
         token1: { address: 'ct_b' },
+      },
+      {
+        address: 'ct_preview',
+        token0: { address: 'ct_six' },
+        token1: { address: WAE },
       },
     ]);
 
@@ -246,6 +252,84 @@ d('PairHistoryService.calculatePairSummary (integration)', () => {
       '24h': '0',
       '7d': '0',
       '30d': '0',
+    });
+  });
+
+  describe('getForPreview', () => {
+    // SIX has 6 decimals and WAE 18, so a price p is stored as the ratio p·1e12.
+    const trade = (at: Moment, price: string) =>
+      db.dataSource.query(
+        `INSERT INTO pair_transactions
+           (tx_hash, pair_address, tx_type, ratio1, created_at)
+         VALUES ($1, 'ct_preview', 'swap', $2, $3)`,
+        [
+          `th_preview_${at.toISOString()}`,
+          new BigNumber(price).shiftedBy(12).toFixed(),
+          at.toDate(),
+        ],
+      );
+    const preview = async (interval: '1d' | '30d') => {
+      const { result } = await service.getForPreview(
+        pairByAddress('ct_preview'),
+        interval,
+      );
+      return result.map(({ end_time, last_price }) => [end_time, last_price]);
+    };
+
+    afterEach(() =>
+      db.dataSource.query(
+        `DELETE FROM pair_transactions WHERE pair_address = 'ct_preview'`,
+      ),
+    );
+
+    // Whole past hours or days, so no window is still open.
+    const threeHoursAgo = () => moment().startOf('hour').subtract(3, 'hours');
+    const twoDaysAgo = () => moment().startOf('day').subtract(2, 'days');
+
+    it('ends each 20-minute window of 1d on its last price, newest first', async () => {
+      const start = threeHoursAgo();
+      const at = (minute: number) => start.clone().minute(minute);
+      await trade(at(1), '1');
+      await trade(at(19), '2');
+      await trade(at(20), '3');
+      await trade(at(39), '4');
+      await trade(at(40), '5');
+
+      expect(await preview('1d')).toEqual([
+        [at(40).toDate(), '5'],
+        [at(20).toDate(), '4'],
+        [at(0).toDate(), '2'],
+      ]);
+    });
+
+    it('ends each 4-hour window of 30d on its last price, newest first', async () => {
+      const start = twoDaysAgo();
+      const at = (hour: number, minute = 0) =>
+        start.clone().hour(hour).minute(minute);
+      await trade(at(0, 10), '1');
+      await trade(at(3, 59), '2');
+      await trade(at(4), '3');
+      await trade(at(7, 30), '4');
+      await trade(at(21), '5');
+
+      expect(await preview('30d')).toEqual([
+        [at(20).toDate(), '5'],
+        [at(4).toDate(), '4'],
+        [at(0).toDate(), '2'],
+      ]);
+    });
+
+    it('keeps a window whose last trade is dust', async () => {
+      const start = twoDaysAgo();
+      const at = (hour: number) => start.clone().hour(hour);
+      await trade(at(1), '500');
+      await trade(at(3), '100000000000000');
+      await trade(at(5), '600');
+
+      expect(await preview('30d')).toEqual([
+        [at(4).toDate(), '600'],
+        [at(0).toDate(), '500'],
+      ]);
     });
   });
 });
