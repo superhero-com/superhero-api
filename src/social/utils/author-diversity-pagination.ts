@@ -56,11 +56,14 @@ class AuthorQueueHeap {
 // A page replays every round before it: each takes the first item of the
 // next `limit` authors in rank order, tops up with the earliest leftovers, and
 // never reuses a served id. A per-author heap makes that O(N log authors).
+// Round i only sees the first `i * limit + poolSize` items: that is all its own
+// page loaded, and a later page must replay the round as it was served.
 export function paginateByAuthorDiversity<T extends { id: string }>(
   items: readonly T[],
   limit: number,
   offset: number,
   authorKey: (item: T) => string,
+  poolSize = Infinity,
 ): T[] {
   if (
     !Number.isSafeInteger(limit) ||
@@ -79,19 +82,24 @@ export function paginateByAuthorDiversity<T extends { id: string }>(
   }
 
   const queuesByAuthor = new Map<string, AuthorQueue>();
-  items.forEach((item, position) => {
-    const key = authorKey(item);
-    const queue = queuesByAuthor.get(key);
-    if (queue) {
-      queue.positions.push(position);
-    } else {
-      queuesByAuthor.set(key, { positions: [position], next: 0 });
-    }
-  });
   const heap = new AuthorQueueHeap();
-  for (const queue of queuesByAuthor.values()) {
-    heap.push(queue);
-  }
+  let admitted = 0;
+  const admitUpTo = (end: number): void => {
+    for (; admitted < end && admitted < items.length; admitted++) {
+      const key = authorKey(items[admitted]);
+      let queue = queuesByAuthor.get(key);
+      if (!queue) {
+        queue = { positions: [], next: 0 };
+        queuesByAuthor.set(key, queue);
+      }
+      // A queue is in the heap while it has items left.
+      const isQueued = queue.next < queue.positions.length;
+      queue.positions.push(admitted);
+      if (!isQueued) {
+        heap.push(queue);
+      }
+    }
+  };
 
   const servedIds = new Set<string>();
   // A queue may sit in the heap behind an item whose id an earlier round
@@ -126,6 +134,7 @@ export function paginateByAuthorDiversity<T extends { id: string }>(
   const targetEnd = offset + limit;
   const served: T[] = [];
   while (served.length < targetEnd) {
+    admitUpTo(served.length + poolSize);
     const heads: AuthorQueue[] = [];
     while (heads.length < limit) {
       const queue = popEarliest();

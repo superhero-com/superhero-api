@@ -1,15 +1,10 @@
 import 'dotenv/config';
-import { QueryRunner } from 'typeorm';
+import { DataSource, QueryRunner } from 'typeorm';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { installTransactionPriceColumns } from '@/test/harness/transaction-prices';
 import { Transaction } from '@/transactions/entities/transaction.entity';
 import { BclPnlService, TokenPnlResult } from './bcl-pnl.service';
 
-/**
- * Checks the cumulative calculateTokenPnlsBatch against calculateTokenPnls,
- * which answers one height per query, on real Postgres. Skipped automatically
- * when no DB host is set.
- */
 const HAS_DB = !!process.env.DB_HOST;
 const d = HAS_DB ? describe : describe.skip;
 
@@ -17,6 +12,9 @@ const ME = 'ak_me';
 const OTHER = 'ak_other';
 const BLOCK_MS = 180_000;
 const START = Date.UTC(2025, 0, 1);
+/** The first block of a day. */
+const day = (days: number) => days * 480;
+const timeOf = (block: number) => START + block * BLOCK_MS;
 
 type Price = Record<string, string | null>;
 interface Trade {
@@ -52,6 +50,28 @@ const trade = (
 });
 
 const p = (ae: string | null, usd: string | null): Price => ({ ae, usd });
+
+async function insertTrades(ds: DataSource, trades: Trade[]) {
+  for (const t of trades) {
+    await ds.query(
+      `INSERT INTO transactions
+         (tx_hash, sale_address, tx_type, block_height, address, volume,
+          amount, unit_price, buy_price, created_at)
+       VALUES ('th_' || (SELECT count(*) FROM transactions),
+               $1, $2, $3, $4, $5, $6, '{}', $7, $8)`,
+      [
+        t.sale,
+        t.type,
+        t.block,
+        t.address,
+        t.volume,
+        JSON.stringify(t.amount),
+        JSON.stringify(t.buyPrice),
+        new Date(timeOf(t.block) + t.microBlock * 3_000),
+      ],
+    );
+  }
+}
 
 const handPicked: Trade[] = [
   trade('ct_ties', 'buy', 100, ME, '10', p('10', '20'), p('1', '2')),
@@ -124,7 +144,9 @@ function expectSameResult(actual: TokenPnlResult, expected: TokenPnlResult) {
   }
 }
 
-d('BclPnlService cumulative batch (integration)', () => {
+// calculateTokenPnls answers one account and height per query, so it is what
+// the batches are checked against.
+d('BclPnlService batches (integration)', () => {
   let db: IsolatedDb;
   let runner: QueryRunner;
   let service: BclPnlService;
@@ -137,26 +159,7 @@ d('BclPnlService cumulative batch (integration)', () => {
     await db.dataSource.synchronize();
     await installTransactionPriceColumns(db.dataSource);
 
-    const trades = [...handPicked, ...generatedTrades()];
-    for (const [i, t] of trades.entries()) {
-      await db.dataSource.query(
-        `INSERT INTO transactions
-           (tx_hash, sale_address, tx_type, block_height, address, volume,
-            amount, unit_price, buy_price, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', $8, $9)`,
-        [
-          `th_${i}`,
-          t.sale,
-          t.type,
-          t.block,
-          t.address,
-          t.volume,
-          JSON.stringify(t.amount),
-          JSON.stringify(t.buyPrice),
-          new Date(START + t.block * BLOCK_MS + t.microBlock * 3_000),
-        ],
-      );
-    }
+    await insertTrades(db.dataSource, [...handPicked, ...generatedTrades()]);
     await db.dataSource.query('ANALYZE transactions');
 
     // Tied trades come back in index order, so both sides must use the index
@@ -206,6 +209,44 @@ d('BclPnlService cumulative batch (integration)', () => {
     }
   }
 
+  it.each([undefined, 130])(
+    'matches calculateTokenPnls for many accounts at once, from block %s',
+    async (from) => {
+      const heights = [401, 100, 130, 131, 130, 250];
+      const addresses = [ME, OTHER, 'ak_nobody', ME];
+
+      const batch = await service.calculateTokenPnlsBatchForAddresses(
+        addresses,
+        heights,
+        from,
+      );
+
+      expect([...batch.keys()]).toEqual([ME, OTHER, 'ak_nobody']);
+      for (const [address, byHeight] of batch) {
+        expect([...byHeight.keys()]).toEqual([401, 100, 130, 131, 250]);
+        for (const [height, result] of byHeight) {
+          expectSameResult(
+            result,
+            await service.calculateTokenPnls(address, height, from),
+          );
+        }
+      }
+    },
+  );
+
+  it('have no results without accounts, heights or days', async () => {
+    const none = new Map();
+
+    expect(await service.calculateTokenPnlsBatch(ME, [])).toEqual(none);
+    expect(
+      await service.calculateTokenPnlsBatchForAddresses([], [100]),
+    ).toEqual(none);
+    expect(await service.calculateTokenPnlsBatchForAddresses([ME], [])).toEqual(
+      none,
+    );
+    expect(await service.calculateDailyPnlBatch(ME, [])).toEqual(none);
+  });
+
   it('prices a micro-block tie the way the single-height lookup does', async () => {
     const batch = await service.calculateTokenPnlsBatch(ME, [100, 131]);
     const expected = await service.calculateTokenPnls(ME, 131);
@@ -232,6 +273,257 @@ d('BclPnlService cumulative batch (integration)', () => {
       invested: { ae: 5, usd: 10 },
       current_value: { ae: 0, usd: 0 },
       gain: { ae: 2, usd: 4 },
+    });
+  });
+});
+
+// Worked out by hand. Each case has an account and tokens of its own.
+d('BclPnlService worked examples (integration)', () => {
+  let db: IsolatedDb;
+  let ds: DataSource;
+  let service: BclPnlService;
+
+  /** An AE amount and its value at that many USD per AE. */
+  const at = (ae: number, rate: number) => p(String(ae), String(ae * rate));
+  const pnl = (
+    price: [number, number],
+    invested: [number, number],
+    value: [number, number],
+    gain: [number, number],
+  ) => {
+    const amount = ([ae, usd]: [number, number]) => ({ ae, usd });
+    return {
+      current_unit_price: amount(price),
+      percentage: invested[0] ? (gain[0] / invested[0]) * 100 : 0,
+      invested: amount(invested),
+      current_value: amount(value),
+      gain: amount(gain),
+    };
+  };
+
+  beforeAll(async () => {
+    db = await createIsolatedDatabase({
+      entities: [Transaction],
+      migrations: [],
+    });
+    ds = db.dataSource;
+    await ds.synchronize();
+    await installTransactionPriceColumns(ds);
+    service = new BclPnlService(ds.getRepository(Transaction));
+  }, 60_000);
+
+  afterAll(async () => {
+    if (db) await db.drop();
+  }, 60_000);
+
+  it('counts everything spent, received and still held', async () => {
+    await insertTrades(ds, [
+      trade(
+        'ct_all',
+        'create_community',
+        10,
+        'ak_all',
+        '10',
+        at(10, 2),
+        at(1, 2),
+      ),
+      trade('ct_all', 'buy', 20, 'ak_all', '10', at(30, 2), at(3, 2)),
+      trade('ct_all', 'sell', 30, 'ak_all', '5', at(20, 3), at(4, 3)),
+      // In the block asked for: its price counts, the trade does not.
+      trade('ct_all', 'sell', 40, 'ak_all', '1', at(5, 4), at(5, 4)),
+      trade('ct_all', 'buy', 41, 'ak_other', '1', at(9, 9), at(9, 9)),
+    ]);
+
+    const result = await service.calculateTokenPnls('ak_all', 40);
+
+    expect(result).toEqual({
+      // Spent 40 AE ($80), got 20 AE ($60) back and holds 15 at 5 AE ($20).
+      pnls: { ct_all: pnl([5, 20], [40, 80], [75, 300], [55, 280]) },
+      totalCostBasisAe: 40,
+      totalCostBasisUsd: 80,
+      totalCurrentValueAe: 75,
+      totalCurrentValueUsd: 300,
+      totalGainAe: 55,
+      totalGainUsd: 280,
+    });
+  });
+
+  it('sums the tokens of an account', async () => {
+    await insertTrades(ds, [
+      trade('ct_sum1', 'buy', 10, 'ak_sum', '1', at(1, 2), at(3, 2)),
+      trade('ct_sum2', 'buy', 10, 'ak_sum', '2', at(8, 2), at(1, 2)),
+    ]);
+
+    expect(await service.calculateTokenPnls('ak_sum', 11)).toMatchObject({
+      totalCostBasisAe: 9,
+      totalCostBasisUsd: 18,
+      totalCurrentValueAe: 5,
+      totalCurrentValueUsd: 10,
+      totalGainAe: -4,
+      totalGainUsd: -8,
+    });
+  });
+
+  it('gives a range of blocks only the gains of its sells, at the average cost', async () => {
+    await insertTrades(ds, [
+      // 20 tokens for 40 AE ($100): 2 AE ($5) each.
+      trade('ct_range', 'buy', 100, 'ak_range', '10', at(10, 1), at(1, 1)),
+      trade('ct_range', 'buy', 200, 'ak_range', '10', at(30, 3), at(3, 3)),
+      trade('ct_range', 'sell', 300, 'ak_range', '5', at(15, 3), at(3, 4)),
+      trade('ct_range', 'sell', 400, 'ak_range', '5', at(5, 2), at(1, 2)),
+    ]);
+    const inRange = async (from: number, to: number) =>
+      (await service.calculateTokenPnls('ak_range', to, from)).pnls.ct_range;
+
+    expect(await inRange(300, 400)).toEqual(
+      pnl([1, 2], [10, 25], [15, 30], [5, 20]),
+    );
+    expect(await inRange(301, 401)).toEqual(
+      pnl([1, 2], [10, 25], [10, 20], [-5, -15]),
+    );
+    expect(await inRange(401, 500)).toEqual(
+      pnl([1, 2], [0, 0], [10, 20], [0, 0]),
+    );
+  });
+
+  it('gives each day the gains of its sells, midnight belonging to the day it starts', async () => {
+    await insertTrades(ds, [
+      trade('ct_day', 'buy', 10, 'ak_day', '10', at(10, 2), at(1, 2)),
+      trade('ct_day', 'sell', day(1), 'ak_day', '2', at(4, 2), at(2, 2)),
+      trade('ct_day', 'sell', day(1) + 100, 'ak_day', '1', at(3, 4), at(3, 4)),
+      trade('ct_day', 'sell', day(1) + 99, 'ak_other', '1', at(9, 2), at(3, 4)),
+      trade('ct_day', 'sell', day(2), 'ak_day', '1', at(6, 2), at(6, 2)),
+    ]);
+    const window = (n: number) => ({
+      dayStartTs: timeOf(day(n)),
+      snapshotTs: timeOf(day(n + 1)),
+    });
+
+    const days = await service.calculateDailyPnlBatch('ak_day', [
+      window(1),
+      window(0),
+      window(2),
+      window(-1),
+    ]);
+
+    expect([...days].map(([end, { pnls }]) => [end, pnls.ct_day])).toEqual([
+      [window(1).snapshotTs, pnl([3, 12], [3, 6], [21, 84], [4, 14])],
+      [window(0).snapshotTs, pnl([1, 2], [0, 0], [10, 20], [0, 0])],
+      [window(2).snapshotTs, pnl([6, 12], [1, 2], [36, 72], [5, 10])],
+      [window(-1).snapshotTs, undefined],
+    ]);
+  });
+
+  it('reads trades and prices as of one moment when asked to', async () => {
+    await insertTrades(ds, [
+      trade('ct_now', 'buy', 10, 'ak_now', '10', at(10, 2), at(1, 2)),
+    ]);
+    // Someone else's trade lands after the first of the two reads.
+    const transaction = ds.manager.transaction.bind(ds.manager);
+    const spy = jest.spyOn(ds.manager, 'transaction').mockImplementation(((
+      isolation: any,
+      work: any,
+    ) =>
+      transaction(isolation, async (manager) => {
+        const query = manager.query.bind(manager);
+        jest
+          .spyOn(manager, 'query')
+          .mockImplementationOnce(async (sql, params) => {
+            const rows = await query(sql, params);
+            await insertTrades(ds, [
+              trade('ct_now', 'buy', 11, 'ak_other', '1', at(7, 2), at(7, 2)),
+            ]);
+            return rows;
+          });
+        return work(manager);
+      })) as any);
+
+    const before = await service.calculateTokenPnlsBatch(
+      'ak_now',
+      [20],
+      true,
+      true,
+    );
+    spy.mockRestore();
+    const after = await service.calculateTokenPnlsBatch(
+      'ak_now',
+      [20],
+      true,
+      true,
+    );
+
+    expect(before.get(20)!.totalCurrentValueAe).toBe(10);
+    expect(after.get(20)!.totalCurrentValueAe).toBe(70);
+  });
+
+  describe('trading stats', () => {
+    const stats = (address: string, from: number, to: number) =>
+      service.calculateTradingStats(
+        address,
+        new Date(timeOf(day(from))),
+        new Date(timeOf(day(to))),
+      );
+
+    it('judge the sells of the days asked for by the average cost', async () => {
+      await insertTrades(ds, [
+        // 20 tokens for 40 AE ($50): 2 AE ($2.5) each.
+        trade('ct_st', 'buy', day(0), 'ak_st', '10', at(10, 2), at(1, 2)),
+        trade('ct_st', 'buy', day(1), 'ak_st', '10', at(30, 1), at(3, 1)),
+        trade('ct_st', 'sell', day(2), 'ak_st', '1', at(90, 1), at(1, 1)),
+        trade('ct_st', 'sell', day(3), 'ak_st', '5', at(20, 1), at(4, 1)),
+        // Breaks even in AE, though at that day's rate it is the best in USD.
+        trade('ct_st', 'sell', day(4), 'ak_st', '2', at(4, 10), at(2, 10)),
+        trade('ct_st', 'sell', day(5), 'ak_st', '2', at(5, 1), at(1, 1)),
+        trade('ct_st', 'sell', day(5), 'ak_st', '1', at(1, 1), at(1, 1)),
+        trade('ct_st', 'sell', day(6), 'ak_st', '1', at(80, 1), at(1, 1)),
+      ]);
+
+      const result = await stats('ak_st', 3, 6);
+
+      expect(result).toMatchObject({
+        topWin: { ae: 10, usd: 7.5 },
+        winRate: 50,
+        totalTrades: 4,
+        winningTrades: 2,
+      });
+      // Held since the first buy: 3, 4, 5 and 5 days.
+      expect(result.avgDurationSeconds).toBe(4.25 * 86_400);
+    });
+
+    it('value what is still held at the latest price anyone paid', async () => {
+      await insertTrades(ds, [
+        trade('ct_held', 'buy', day(0), 'ak_held', '10', at(20, 2), at(2, 2)),
+        trade('ct_held', 'sell', day(1), 'ak_held', '4', at(8, 2), at(1, 2)),
+        trade('ct_held', 'buy', day(2), 'ak_other', '1', at(3, 5), at(3, 5)),
+        trade(
+          'ct_held',
+          'buy',
+          day(3),
+          'ak_other',
+          '1',
+          at(1, 1),
+          p('NaN', 'NaN'),
+        ),
+        trade('ct_gone', 'buy', day(0), 'ak_held', '1', at(5, 2), at(5, 2)),
+        trade('ct_gone', 'sell', day(1), 'ak_held', '1', at(1, 2), at(1, 2)),
+      ]);
+
+      // 6 left at 3 AE ($15) that cost 2 AE ($4) each.
+      expect((await stats('ak_held', 8, 9)).unrealizedProfit).toEqual({
+        ae: 6,
+        usd: 66,
+      });
+    });
+
+    it('are zero for an account that never traded', async () => {
+      expect(await stats('ak_nobody', 0, 9)).toEqual({
+        topWin: { ae: 0, usd: 0 },
+        unrealizedProfit: { ae: 0, usd: 0 },
+        winRate: 0,
+        avgDurationSeconds: 0,
+        totalTrades: 0,
+        winningTrades: 0,
+      });
     });
   });
 });

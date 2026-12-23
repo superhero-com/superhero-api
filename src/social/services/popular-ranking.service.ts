@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { Post } from '../entities/post.entity';
 import { Tip } from '@/tipping/entities/tip.entity';
 import { TrendingTag } from '@/trending-tags/entities/trending-tags.entity';
@@ -190,7 +190,8 @@ export class PopularRankingService implements OnModuleDestroy {
       return offset + limit;
     }
 
-    return offset + this.getDiversityCandidateLimit(limit);
+    const roundsBefore = Math.ceil(offset / limit);
+    return roundsBefore * limit + this.getDiversityCandidateLimit(limit);
   }
 
   private getDiversityAuthorKey(
@@ -210,8 +211,12 @@ export class PopularRankingService implements OnModuleDestroy {
       return items.slice(offset, offset + limit);
     }
 
-    return paginateByAuthorDiversity(items, limit, offset, (item) =>
-      this.getDiversityAuthorKey(item),
+    return paginateByAuthorDiversity(
+      items,
+      limit,
+      offset,
+      (item) => this.getDiversityAuthorKey(item),
+      this.getDiversityCandidateLimit(limit),
     );
   }
 
@@ -329,7 +334,7 @@ export class PopularRankingService implements OnModuleDestroy {
         where: {
           id: In(chunk),
           is_hidden: false,
-          post_id: null,
+          post_id: IsNull(),
           // When a content-language filter is active, the ranked cache stays
           // language-agnostic (one shared cache); membership is narrowed here.
           ...(language ? { language } : {}),
@@ -506,7 +511,7 @@ export class PopularRankingService implements OnModuleDestroy {
         ? await this.postRepository.findBy({
             id: In(postIds),
             is_hidden: false,
-            post_id: null,
+            post_id: IsNull(),
           })
         : [];
 
@@ -1070,16 +1075,27 @@ export class PopularRankingService implements OnModuleDestroy {
     }
 
     const hourBucket = Math.floor(Date.now() / (60 * 60 * 1000));
-    const seed = `${id}:${hourBucket}`;
+    return (
+      this.hashToFraction(`${id}:${hourBucket}`) *
+      POPULAR_RANKING_CONFIG.TIE_ROTATION_EPSILON
+    );
+  }
+
+  /** Always the same number in [0, 1) for a seed. */
+  private hashToFraction(seed: string): number {
     let hash = 0x811c9dc5; // FNV-1a
     for (let i = 0; i < seed.length; i++) {
       hash ^= seed.charCodeAt(i);
       hash = Math.imul(hash, 0x01000193);
     }
-
-    return (
-      ((hash >>> 0) / 0x100000000) * POPULAR_RANKING_CONFIG.TIE_ROTATION_EPSILON
-    );
+    // FNV-1a hardly mixes in the last characters, which are all that differs
+    // from one hour or day to the next. This is MurmurHash3's final mix.
+    hash ^= hash >>> 16;
+    hash = Math.imul(hash, 0x85ebca6b);
+    hash ^= hash >>> 13;
+    hash = Math.imul(hash, 0xc2b2ae35);
+    hash ^= hash >>> 16;
+    return (hash >>> 0) / 0x100000000;
   }
 
   private computeFreshnessFactor(input: PopularScoreInput): number {
@@ -1150,14 +1166,7 @@ export class PopularRankingService implements OnModuleDestroy {
     }
 
     const dayBucket = Math.floor(Date.now() / (24 * 60 * 60 * 1000));
-    const seed = `${id}:${dayBucket}`;
-    let hash = 0x811c9dc5; // FNV-1a
-    for (let i = 0; i < seed.length; i++) {
-      hash ^= seed.charCodeAt(i);
-      hash = Math.imul(hash, 0x01000193);
-    }
-
-    const normalized = (hash >>> 0) / 0x100000000; // [0, 1)
+    const normalized = this.hashToFraction(`${id}:${dayBucket}`);
     return (
       (normalized * 2 - 1) * POPULAR_RANKING_CONFIG.DAILY_SHUFFLE_MAGNITUDE
     );
