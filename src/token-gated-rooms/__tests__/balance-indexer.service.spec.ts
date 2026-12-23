@@ -20,8 +20,13 @@ describe('BalanceIndexerService', () => {
     const tokenBalanceStore = {
       value: opts.existingBalance ?? null,
     };
+    const allowlistQuery = {
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue(opts.tokenRows ?? []),
+    };
     const tokenRepository = {
-      find: jest.fn().mockResolvedValue(opts.tokenRows ?? []),
+      createQueryBuilder: jest.fn(() => allowlistQuery),
       findOne: jest.fn(),
     };
     const tokenBalanceRepository = {
@@ -48,6 +53,7 @@ describe('BalanceIndexerService', () => {
     return {
       service,
       tokenRepository,
+      allowlistQuery,
       tokenBalanceRepository,
       eventEmitter,
       tokenBalanceStore,
@@ -192,9 +198,9 @@ describe('BalanceIndexerService', () => {
     });
 
     it('onLiveTx refreshes the allowlist on a create_community tx', async () => {
-      const { service, tokenRepository } = makeService({ tokenRows: [] });
+      const { service, allowlistQuery } = makeService({ tokenRows: [] });
       await service.refreshAllowlist();
-      tokenRepository.find.mockResolvedValue([{ address: 'ct_fresh' }]);
+      allowlistQuery.getRawMany.mockResolvedValue([{ address: 'ct_fresh' }]);
       await service.onLiveTx({
         hash: 'th_x',
         type: 'ContractCallTx',
@@ -204,15 +210,15 @@ describe('BalanceIndexerService', () => {
     });
 
     it('onLiveTx ignores non-create_community txs', async () => {
-      const { service, tokenRepository } = makeService({ tokenRows: [] });
+      const { service, allowlistQuery } = makeService({ tokenRows: [] });
       await service.refreshAllowlist();
-      tokenRepository.find.mockClear();
+      allowlistQuery.getRawMany.mockClear();
       await service.onLiveTx({
         hash: 'th_y',
         type: 'ContractCallTx',
         function: 'buy',
       } as any);
-      expect(tokenRepository.find).not.toHaveBeenCalled();
+      expect(allowlistQuery.getRawMany).not.toHaveBeenCalled();
     });
   });
 

@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Repository } from 'typeorm';
+import { Any, FindOptionsSelect, IsNull, Repository } from 'typeorm';
 import { Post } from '../entities/post.entity';
 import { Tip } from '@/tipping/entities/tip.entity';
 import { TrendingTag } from '@/trending-tags/entities/trending-tags.entity';
@@ -27,6 +27,9 @@ import type { PostLanguageFilter } from '../utils/post-language.util';
 import { paginateByAuthorDiversity } from '../utils/author-diversity-pagination';
 
 export type PopularWindow = '24h' | '7d' | 'all';
+
+type RankedItem =
+  Pick<Post, 'id' | 'sender_address'> | PopularRankingContentItem;
 
 interface PopularScoreItem {
   postId: string;
@@ -194,9 +197,7 @@ export class PopularRankingService implements OnModuleDestroy {
     return roundsBefore * limit + this.getDiversityCandidateLimit(limit);
   }
 
-  private getDiversityAuthorKey(
-    item: Post | PopularRankingContentItem,
-  ): string {
+  private getDiversityAuthorKey(item: RankedItem): string {
     if (item.sender_address) {
       return item.sender_address;
     }
@@ -204,9 +205,11 @@ export class PopularRankingService implements OnModuleDestroy {
     return `${'type' in item ? item.type : 'post'}:${item.id}`;
   }
 
-  private paginateDiversifiedRankedItems<
-    T extends Post | PopularRankingContentItem,
-  >(items: T[], limit: number, offset: number): T[] {
+  private paginateDiversifiedRankedItems(
+    items: RankedItem[],
+    limit: number,
+    offset: number,
+  ): RankedItem[] {
     if (!POPULAR_RANKING_CONFIG.AUTHOR_DIVERSITY.ENABLED || limit <= 0) {
       return items.slice(offset, offset + limit);
     }
@@ -323,16 +326,15 @@ export class PopularRankingService implements OnModuleDestroy {
       }
     }
 
-    const CHUNK_SIZE = 1000;
     const existingIdsSet = new Set<string>();
 
-    for (let i = 0; i < postIds.length; i += CHUNK_SIZE) {
-      const chunk = postIds.slice(i, i + CHUNK_SIZE);
-      // Existence check over every ranked id per request — don't drag the JSON
-      // blob columns back.
+    if (postIds.length > 0) {
+      // Existence check over every ranked id — don't drag the JSON blob
+      // columns back. Any sends the ids as one array parameter, so thousands
+      // of them fit in one query.
       const existingPosts = await this.postRepository.find({
         where: {
-          id: In(chunk),
+          id: Any(postIds),
           is_hidden: false,
           post_id: IsNull(),
           // When a content-language filter is active, the ranked cache stays
@@ -488,10 +490,55 @@ export class PopularRankingService implements OnModuleDestroy {
     await this.awaitOrTriggerRecompute(window);
   }
 
-  private async hydrateRankedItems(
+  private async loadRankedPage(
+    window: PopularWindow,
+    rankedIds: string[],
+    limit: number,
+    offset: number,
+  ): Promise<(Post | PopularRankingContentItem)[]> {
+    const page = this.paginateDiversifiedRankedItems(
+      await this.loadRankedItems(
+        window,
+        rankedIds.slice(0, this.getDiversityCandidateEnd(offset, limit)),
+      ),
+      limit,
+      offset,
+    );
+
+    const posts = await this.findVisiblePosts(
+      page.map(({ id }) => id).filter((id) => !id.includes(':')),
+    );
+    const postsById = new Map(posts.map((post) => [post.id, post]));
+    return page
+      .map((item) =>
+        item.id.includes(':')
+          ? (item as PopularRankingContentItem)
+          : postsById.get(item.id),
+      )
+      .filter((item) => !!item);
+  }
+
+  private async findVisiblePosts(
+    ids: string[],
+    select?: FindOptionsSelect<Post>,
+  ): Promise<Post[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    return this.postRepository.find({
+      where: { id: Any(ids), is_hidden: false, post_id: IsNull() },
+      select,
+    });
+  }
+
+  /**
+   * Posts come with their id and author only: that is all paging needs, and it
+   * replays every page before the requested one.
+   */
+  private async loadRankedItems(
     window: PopularWindow,
     ids: string[],
-  ): Promise<(Post | PopularRankingContentItem)[]> {
+  ): Promise<RankedItem[]> {
     if (ids.length === 0) {
       return [];
     }
@@ -506,14 +553,10 @@ export class PopularRankingService implements OnModuleDestroy {
       }
     }
 
-    const posts =
-      postIds.length > 0
-        ? await this.postRepository.findBy({
-            id: In(postIds),
-            is_hidden: false,
-            post_id: IsNull(),
-          })
-        : [];
+    const posts = await this.findVisiblePosts(postIds, {
+      id: true,
+      sender_address: true,
+    });
 
     const pluginItems: PopularRankingContentItem[] = [];
     if (pluginContentIds.length > 0) {
@@ -557,7 +600,7 @@ export class PopularRankingService implements OnModuleDestroy {
 
     const postsMap = new Map(posts.map((p) => [p.id, p]));
     const pluginItemsMap = new Map(pluginItems.map((item) => [item.id, item]));
-    const result: (Post | PopularRankingContentItem)[] = [];
+    const result: RankedItem[] = [];
     for (const id of ids) {
       const post = postsMap.get(id);
       if (post) {
@@ -615,14 +658,8 @@ export class PopularRankingService implements OnModuleDestroy {
         return { items: [], totalItems: verifiedIds.length };
       }
 
-      const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-      const hydrated = await this.hydrateRankedItems(
-        window,
-        verifiedIds.slice(0, candidateEnd),
-      );
-
       return {
-        items: this.paginateDiversifiedRankedItems(hydrated, limit, offset),
+        items: await this.loadRankedPage(window, verifiedIds, limit, offset),
         totalItems: verifiedIds.length,
       };
     }
@@ -636,14 +673,13 @@ export class PopularRankingService implements OnModuleDestroy {
     if (offset >= scored.length) {
       return { items: [], totalItems: scored.length, scoredItems: scored };
     }
-    const candidateEnd = this.getDiversityCandidateEnd(offset, limit);
-    const paginatedIds = scored
-      .slice(0, candidateEnd)
-      .map((item) => item.postId);
-    const items = await this.hydrateRankedItems(window, paginatedIds);
-
     return {
-      items: this.paginateDiversifiedRankedItems(items, limit, offset),
+      items: await this.loadRankedPage(
+        window,
+        scored.map((item) => item.postId),
+        limit,
+        offset,
+      ),
       totalItems: scored.length,
       scoredItems: scored,
     };

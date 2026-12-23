@@ -205,6 +205,23 @@ export function priceColumnsSql(alias: string, column: PriceColumn): string {
   ].join(', ');
 }
 
+// The AE market cap of all tokens at $1. One index probe per token: DISTINCT ON
+// would read and sort every trade.
+export const MARKET_CAP_SUM_SQL = `
+  SELECT COALESCE(SUM(cap.market_cap), 0) AS total
+  FROM (
+    SELECT DISTINCT sale_address FROM transactions WHERE created_at <= $1
+  ) s
+  CROSS JOIN LATERAL (
+    SELECT NULLIF(t.market_cap_ae, 'NaN') AS market_cap
+    FROM transactions t
+    WHERE t.sale_address = s.sale_address
+      AND t.market_cap_ae IS NOT NULL
+      AND t.created_at <= $1
+    ORDER BY t.created_at DESC
+    LIMIT 1
+  ) cap`;
+
 /** The price object as json, identical to what the json column held. */
 export function priceJsonSql(alias: string, column: PriceColumn): string {
   return `transaction_price_json(${alias}.${column}_ae, ${RATE_CODES.map(

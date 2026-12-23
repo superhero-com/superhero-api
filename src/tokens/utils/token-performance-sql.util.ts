@@ -99,9 +99,27 @@ function windowObject({ key, volume }: (typeof WINDOWS)[number]): string {
   ) AS ${key}`;
 }
 
-const TOKEN_PERFORMANCE_SELECT_SQL = `
-  WITH active AS (
-    SELECT t.sale_address FROM token t WHERE ${hasTrades('t')}
+const TRADED_TOKENS_SQL = `
+  SELECT t.sale_address FROM token t WHERE ${hasTrades('t')}`;
+
+// Whether the stored stats still count a trade in the longest window.
+const HAD_RECENT_TRADES = `tp.past_30d->>'volume' IS NOT NULL`;
+
+// The stats of every other token can only change through a trade dated before
+// the longest window. The stored rows bring in tokens whose trades have since
+// left it or were rolled back.
+const RECENTLY_TRADED_TOKENS_SQL = `
+  SELECT t.sale_address FROM token t
+  WHERE ${hasTrades('t')} AND t.sale_address IN (
+    SELECT x.sale_address FROM transactions x
+    WHERE x.created_at > NOW() - INTERVAL '30 days'
+    UNION ALL
+    SELECT tp.sale_address FROM token_performance tp
+    WHERE ${HAD_RECENT_TRADES}
+  )`;
+
+const tokenPerformanceSelectSql = (tokensSql: string) => `
+  WITH active AS (${tokensSql}
   ),
   volumes AS (
     SELECT
@@ -146,10 +164,10 @@ const TOKEN_PERFORMANCE_SELECT_SQL = `
 
 // Unchanged rows are dropped before the INSERT: ON CONFLICT locks, and so
 // rewrites the page of, every row it matches. json has no equality operator, hence ::text.
-export const UPSERT_TOKEN_PERFORMANCE_SQL = `
+const upsertTokenPerformanceSql = (tokensSql: string) => `
   WITH changed AS (
     INSERT INTO token_performance (sale_address, past_24h, past_7d, past_30d, all_time)
-    SELECT * FROM (${TOKEN_PERFORMANCE_SELECT_SQL}) c
+    SELECT * FROM (${tokenPerformanceSelectSql(tokensSql)}) c
     WHERE NOT EXISTS (
       SELECT 1 FROM token_performance tp
       WHERE tp.sale_address = c.sale_address
@@ -167,14 +185,34 @@ export const UPSERT_TOKEN_PERFORMANCE_SQL = `
   SELECT count(*)::int AS count FROM changed
 `;
 
-export const DELETE_STALE_TOKEN_PERFORMANCE_SQL = `
+const isTraded = `
+      SELECT 1 FROM token t
+      WHERE t.sale_address = tp.sale_address AND ${hasTrades('t')}`;
+
+const deleteTokenPerformanceSql = (where: string) => `
   WITH removed AS (
     DELETE FROM token_performance tp
-    WHERE NOT EXISTS (
-      SELECT 1 FROM token t
-      WHERE t.sale_address = tp.sale_address AND ${hasTrades('t')}
-    )
+    WHERE ${where}
     RETURNING 1
   )
   SELECT count(*)::int AS count FROM removed
 `;
+
+interface TokenPerformanceRefreshSql {
+  deleteStale: string;
+  upsert: string;
+}
+
+export const REFRESH_ALL_TOKEN_PERFORMANCE_SQL: TokenPerformanceRefreshSql = {
+  deleteStale: deleteTokenPerformanceSql(`NOT EXISTS (${isTraded})`),
+  upsert: upsertTokenPerformanceSql(TRADED_TOKENS_SQL),
+};
+
+export const REFRESH_RECENT_TOKEN_PERFORMANCE_SQL: TokenPerformanceRefreshSql =
+  {
+    // OFFSET 0 keeps this a probe per matching row, not a join of every token.
+    deleteStale: deleteTokenPerformanceSql(
+      `${HAD_RECENT_TRADES} AND NOT EXISTS (${isTraded} OFFSET 0)`,
+    ),
+    upsert: upsertTokenPerformanceSql(RECENTLY_TRADED_TOKENS_SQL),
+  };

@@ -298,5 +298,31 @@ d('raw queries over the transactions price columns', () => {
         (controller as any).getMarketCapSum('2026-01-05'),
       ).resolves.toEqual({ date: '2026-01-05', sum: 100 });
     });
+
+    describe('with a trade that has no market cap', () => {
+      beforeAll(async () => {
+        await ds.query(
+          `UPDATE transactions SET market_cap_ae = NULL WHERE tx_hash = 'th_v4'`,
+        );
+      });
+
+      it.each([
+        ['before the first trade', '2026-01-02T00:59:59Z', '0'],
+        ['at the first trade', '2026-01-02T01:00:00Z', '50'],
+        ['with both tokens priced', '2026-01-02T03:30:00Z', '150'],
+        // ct_b keeps its earlier 50.
+        ['after the trade without one', '2026-01-02T04:30:00Z', '150'],
+        ['after a NaN market cap', '2026-01-03T00:00:00Z', '100'],
+      ])(
+        'sums the latest market cap of every token %s',
+        async (_, until, sum) => {
+          const analytics = build(CacheDailyAnalyticsDataService, {
+            transactionsRepository: repository(),
+          });
+          const total = await (analytics as any).getMarketCapSum(until);
+          expect(total.toString()).toBe(sum);
+        },
+      );
+    });
   });
 });

@@ -100,6 +100,22 @@ test('a cached profile read cannot erase a replacement marker', { skip: !url }, 
   assert.ok((await row(c)).replaced_at, 'only an uncached retention check may clear the marker');
 });
 
+test('reading a profile records the first link of an image and writes nothing after it', { skip: !url }, async () => {
+  const address = AccountMemory.generate().address, c = cid('r');
+  await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready)
+    VALUES($1,$2,$3,'avatar','[]',100,true)`, [config.scope,c,address]);
+  let writes = 0;
+  const counted = { query: (sql, params) => { if (/^\s*UPDATE/i.test(sql)) writes++; return db.query(sql, params); } };
+  const read = () => new ProfileMediaService(counted, {}, { links: async () => ({avatar:c}) }, config).images(address);
+
+  const first = await read();
+  const { last_linked_at } = await row(c);
+  assert.ok(last_linked_at);
+  assert.deepEqual(await read(), first);
+  assert.equal(writes, 1);
+  assert.deepEqual((await row(c)).last_linked_at, last_linked_at);
+});
+
 test('journal survives partial deletion; cleanup retries, stops serving old bytes, releases capacity and permits re-upload', { skip: !url }, async () => {
   // Use a new scope so earlier protected fixtures cannot affect the worker.
   const scope = { ...config, scope: 'cleanup-retry' }, c = cid('j');

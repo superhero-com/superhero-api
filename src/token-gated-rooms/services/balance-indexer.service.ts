@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { ConfigType } from '@nestjs/config';
-import { EntityManager, IsNull, Not, Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { BigNumber } from 'bignumber.js';
 import { Token } from '@/tokens/entities/token.entity';
 import { LIVE_TX_EVENT, LiveTxEventPayload } from '@/mdw-sync/events';
@@ -96,10 +96,12 @@ export class BalanceIndexerService {
     }
     this.reloading = (async () => {
       try {
-        const rows = await this.tokenRepository.find({
-          where: { address: Not(IsNull()) },
-          select: { address: true },
-        });
+        // Raw rows: building ~80k entities blocks the event loop.
+        const rows = await this.tokenRepository
+          .createQueryBuilder('token')
+          .select('token.address', 'address')
+          .where('token.address IS NOT NULL')
+          .getRawMany<{ address: string }>();
         const next = new Set<string>();
         for (const row of rows) {
           if (row.address) {

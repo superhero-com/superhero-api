@@ -490,12 +490,6 @@ export class PostsController {
         );
       const totalPages = Math.ceil(totalItems / limit);
 
-      const rankedPostIds = rankedItems
-        .filter((item) => !this.isPluginContentItem(item))
-        .map((item) => item.id);
-      const hydratedPosts = await this.fetchPostsWithRelations(rankedPostIds);
-      const postsById = new Map(hydratedPosts.map((post) => [post.id, post]));
-
       // Transform items to include type discriminator
       const transformedItems = rankedItems.map((item) => {
         if (this.isPluginContentItem(item)) {
@@ -516,8 +510,7 @@ export class PostsController {
           };
         }
         // Regular post
-        const hydratedPost = postsById.get(item.id);
-        return this.mapRegularPostItem((hydratedPost || item) as any);
+        return this.mapRegularPostItem(item as any);
       });
 
       await this.attachTrendMentionsPerformance(

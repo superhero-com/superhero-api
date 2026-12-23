@@ -4,7 +4,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DataSource, QueryRunner, Repository } from 'typeorm';
 import { TransactionPriceColumns1718900000048 } from '@/migrations/1718900000048-TransactionPriceColumns';
-import { UPSERT_TOKEN_PERFORMANCE_SQL } from '@/tokens/utils/token-performance-sql.util';
+import { REFRESH_ALL_TOKEN_PERFORMANCE_SQL } from '@/tokens/utils/token-performance-sql.util';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { priceJson, TEST_RATES } from '@/test/harness/transaction-prices';
 import {
@@ -462,7 +462,9 @@ d('transactions price columns (migration 1718900000048)', () => {
       async (manager) => {
         await manager.query('SET LOCAL enable_seqscan = off');
         await manager.query('SET LOCAL enable_bitmapscan = off');
-        return manager.query(`EXPLAIN ${UPSERT_TOKEN_PERFORMANCE_SQL}`);
+        return manager.query(
+          `EXPLAIN ${REFRESH_ALL_TOKEN_PERFORMANCE_SQL.upsert}`,
+        );
       },
     );
     expect(plan.map((row) => row['QUERY PLAN']).join('\n')).toContain(
