@@ -637,6 +637,43 @@ d('ProfileXPostingRewardService (integration)', () => {
       );
     });
 
+    it.each<[string, () => Promise<unknown>]>([
+      ['not checked', async () => undefined],
+      ['checked', () => check()],
+    ])(
+      'that an address linked after it earned, and %s, is free for its owner',
+      async (_case, checkAgain) => {
+        post('superhero.com');
+        await check();
+        nextDay();
+        await link(ANN, 'bob');
+        await checkAgain();
+
+        await link(BOB, 'bob');
+        post('superhero.com', { by: '200' });
+        await check(BOB);
+
+        expect(transfers.map(({ to }) => to)).toEqual([ANN, BOB]);
+      },
+    );
+
+    it('of someone else does not stop an address that links it from earning with its own', async () => {
+      await link(BOB, 'bob');
+      await check(BOB);
+      await refer();
+      await check();
+      nextDay();
+
+      await link(ANN, 'bob');
+      expect((await check()).status).toBe('paid');
+      nextDay();
+      await link(ANN, 'ann');
+      await refer();
+      await check();
+
+      expect(sent).toEqual(['welcome: 5', 'post: 10', 'post: 10']);
+    });
+
     it('that an address uses earns nothing for another one', async () => {
       await check();
       x.reads = [];

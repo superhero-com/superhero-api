@@ -1268,6 +1268,8 @@ export class ProfileXPostingRewardService {
       rewardEntry.rewarded_x_user_id &&
       rewardEntry.rewarded_x_user_id !== xUserProfile.id
     ) {
+      // Unique, and it belongs to the address that earns with it.
+      rewardEntry.x_user_id = null;
       rewardEntry.error = 'x_identity_already_rewarded';
       await this.saveScanState(rewardEntry);
       return;
@@ -2830,6 +2832,8 @@ export class ProfileXPostingRewardService {
       const byUsername = await rewardRepo.findOne({
         where: {
           x_username: xUsername,
+          // One that earned is held to that account, whatever name it links.
+          rewarded_x_user_id: IsNull(),
           address: Not(address),
           status: In(activeStatuses),
         },
