@@ -117,6 +117,10 @@ export class ArticleStorage {
     @Optional() private readonly transport?: ShortsServiceTransport,
   ) {}
 
+  get network(): string {
+    return this.config.network;
+  }
+
   get configured(): boolean {
     return (
       !!this.config.ipfsApi ||
@@ -160,7 +164,13 @@ export class ArticleStorage {
         .toString('utf8')
         .trim()
         .split('\n')
-        .map((line) => JSON.parse(line));
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            throw unavailable();
+          }
+        });
       cid = rows.length === files.length + 1 ? rows.at(-1)?.Hash : undefined;
     } else {
       const result = await this.host(
@@ -200,7 +210,11 @@ export class ArticleStorage {
       return this.verified(cid, out);
     }
     const result = await this.host('read', { cid }, 20_000);
-    if (!Array.isArray(result.files)) throw unavailable();
+    if (
+      !Array.isArray(result.files) ||
+      result.files.length !== FILE_NAMES.length
+    )
+      throw unavailable();
     let total = 0;
     for (const file of result.files) {
       if (!FILE_NAMES.includes(file?.name) || typeof file.data !== 'string')
@@ -218,7 +232,12 @@ export class ArticleStorage {
     out: Record<ArticleFile['name'], Buffer>,
   ) {
     const files = FILE_NAMES.map((name) => ({ name, data: out[name] }));
-    if ((await documentCid(files)) !== cid) throw unavailable();
+    if (
+      files.reduce((sum, file) => sum + file.data.length, 0) >
+        ARTICLE_DOCUMENT_MAX_BYTES ||
+      (await documentCid(files)) !== cid
+    )
+      throw unavailable();
     return out;
   }
 
@@ -276,10 +295,14 @@ export class ArticleStorage {
     const chunks: Buffer[] = [];
     let size = 0;
     if (!response.body) return Buffer.alloc(0);
-    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-      size += chunk.length;
-      if (size > max) throw unavailable();
-      chunks.push(Buffer.from(chunk));
+    try {
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        size += chunk.length;
+        if (size > max) throw unavailable();
+        chunks.push(Buffer.from(chunk));
+      }
+    } catch {
+      throw unavailable();
     }
     return Buffer.concat(chunks);
   }
