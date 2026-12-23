@@ -9,6 +9,7 @@ import { TokenPerformanceViewSinglePass1718900000027 } from '@/migrations/171890
 import { TokenPerformanceTable1718900000036 } from '@/migrations/1718900000036-TokenPerformanceTable';
 import { DexSyncService } from '@/dex/services/dex-sync.service';
 import { TokenPerformance } from '../entities/token-performance.entity';
+import { REFRESH_RECENT_TOKEN_PERFORMANCE_SQL } from '../utils/token-performance-sql.util';
 import { RefreshTokenPerformanceService } from './refresh-token-performance.service';
 
 const d = process.env.DB_HOST ? describe : describe.skip;
@@ -188,9 +189,74 @@ d('token_performance: migration 1718900000036 and refresh', () => {
       `DELETE FROM transactions WHERE sale_address = 'ct_c'`,
     );
 
+    // As when the rollback lands between the delete and the upsert.
+    await expect(
+      db.dataSource.query(REFRESH_RECENT_TOKEN_PERFORMANCE_SQL.upsert),
+    ).resolves.toEqual([{ count: 0 }]);
     await expect(service.refreshPerformance()).resolves.toEqual({
       changed: 0,
       removed: 1,
+    });
+  });
+
+  describe('a refresh between two full ones', () => {
+    // A new service starts with a full refresh, as a restart does.
+    const fullRefresh = () =>
+      new RefreshTokenPerformanceService(db.dataSource).refreshPerformance();
+    const stats = () => snapshot(db.dataSource, 'token_performance');
+    const trade = (hash: string, token: string, ae: string, age: string) =>
+      db.dataSource.query(
+        `INSERT INTO transactions VALUES ($1, $2, 1, $3::json, now() - $4::interval)`,
+        [hash, token, price(ae), age],
+      );
+
+    /** The rows must be what a full refresh would have left. */
+    const expectNothingMissed = async () => {
+      const rows = await stats();
+      await expect(fullRefresh()).resolves.toEqual({ changed: 0, removed: 0 });
+      await expect(stats()).resolves.toEqual(rows);
+    };
+
+    it('adds a token on its first trade', async () => {
+      await db.dataSource.query(`INSERT INTO token VALUES ('ct_new')`);
+      await trade('th_first', 'ct_new', '4', '29 days');
+
+      await expect(service.refreshPerformance()).resolves.toEqual({
+        changed: 1,
+        removed: 0,
+      });
+      await expectNothingMissed();
+    });
+
+    it('updates a token whose last trades left every window', async () => {
+      await db.dataSource.query(
+        `UPDATE transactions SET created_at = created_at - interval '31 days'
+         WHERE sale_address = 'ct_new'`,
+      );
+
+      await expect(service.refreshPerformance()).resolves.toEqual({
+        changed: 1,
+        removed: 0,
+      });
+      const [{ past_30d }] = await db.dataSource.query(
+        `SELECT past_30d FROM token_performance WHERE sale_address = 'ct_new'`,
+      );
+      expect(past_30d.volume).toBeNull();
+      await expectNothingMissed();
+    });
+
+    it('leaves a trade dated before the windows to the next full one', async () => {
+      await trade('th_old', 'ct_new', '99', '60 days');
+
+      await expect(service.refreshPerformance()).resolves.toEqual({
+        changed: 0,
+        removed: 0,
+      });
+      await expect(fullRefresh()).resolves.toEqual({ changed: 1, removed: 0 });
+      await db.dataSource.query(
+        `DELETE FROM transactions WHERE sale_address = 'ct_new'`,
+      );
+      await expect(fullRefresh()).resolves.toEqual({ changed: 0, removed: 1 });
     });
   });
 
