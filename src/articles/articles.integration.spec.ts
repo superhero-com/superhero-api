@@ -427,4 +427,26 @@ d('articles on chain and IPFS (integration)', () => {
     const id = await chainPost(ALICE, 'Bob', [doc.reference]);
     await api().get(`/api/articles/${id}`).expect(404);
   });
+
+  it.each([
+    ['a null character', '\u0000'],
+    ['the first half of a surrogate pair', '\ud83d'],
+    ['the second half of a surrogate pair', '\ude00'],
+  ])('keeps listing articles when one holds %s', async (_, unreadable) => {
+    const { doc, id } = await publish(bob, BOB, { title: 'Good', body: 'b' });
+    const other = await chainPost(BOB, 'Other', [
+      doc.reference,
+      `https://x.example/${unreadable}.png`,
+    ]);
+    try {
+      const list = await api().get('/api/articles?limit=2').expect(200);
+      expect(list.body.items.map((i: { id: string }) => i.id)).toEqual([
+        other,
+        id,
+      ]);
+      await api().get(`/api/articles/${id}`).expect(200);
+    } finally {
+      await ds.query('DELETE FROM posts WHERE id = $1', [other]);
+    }
+  });
 });
