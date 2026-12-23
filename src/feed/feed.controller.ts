@@ -16,6 +16,7 @@ import {
 } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository } from 'typeorm';
+import { notArticleEdit } from '@/articles/article-reference';
 import { Post } from '@/social/entities/post.entity';
 import { Token } from '@/tokens/entities/token.entity';
 import { attachTokenRanks } from '@/tokens/utils/token-rank.util';
@@ -203,6 +204,7 @@ export class FeedController {
     const query = this.postsRepository
       .createQueryBuilder('post')
       .where('post.is_hidden = false')
+      .andWhere(notArticleEdit('post.media'))
       .orderBy('post.created_at', 'DESC')
       .limit(limit);
     applyCursorFilter(query, 'post.created_at', 'post.id', before, excludeIds);

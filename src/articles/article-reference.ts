@@ -28,6 +28,13 @@ export function parseArticleEdit(value: unknown): string | undefined {
   return ARTICLE_ID_PATTERN.test(id) ? id : undefined;
 }
 
+/**
+ * SQL condition that holds unless the post is a new version of an article. The
+ * original post stands for every version, so feeds list only that one.
+ */
+export const notArticleEdit = (media: string) =>
+  `CAST(${media} AS text) !~ '"${ARTICLE_EDIT_PREFIX}[0-9]{1,20}_v3"'`;
+
 /** The article parts of a post's media list, in any order. */
 export function articleMedia(media: unknown) {
   const items = Array.isArray(media) ? media : [];

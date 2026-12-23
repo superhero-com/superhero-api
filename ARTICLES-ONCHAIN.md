@@ -53,6 +53,8 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
 
 Edit: repeat 2–5 with `supersedes` set to the article id. The new post carries `article-edit:<article id>`; readers show the newest version by the same writer. An `article-edit` from another wallet is ignored.
 
+Feeds (`/api/feed`, `/api/posts`, `/api/posts/popular`) leave edit posts out, so comments and tips stay on the first version. `/api/posts/:id` and `/api/posts?search=` still return them.
+
 Delete/hide: the post and the document are permanent. Moderation hides the post in the index (`posts.is_hidden`), which hides the article.
 
 ## Reading

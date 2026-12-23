@@ -183,7 +183,9 @@ describe('FeedController', () => {
         [tradesQb, 'transaction.created_at', 'transaction.tx_hash'],
       ] as const) {
         expect(qb.andWhere).toHaveBeenCalledWith(expect.any(Brackets));
-        const brackets = qb.andWhere.mock.calls[0][0] as Brackets;
+        const brackets = qb.andWhere.mock.calls
+          .map(([condition]) => condition)
+          .find((condition) => condition instanceof Brackets) as Brackets;
         const outer = {
           where: jest.fn().mockReturnThis(),
           orWhere: jest.fn().mockReturnThis(),

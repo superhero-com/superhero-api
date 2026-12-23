@@ -19,6 +19,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { paginate } from 'nestjs-typeorm-paginate';
 import { Repository } from 'typeorm';
+import { notArticleEdit } from '@/articles/article-reference';
 import { Post } from '../entities/post.entity';
 import { PopularRankingService } from '../services/popular-ranking.service';
 import { PopularPostsQueryDto, PostDto } from '../dto';
@@ -318,6 +319,9 @@ export class PostsController {
           '(post.content ILIKE :searchTerm OR topic.name ILIKE :searchTerm)',
           { searchTerm: `%${search}%` },
         );
+      } else {
+        // A search keeps them, so words added in an edit can be found.
+        query.andWhere(notArticleEdit('post.media'));
       }
 
       if (account_address) {
@@ -540,7 +544,8 @@ export class PostsController {
       const fallbackQb = this.postRepository
         .createQueryBuilder('post')
         .where('post.is_hidden = false')
-        .andWhere('post.post_id IS NULL');
+        .andWhere('post.post_id IS NULL')
+        .andWhere(notArticleEdit('post.media'));
       if (language) {
         fallbackQb.andWhere('post.language = :language', { language });
       }

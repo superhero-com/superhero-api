@@ -85,7 +85,7 @@ d('GET /posts list (integration)', () => {
         },
         { provide: getRepositoryToken(Token), useValue: {} },
         { provide: PopularRankingService, useValue: {} },
-        { provide: ReadsService, useValue: {} },
+        { provide: ReadsService, useValue: { recordRead: jest.fn() } },
         { provide: CommunityFactoryService, useValue: {} },
         {
           provide: ProfileReadService,
@@ -202,6 +202,60 @@ d('GET /posts list (integration)', () => {
 
   it('rejects a topic with a leading #', async () => {
     await request(app.getHttpServer()).get('/posts?topic=%23ae').expect(400);
+  });
+
+  describe('an edited article', () => {
+    const reference = `ipfs:superhero:articles:bafy${'a'.repeat(55)}`;
+    const get = (path: string) =>
+      request(app.getHttpServer()).get(path).expect(200);
+
+    beforeAll(async () => {
+      const [draft] = await db.dataSource
+        .getRepository(Topic)
+        .save([{ name: 'draft' }]);
+      await db.dataSource.getRepository(Post).save([
+        post('70_v3', 41, [draft], {
+          media: [reference],
+          content: 'First words',
+        }),
+        post('71_v3', 42, [draft], {
+          media: [reference, 'article-edit:70_v3'],
+          content: 'Second words',
+        }),
+        post('72_v3', 43, [], { post_id: '71_v3', content: 'On the edit' }),
+      ]);
+    });
+
+    afterAll(async () => {
+      await db.dataSource.getRepository(Post).delete(['72_v3']);
+      await db.dataSource.getRepository(Post).delete(['70_v3', '71_v3']);
+      await db.dataSource.getRepository(Topic).delete({ name: 'draft' });
+    });
+
+    it.each([
+      ['', ['72_v3', '70_v3', ...all]],
+      [`account_address=${alice}`, ['72_v3', '70_v3', 'newest', 'defi-only']],
+      ['topic=draft', ['70_v3']],
+      ['topics=draft', ['70_v3']],
+    ])('is listed once with "%s"', async (query, expected) => {
+      const response = await list(query);
+
+      expect(ids(response)).toEqual(expected);
+      expect(response.body.meta.totalItems).toBe(expected.length);
+    });
+
+    it('is listed once when the popular ranking fails', async () => {
+      expect(ids(await get('/posts/popular'))).toEqual(['70_v3', ...all]);
+    });
+
+    it('is found by the words of its newest version', async () => {
+      expect(ids(await list('search=second'))).toEqual(['71_v3']);
+    });
+
+    it('still opens at the edit, with its comments', async () => {
+      expect((await get('/posts/71_v3')).body.content).toBe('Second words');
+      expect(ids(await get('/posts/71_v3/comments'))).toEqual(['72_v3']);
+    });
   });
 
   describe('posts sharing a timestamp', () => {
