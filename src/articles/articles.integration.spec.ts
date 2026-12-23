@@ -326,6 +326,16 @@ d('articles on chain and IPFS (integration)', () => {
     expect(list.items.find((i: { id: string }) => i.id === edit.id)).toBe(
       undefined,
     );
+
+    // The summary is the list item, without asking IPFS for it.
+    const reads = jest.spyOn(storage, 'read');
+    for (const version of [id, edit.id])
+      expect(
+        (await api().get(`/api/articles/${version}/summary`).expect(200)).body,
+      ).toEqual(list.items.find((i: { id: string }) => i.id === id));
+    await api().get(`/api/articles/${forged}/summary`).expect(404);
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockRestore();
   });
 
   it("pins a new version only of the writer's own article", async () => {

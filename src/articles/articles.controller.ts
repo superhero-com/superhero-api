@@ -98,6 +98,15 @@ export class ArticlesController {
     return this.documents.create(owner, body);
   }
 
+  @Get(':id/summary')
+  @ApiOperation({
+    summary: 'One article as the list shows it, without reading IPFS',
+  })
+  @ApiOkResponse({ description: 'The newest version of the article' })
+  summary(@Param('id') id: string) {
+    return this.reader.summary(id);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'One article with its Markdown body, from IPFS' })
   @ApiOkResponse({ description: 'The newest version of the article' })

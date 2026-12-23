@@ -135,7 +135,8 @@ export class ArticlesReader {
     };
   }
 
-  async get(id: string): Promise<ArticleDetail> {
+  /** From the index alone, for callers that cannot wait for IPFS. */
+  async summary(id: string): Promise<ArticleView> {
     if (!ARTICLE_ID_PATTERN.test(id)) throw notFound();
     let root = await this.post(id);
     if (!root) throw notFound();
@@ -153,8 +154,13 @@ export class ArticlesReader {
     const names = await this.names([root.sender_address]);
     const view = this.view(root, latest, names);
     if (!view) throw notFound();
+    return view;
+  }
+
+  async get(id: string): Promise<ArticleDetail> {
+    const view = await this.summary(id);
     const { body, manifest } = await this.document(view.cid);
-    if (manifest.owner !== root.sender_address) throw notFound();
+    if (manifest.owner !== view.author_address) throw notFound();
     return {
       ...view,
       body,
