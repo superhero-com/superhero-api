@@ -1281,6 +1281,15 @@ export class ProfileXPostingRewardService {
       return;
     }
 
+    // Read before the conflict check: an address that earns between the two then
+    // shows up as a conflict, not as one that has since re-linked.
+    const rewardedElsewhere =
+      !rewardEntry.rewarded_x_user_id &&
+      (await this.isXIdentityRewardedElsewhere(
+        rewardEntry.address,
+        xUserProfile.id,
+      ));
+
     // Any active row already holding this x_user_id would make our save below
     // fail on the unique index anyway, so block BEFORE the (paid) posts fetch
     // instead of after it. Username-only conflicts still block only when the
@@ -1307,13 +1316,7 @@ export class ProfileXPostingRewardService {
     // A re-link clears x_user_id on the address that earned, so the check above
     // misses it. Not sticky, and x_user_id is dropped so this row doesn't hold
     // the identity's unique slot against the address it belongs to.
-    if (
-      !rewardEntry.rewarded_x_user_id &&
-      (await this.isXIdentityRewardedElsewhere(
-        rewardEntry.address,
-        xUserProfile.id,
-      ))
-    ) {
+    if (rewardedElsewhere) {
       rewardEntry.x_user_id = null;
       rewardEntry.error = 'x_identity_already_rewarded';
       await this.saveScanState(rewardEntry);

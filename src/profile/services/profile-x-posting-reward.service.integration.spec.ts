@@ -812,6 +812,34 @@ d('ProfileXPostingRewardService (integration)', () => {
       expect(sent).toEqual(['welcome: 5']);
     });
 
+    it.each([1, 2, 3, 4, 5])(
+      'that another address checks in the middle of a check, after its read %i, is given to one of them',
+      async (read) => {
+        await link(BOB, 'ann');
+        post('superhero.com');
+        const rewards = ds.getRepository(ProfileXPostingReward);
+        const findOne = rewards.findOne.bind(rewards);
+        const checked: { status: string; error: string | null }[] = [];
+        let reads = 0;
+        jest.spyOn(rewards, 'findOne').mockImplementation(async (options) => {
+          const found = await findOne(options);
+          if (++reads === read) checked.push(await check(ANN));
+          return found;
+        });
+
+        checked.push(await check(BOB));
+
+        expect(checked).toEqual([
+          expect.objectContaining({ status: 'paid' }),
+          expect.objectContaining({
+            status: 'failed',
+            error: 'This X account is already being used for another reward.',
+          }),
+        ]);
+        expect(sent).toEqual(['welcome: 5']);
+      },
+    );
+
     it('that earned for an address earns nothing for another one later', async () => {
       await refer();
       await check();
