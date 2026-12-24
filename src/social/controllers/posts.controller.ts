@@ -19,7 +19,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { paginate } from 'nestjs-typeorm-paginate';
 import { Repository } from 'typeorm';
-import { notArticleEdit } from '@/articles/article-reference';
+import { newestVersionIn, notArticleEdit } from '@/articles/article-reference';
 import { Post } from '../entities/post.entity';
 import { PopularRankingService } from '../services/popular-ranking.service';
 import { PopularPostsQueryDto, PostDto } from '../dto';
@@ -226,7 +226,7 @@ export class PostsController {
     type: 'string',
     required: false,
     description:
-      'Filter posts by topic names (comma-separated, partial matching)',
+      'Filter posts by topic names (comma-separated, partial matching). An edited article matches on the topics of its newest version.',
   })
   @ApiQuery({
     name: 'language',
@@ -246,7 +246,7 @@ export class PostsController {
     type: 'string',
     required: false,
     description:
-      'Return only posts tagged with exactly this topic (case-insensitive, no leading #)',
+      'Return only posts tagged with exactly this topic (case-insensitive, no leading #). An edited article matches on the topics of its newest version.',
   })
   @ApiOperation({
     operationId: 'listAll',
@@ -301,11 +301,15 @@ export class PostsController {
       .split(',')
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
-    // Only matching on a topic name needs the join. It multiplies posts by
-    // their topics, and collapsing those again means aggregating every post
-    // instead of reading one page off the created_at index.
-    const matchesTopics = Boolean(search) || topicNames.length > 0;
+    // Only a search needs the join. It multiplies posts by their topics, and
+    // collapsing those again means aggregating every post instead of reading one
+    // page off the created_at index.
+    const matchesTopics = Boolean(search);
     const exactTopic = topic ? normalizeTopicName(topic) : undefined;
+
+    const taggedWith = (name: string) =>
+      `SELECT pt.post_id FROM post_topics pt
+      JOIN topics t ON t.id = pt.topic_id WHERE t.name ${name}`;
 
     const buildFilteredQuery = () => {
       const query = this.postRepository.createQueryBuilder('post');
@@ -342,30 +346,16 @@ export class PostsController {
       }
 
       if (topicNames.length > 0) {
-        const topicConditions = topicNames
-          .map((_, index) => `topic.name ILIKE :topicSearch${index}`)
-          .join(' OR ');
-
-        const topicParams = {};
-        topicNames.forEach((topicName, index) => {
-          topicParams[`topicSearch${index}`] = `%${topicName}%`;
-        });
-
-        query.andWhere(`(${topicConditions})`, topicParams);
+        query.andWhere(
+          newestVersionIn(taggedWith('ILIKE ANY(:topicPatterns)')),
+          { topicPatterns: topicNames.map((name) => `%${name}%`) },
+        );
       }
 
-      // A semi-join yields each post once, so this filter needs none of the
-      // join's GROUP BY / COUNT(DISTINCT).
       if (exactTopic) {
-        query.andWhere(
-          `post.id IN (
-            SELECT exact_pt.post_id
-            FROM post_topics exact_pt
-            INNER JOIN topics exact_topic ON exact_topic.id = exact_pt.topic_id
-            WHERE exact_topic.name = :exactTopic
-          )`,
-          { exactTopic },
-        );
+        query.andWhere(newestVersionIn(taggedWith('= :exactTopic')), {
+          exactTopic,
+        });
       }
 
       return query;

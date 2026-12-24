@@ -4,6 +4,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
+import { In } from 'typeorm';
 import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { SocialGraphService } from '@/plugins/social-graph/social-graph.service';
 import { ProfileReadService } from '@/profile/services/profile-read.service';
@@ -23,10 +24,21 @@ const bob = encode(Buffer.alloc(32, 2), Encoding.AccountAddress);
 const ids = (response: request.Response) =>
   response.body.items.map((item: { id: string }) => item.id);
 
+const tokenQuery = {
+  leftJoinAndMapOne: () => tokenQuery,
+  where: () => tokenQuery,
+  andWhere: () => tokenQuery,
+  orderBy: () => tokenQuery,
+  getMany: async () => [],
+};
+const noTokens = { createQueryBuilder: () => tokenQuery };
+
 d('GET /posts list (integration)', () => {
   let db: IsolatedDb;
   let app: INestApplication;
 
+  const get = (path: string) =>
+    request(app.getHttpServer()).get(path).expect(200);
   const list = (query = '') =>
     request(app.getHttpServer()).get(`/posts?${query}`).expect(200);
 
@@ -83,10 +95,16 @@ d('GET /posts list (integration)', () => {
           provide: getRepositoryToken(Post),
           useValue: db.dataSource.getRepository(Post),
         },
-        { provide: getRepositoryToken(Token), useValue: {} },
+        { provide: getRepositoryToken(Token), useValue: noTokens },
         { provide: PopularRankingService, useValue: {} },
         { provide: ReadsService, useValue: { recordRead: jest.fn() } },
-        { provide: CommunityFactoryService, useValue: {} },
+        {
+          provide: CommunityFactoryService,
+          useValue: {
+            getCurrentFactory: async () => ({}),
+            mapCollectionInfo: () => null,
+          },
+        },
         {
           provide: ProfileReadService,
           useValue: { getProfilesByAddresses: async () => [] },
@@ -206,19 +224,17 @@ d('GET /posts list (integration)', () => {
 
   describe('an edited article', () => {
     const reference = `ipfs:superhero:articles:bafy${'a'.repeat(55)}`;
-    const get = (path: string) =>
-      request(app.getHttpServer()).get(path).expect(200);
 
     beforeAll(async () => {
-      const [draft] = await db.dataSource
+      const [draft, dropped, added] = await db.dataSource
         .getRepository(Topic)
-        .save([{ name: 'draft' }]);
+        .save([{ name: 'draft' }, { name: 'dropped' }, { name: 'added' }]);
       await db.dataSource.getRepository(Post).save([
-        post('70_v3', 41, [draft], {
+        post('70_v3', 41, [draft, dropped], {
           media: [reference],
           content: 'First words',
         }),
-        post('71_v3', 42, [draft], {
+        post('71_v3', 42, [draft, added], {
           media: [reference, 'article-edit:70_v3'],
           content: 'Second words',
         }),
@@ -229,7 +245,9 @@ d('GET /posts list (integration)', () => {
     afterAll(async () => {
       await db.dataSource.getRepository(Post).delete(['72_v3']);
       await db.dataSource.getRepository(Post).delete(['70_v3', '71_v3']);
-      await db.dataSource.getRepository(Topic).delete({ name: 'draft' });
+      await db.dataSource
+        .getRepository(Topic)
+        .delete({ name: In(['draft', 'dropped', 'added']) });
     });
 
     it.each([
@@ -244,8 +262,41 @@ d('GET /posts list (integration)', () => {
       expect(response.body.meta.totalItems).toBe(expected.length);
     });
 
+    it.each([
+      ['a topic an edit added', 'topic=added', ['70_v3']],
+      [
+        'a topic an edit added, with a search',
+        'topic=added&search=first',
+        ['70_v3'],
+      ],
+      ['a topic an edit dropped', 'topic=dropped', []],
+      ['part of a topic an edit added', 'topics=adde', ['70_v3']],
+      ['part of a topic an edit dropped', 'topics=droppe', []],
+      [
+        'topics an edit added, with a search',
+        'topics=added&search=first',
+        ['70_v3'],
+      ],
+      [
+        'topics an edit dropped, with a search',
+        'topics=dropped&search=first',
+        [],
+      ],
+    ])('follows its newest version for %s', async (_, query, expected) => {
+      const response = await list(query);
+
+      expect(ids(response)).toEqual(expected);
+      expect(response.body.meta.totalItems).toBe(expected.length);
+    });
+
     it('is listed once when the popular ranking fails', async () => {
-      expect(ids(await get('/posts/popular'))).toEqual(['70_v3', ...all]);
+      const { body } = await get('/posts/popular');
+
+      expect(body.items.map((item: Post) => item.id)).toEqual([
+        '70_v3',
+        ...all,
+      ]);
+      expect(body.meta.fallback).toBe(true);
     });
 
     it('is found by the words of its newest version', async () => {
@@ -255,6 +306,53 @@ d('GET /posts list (integration)', () => {
     it('still opens at the edit, with its comments', async () => {
       expect((await get('/posts/71_v3')).body.content).toBe('Second words');
       expect(ids(await get('/posts/71_v3/comments'))).toEqual(['72_v3']);
+    });
+  });
+
+  describe('versions of an article', () => {
+    const media = [`ipfs:superhero:articles:bafy${'a'.repeat(55)}`];
+
+    const versions: [string, string, Partial<Post>?][] = [
+      ['8_v3', 'Eight one'],
+      ['9_v3', 'Eight two', { media: [...media, 'article-edit:8_v3'] }],
+      ['10_v3', 'Eight three', { media: [...media, 'article-edit:8_v3'] }],
+    ];
+
+    beforeAll(async () => {
+      const [nine, ten] = await db.dataSource
+        .getRepository(Topic)
+        .save([{ name: 'nine' }, { name: 'ten' }]);
+      const topics: Record<string, Topic[]> = {
+        '9_v3': [nine],
+        '10_v3': [ten],
+      };
+      await db.dataSource
+        .getRepository(Post)
+        .save(
+          versions.map(([id, content, extra], minute) =>
+            post(id, minute, topics[id] ?? [], { media, content, ...extra }),
+          ),
+        );
+    });
+
+    afterAll(async () => {
+      await db.dataSource
+        .getRepository(Post)
+        .delete(versions.map(([id]) => id));
+      await db.dataSource
+        .getRepository(Topic)
+        .delete({ name: In(['nine', 'ten']) });
+    });
+
+    it.each([
+      ['topic=nine', []],
+      ['topic=ten', ['8_v3']],
+      ['topics=nine,ten', ['8_v3']],
+    ])('lists for %s', async (query, expected) => {
+      const response = await list(query);
+
+      expect(ids(response)).toEqual(expected);
+      expect(response.body.meta.totalItems).toBe(expected.length);
     });
   });
 

@@ -155,6 +155,7 @@ describe('PostsController', () => {
   it.each([
     ['no filter', undefined, undefined],
     ['only blank topics', undefined, ' , '],
+    ['topics', undefined, 'ae'],
   ])('skips the topics join with %s', async (_name, search, topics) => {
     await controller.listAll(
       1,
@@ -170,19 +171,8 @@ describe('PostsController', () => {
     expect(baseQueryBuilder.groupBy).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['search', 'governance', undefined],
-    ['topics', undefined, 'ae'],
-  ])('joins and groups topics with %s', async (_name, search, topics) => {
-    await controller.listAll(
-      1,
-      100,
-      'created_at',
-      'DESC',
-      search,
-      undefined,
-      topics,
-    );
+  it('joins and groups topics with search', async () => {
+    await controller.listAll(1, 100, 'created_at', 'DESC', 'governance');
 
     expect(baseQueryBuilder.leftJoin).toHaveBeenCalledWith(
       'post.topics',
