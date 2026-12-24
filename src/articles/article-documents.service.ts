@@ -18,6 +18,7 @@ import {
   ARTICLE_DOCUMENTS_PER_DAY,
   ARTICLE_DOCUMENTS_PER_DAY_TOTAL,
   ARTICLE_DOCUMENTS_PER_HOUR,
+  ARTICLE_PINS_MAX,
   articlePostContent,
 } from './articles.constants';
 import { byteLength, cleanText, excerptFromMarkdown } from './articles.text';
@@ -33,6 +34,8 @@ import { ArticlesReader } from './articles-reader.service';
  */
 @Injectable()
 export class ArticleDocuments {
+  private pinning = 0;
+
   constructor(
     private readonly storage: ArticleStorage,
     private readonly reader: ArticlesReader,
@@ -59,24 +62,6 @@ export class ArticleDocuments {
       throw new ServiceUnavailableException(
         'Article storage is unavailable. Keep your draft and try again later.',
       );
-    await this.auth.rate(
-      `article-documents:${owner}`,
-      ARTICLE_DOCUMENTS_PER_HOUR,
-      3600,
-    );
-    await this.auth.rate(
-      `article-documents:daily:${owner}`,
-      ARTICLE_DOCUMENTS_PER_DAY,
-      86400,
-    );
-    if (cids.length) await this.checkImages(owner, cids);
-    // Last, so that a refused request uses up nothing the others share.
-    await this.auth.rate(
-      'article-documents:global',
-      ARTICLE_DOCUMENTS_PER_DAY_TOTAL,
-      86400,
-    );
-
     const markdown = Buffer.from(body, 'utf8');
     const manifest = buildManifest({
       network: this.media.network,
@@ -92,13 +77,28 @@ export class ArticleDocuments {
       },
       supersedes: input.supersedes ?? null,
     });
-    const cid = await this.storage.pin(
-      [
-        { name: 'article.md', data: markdown },
-        { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
-      ],
-      owner,
-    );
+    // Taken before the limits are charged: a refused request must not use them up.
+    if (this.pinning >= ARTICLE_PINS_MAX)
+      throw new ServiceUnavailableException(
+        'Too many articles are being published. Keep your draft and try again shortly.',
+      );
+    this.pinning++;
+    let cid: string;
+    try {
+      await this.chargeLimits(owner, cids);
+      cid = await this.storage.pin(
+        [
+          { name: 'article.md', data: markdown },
+          {
+            name: 'manifest.json',
+            data: Buffer.from(JSON.stringify(manifest)),
+          },
+        ],
+        owner,
+      );
+    } finally {
+      this.pinning--;
+    }
     // Do not hold database locks during IPFS I/O or retain images on a failed pin.
     // Check again under lock in case cleanup started while we were pinning.
     if (cids.length) await this.retain(owner, cids);
@@ -116,6 +116,26 @@ export class ArticleDocuments {
       ],
       manifest,
     };
+  }
+
+  private async chargeLimits(owner: string, cids: string[]) {
+    await this.auth.rate(
+      `article-documents:${owner}`,
+      ARTICLE_DOCUMENTS_PER_HOUR,
+      3600,
+    );
+    await this.auth.rate(
+      `article-documents:daily:${owner}`,
+      ARTICLE_DOCUMENTS_PER_DAY,
+      86400,
+    );
+    if (cids.length) await this.checkImages(owner, cids);
+    // Last, so that a refused request uses up nothing the others share.
+    await this.auth.rate(
+      'article-documents:global',
+      ARTICLE_DOCUMENTS_PER_DAY_TOTAL,
+      86400,
+    );
   }
 
   private async checkImages(

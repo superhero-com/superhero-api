@@ -40,7 +40,11 @@ export function buildManifest(
     language: fields.language,
     cover: fields.cover,
     images: fields.images,
-    body: fields.body,
+    body: {
+      name: fields.body.name,
+      bytes: fields.body.bytes,
+      sha256: fields.body.sha256,
+    },
     supersedes: fields.supersedes,
   };
   return manifest;
@@ -102,6 +106,8 @@ export function readDocument(
     manifest?.version !== 1 ||
     manifest.kind !== 'superhero-article' ||
     manifest.network !== network ||
+    typeof manifest.owner !== 'string' ||
+    (manifest.supersedes !== null && typeof manifest.supersedes !== 'string') ||
     typeof manifest.title !== 'string' ||
     !manifest.title.trim() ||
     manifest.title.length > ARTICLE_TITLE_MAX ||
@@ -129,5 +135,6 @@ export function readDocument(
     images.cids.some((cid, i) => manifest.images[i] !== cid)
   )
     throw invalid();
-  return { body, manifest };
+  // Documents stay in memory, where unchecked fields can take 13 times their size.
+  return { body, manifest: buildManifest(manifest) };
 }

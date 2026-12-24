@@ -91,7 +91,10 @@ export class ArticlesController {
   @ApiTooManyRequestsResponse({
     description: 'The hourly or daily limit of documents is reached',
   })
-  @ApiServiceUnavailableResponse({ description: 'IPFS storage unavailable' })
+  @ApiServiceUnavailableResponse({
+    description:
+      'IPFS storage unavailable, or too many articles are being published',
+  })
   async document(
     @Body() body: ArticleDocumentDto,
     @Headers('authorization') authorization?: string,
