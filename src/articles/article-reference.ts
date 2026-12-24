@@ -132,9 +132,10 @@ export function articleMedia(media: unknown) {
 }
 
 // Inline images and image links. The source part holds no spaces, brackets or
-// parentheses, so the scan stays linear on unclosed brackets.
+// parentheses, so the scan stays linear on unclosed brackets. `(?!\s)` does the
+// same for long runs of spaces: without it, 99 kB of them block for seconds.
 const MARKDOWN_IMAGE =
-  /!\[[^[\]]*\]\(\s*<?([^\s()<>[\]]*)>?(?:\s+"[^"]*")?\s*\)/g;
+  /!\[[^[\]]*\]\(\s*(?!\s)<?([^\s()<>[\]]*)>?(?:\s+"[^"]*")?\s*\)/g;
 const HTML_IMAGE = /<img\b/i;
 const REFERENCE_IMAGE = /!\[[^[\]]*\]\[[^[\]]*\]/;
 
