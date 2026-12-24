@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { PostArticleDto } from '@/social/dto/post-article.dto';
@@ -21,7 +22,11 @@ import {
 } from './article-versions';
 import { ArticleStorage } from './article-storage.service';
 import { readDocument, type ArticleManifest } from './article-manifest';
-import { ARTICLE_LIST_DEFAULT_LIMIT } from './articles.constants';
+import {
+  ARTICLE_LIST_DEFAULT_LIMIT,
+  ARTICLE_READ_RETRY_FACTOR,
+  ARTICLE_READS_MAX,
+} from './articles.constants';
 
 export interface ArticleView extends PostArticleDto {
   post_id: string;
@@ -35,6 +40,12 @@ export interface ArticleDetail extends ArticleView {
   language: string | null;
   images: string[];
   manifest: ArticleManifest;
+}
+
+interface CachedDocument {
+  files: Promise<{ body: string; manifest: ArticleManifest }>;
+  /** When IPFS may be asked again; never for a document that was read. */
+  retryAt: number;
 }
 
 interface Row extends ArticlePost {
@@ -75,10 +86,8 @@ function decodeCursor(cursor: string) {
  */
 @Injectable()
 export class ArticlesReader {
-  private readonly documents = new Map<
-    string,
-    Promise<{ body: string; manifest: ArticleManifest }>
-  >();
+  private readonly documents = new Map<string, CachedDocument>();
+  private reading = 0;
 
   constructor(
     private readonly db: DataSource,
@@ -205,19 +214,33 @@ export class ArticlesReader {
 
   /** Documents are immutable, so a verified one is kept in memory. */
   private document(cid: string) {
-    let cached = this.documents.get(cid);
-    if (!cached) {
-      if (this.documents.size >= 200)
-        this.documents.delete(this.documents.keys().next().value!);
-      cached = this.storage
+    const cached = this.documents.get(cid);
+    if (cached && Date.now() < cached.retryAt) return cached.files;
+    if (this.reading >= ARTICLE_READS_MAX)
+      throw new ServiceUnavailableException(
+        'Too many articles are loading. Try again shortly.',
+      );
+    // Failed reads must not push good articles out of memory.
+    for (const [key, { retryAt }] of this.documents)
+      if (retryAt <= Date.now()) this.documents.delete(key);
+    if (this.documents.size >= 200)
+      this.documents.delete(this.documents.keys().next().value!);
+    this.reading++;
+    const started = Date.now();
+    const document: CachedDocument = {
+      files: this.storage
         .read(cid)
-        .then((files) => readDocument(files, this.storage.network));
-      cached.catch(() => {
-        if (this.documents.get(cid) === cached) this.documents.delete(cid);
-      });
-      this.documents.set(cid, cached);
-    }
-    return cached;
+        .finally(() => this.reading--)
+        .then((files) => readDocument(files, this.storage.network)),
+      retryAt: Infinity,
+    };
+    document.files.catch(() => {
+      const failed = Date.now();
+      document.retryAt =
+        failed + ARTICLE_READ_RETRY_FACTOR * (failed - started);
+    });
+    this.documents.set(cid, document);
+    return document.files;
   }
 
   private async names(addresses: string[]) {

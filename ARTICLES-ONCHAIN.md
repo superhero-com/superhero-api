@@ -69,7 +69,7 @@ Delete/hide: the post and the document are permanent. Moderation hides the post 
 
   `title`/`excerpt` come from the post text, `cover` from the post media; an edit replaces them.
 
-- `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown, hidden or inconsistent documents (including a different network, owner, title, cover or edit target) and `503` if IPFS is unavailable.
+- `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown, hidden or inconsistent documents (including a different network, owner, title, cover or edit target) and `503` if IPFS is unavailable or too many articles are loading. After a failed read the API waits 3 times as long as the read took before it asks IPFS for that document again, so a read that failed at once can be retried at once and one that hung for 20 seconds after a minute.
 - `GET /api/articles/:id/summary` returns only the list fields, from the posts index. Use it where waiting for IPFS is not acceptable, such as link previews.
 - `GET /api/articles/config` returns `{"enabled":bool,"network":"…","references":{"article":"ipfs:superhero:articles:","image":"ipfs:superhero:images:"},"maxBodyBytes":100000,"maxImages":20}`. When `enabled` is false, keep drafts local and do not publish.
 
@@ -105,6 +105,6 @@ The API pins and reads documents in one of two ways; with neither, `config.enabl
 
 2. **Direct Kubo RPC (`ARTICLES_IPFS_API` + `ARTICLES_IPFS_TOKEN`).** The API adds and pins the two files itself. It needs its own secret, and the deploy workflow deliberately keeps IPFS credentials off the API host, so it is a fallback, not the default.
 
-Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match.
+Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match. It reads at most 4 documents at once, because reads share the media host's connections with image and video uploads.
 
 Publishing also needs profile images to be on, because writers sign in and upload their images through them: `PROFILE_MEDIA_ENABLED=true`, `PROFILE_MEDIA_CONTRACT` and `PROFILE_MEDIA_PROVIDER_KEY` (see [profile media](src/profile-media/README.md)). Without them `POST /documents` answers `503`. `config.enabled` shows whether an environment can publish.

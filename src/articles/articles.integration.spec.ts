@@ -519,4 +519,105 @@ d('articles on chain and IPFS (integration)', () => {
       await ds.query('DELETE FROM posts WHERE id = $1', [other]);
     }
   });
+
+  describe('reading from IPFS', () => {
+    const read = (id: string) =>
+      api()
+        .get(`/api/articles/${id}`)
+        .then(({ status }) => status);
+    const publishMany = async (count: number) => {
+      const ids: string[] = [];
+      for (let n = 0; n < count; n++) {
+        const title = `Read ${postNumber}`;
+        ids.push((await publish(alice, ALICE, { title, body: title })).id);
+      }
+      return ids;
+    };
+    let reads: jest.SpyInstance;
+    let answer: () => void;
+
+    beforeEach(() => {
+      reads = jest.spyOn(storage, 'read');
+    });
+    afterEach(() => {
+      // Reads a failed test left open would keep the app from closing.
+      answer?.();
+      jest.restoreAllMocks();
+    });
+
+    it('loads four articles at once and refuses the next until one is done', async () => {
+      const [opened, next, ...slow] = await publishMany(6);
+      expect(await read(opened)).toBe(200);
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      reads.mockClear().mockImplementation(async (cid: string) => {
+        await answered;
+        return MemoryStorage.prototype.read.call(storage, cid);
+      });
+
+      const loading = slow.map(read);
+      const deadline = Date.now() + 2_000;
+      while (reads.mock.calls.length < slow.length && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(reads).toHaveBeenCalledTimes(slow.length);
+      const joined = read(slow[0]);
+      expect(await read(next)).toBe(503);
+      expect(await read(opened)).toBe(200);
+      answer();
+
+      expect(await Promise.all([...loading, joined])).toEqual(
+        Array(5).fill(200),
+      );
+      expect(await read(next)).toBe(200);
+      expect(reads).toHaveBeenCalledTimes(5);
+    });
+
+    it('asks for a document that hung for 20 seconds again after a minute', async () => {
+      const [other, ...hung] = await publishMany(5);
+      let now = Date.now();
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+      reads.mockImplementation(async () => {
+        now += 20_000;
+        throw new ServiceUnavailableException();
+      });
+      for (const id of hung) expect(await read(id)).toBe(503);
+      reads.mockRestore();
+      reads = jest.spyOn(storage, 'read');
+
+      // Failed reads leave room for others.
+      expect(await read(other)).toBe(200);
+      now += 59_999;
+      expect(await read(hung[3])).toBe(503);
+      expect(reads).toHaveBeenCalledTimes(1);
+      now += 1;
+      expect(await read(hung[3])).toBe(200);
+    });
+
+    it('asks for a document that failed at once again at once', async () => {
+      const [failing] = await publishMany(1);
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+      reads.mockRejectedValueOnce(new ServiceUnavailableException());
+
+      expect(await read(failing)).toBe(503);
+      expect(await read(failing)).toBe(200);
+    });
+
+    it('keeps a good article in memory while 200 others fail', async () => {
+      const [good] = await publishMany(1);
+      expect(await read(good)).toBe(200);
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+      reads.mockRejectedValue(new ServiceUnavailableException());
+
+      for (let n = 0; n < 200; n++) {
+        const cid = await documentCid([
+          { name: 'article.md', data: Buffer.from(`Dead ${n}`) },
+        ]);
+        const reference = `ipfs:superhero:articles:${cid}`;
+        expect(await read(await chainPost(ALICE, 'Dead', [reference]))).toBe(
+          503,
+        );
+      }
+
+      expect(await read(good)).toBe(200);
+    }, 30_000);
+  });
 });

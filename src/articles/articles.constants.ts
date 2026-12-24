@@ -16,6 +16,17 @@ export const ARTICLE_LANGUAGE_PATTERN = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 export const ARTICLE_LIST_DEFAULT_LIMIT = 20;
 export const ARTICLE_LIST_MAX_LIMIT = 50;
 
+/**
+ * Documents read from IPFS at once. Reads share the media host's 8 connections
+ * with image and video uploads and may hang for 20 seconds.
+ */
+export const ARTICLE_READS_MAX = 4;
+/**
+ * A failed read is not tried again for this many times as long as it took: a
+ * document that hangs rarely holds a connection, a short outage is over at once.
+ */
+export const ARTICLE_READ_RETRY_FACTOR = 3;
+
 /** Documents one wallet may pin per hour. */
 export const ARTICLE_DOCUMENTS_PER_HOUR = 30;
 
