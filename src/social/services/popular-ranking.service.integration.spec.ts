@@ -26,6 +26,7 @@ const d = process.env.DB_HOST ? describe : describe.skip;
 const HOUR = 3_600_000;
 const DAY = 24;
 const NOW = new Date('2026-12-16T12:30:00Z');
+const ARTICLE = `ipfs:superhero:articles:bafy${'a'.repeat(55)}`;
 
 d('PopularRankingService (integration)', () => {
   let db: IsolatedDb;
@@ -380,6 +381,15 @@ d('PopularRankingService (integration)', () => {
       });
     });
 
+    it('has an edited article once', async () => {
+      await addPosts(
+        { id: '4_v3', hours: 2, media: [ARTICLE] },
+        { id: '5_v3', hours: 1, media: [ARTICLE, 'article-edit:4_v3'] },
+      );
+
+      expect(await page(options())).toEqual({ ids: ['4_v3'], totalItems: 1 });
+    });
+
     it('can be limited to a language', async () => {
       await addPosts(
         { id: 'zh', language: 'zh', hours: 1 },
@@ -606,6 +616,15 @@ d('PopularRankingService (integration)', () => {
 
       expect((await page()).ids).toEqual(['b']);
       wait(15_000);
+      expect(await page()).toEqual({ ids: ['b'], totalItems: 1 });
+    });
+
+    it('ranked before edits were left out is served without them', async () => {
+      await service.refreshPopularAll();
+      await ds
+        .getRepository(Post)
+        .update('a', { media: [ARTICLE, 'article-edit:4_v3'] });
+
       expect(await page()).toEqual({ ids: ['b'], totalItems: 1 });
     });
 

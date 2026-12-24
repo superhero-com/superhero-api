@@ -7,7 +7,8 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Any, FindOptionsSelect, IsNull, Repository } from 'typeorm';
+import { Any, FindOptionsSelect, IsNull, Raw, Repository } from 'typeorm';
+import { notArticleEdit } from '@/articles/article-reference';
 import { Post } from '../entities/post.entity';
 import { Tip } from '@/tipping/entities/tip.entity';
 import { TrendingTag } from '@/trending-tags/entities/trending-tags.entity';
@@ -337,6 +338,7 @@ export class PopularRankingService implements OnModuleDestroy {
           id: Any(postIds),
           is_hidden: false,
           post_id: IsNull(),
+          media: Raw(notArticleEdit),
           // When a content-language filter is active, the ranked cache stays
           // language-agnostic (one shared cache); membership is narrowed here.
           ...(language ? { language } : {}),
@@ -377,7 +379,8 @@ export class PopularRankingService implements OnModuleDestroy {
     const qb = this.postRepository
       .createQueryBuilder('post')
       .where('post.is_hidden = false')
-      .andWhere('post.post_id IS NULL');
+      .andWhere('post.post_id IS NULL')
+      .andWhere(notArticleEdit('post.media'));
 
     if (window !== 'all') {
       const hours = this.getWindowHours(window);
@@ -403,7 +406,8 @@ export class PopularRankingService implements OnModuleDestroy {
     const qb = this.postRepository
       .createQueryBuilder('post')
       .where('post.is_hidden = false')
-      .andWhere('post.post_id IS NULL');
+      .andWhere('post.post_id IS NULL')
+      .andWhere(notArticleEdit('post.media'));
 
     if (window !== 'all') {
       const hours = this.getWindowHours(window);
@@ -699,6 +703,7 @@ export class PopularRankingService implements OnModuleDestroy {
       .select('post.id', 'id')
       .where('post.is_hidden = false')
       .andWhere('post.post_id IS NULL')
+      .andWhere(notArticleEdit('post.media'))
       .andWhere(window === 'all' ? '1=1' : 'post.created_at >= :since', {
         since,
       });

@@ -20,6 +20,7 @@ import {
   markdownImages,
 } from './article-reference';
 import { ArticleStorage, sha256 } from './article-storage.service';
+import { ArticlesReader } from './articles-reader.service';
 import {
   ARTICLE_BODY_MAX_BYTES,
   ARTICLE_DOCUMENTS_PER_HOUR,
@@ -82,6 +83,7 @@ export function cleanTitle(value: string): string {
 export class ArticleDocuments {
   constructor(
     private readonly storage: ArticleStorage,
+    private readonly reader: ArticlesReader,
     private readonly auth: ProfileMediaAuth,
     private readonly db: ProfileMediaDatabase,
     @Inject(PROFILE_MEDIA_CONFIG) private readonly media: ProfileMediaConfig,
@@ -115,6 +117,8 @@ export class ArticleDocuments {
       throw new BadRequestException(
         `An article can use up to ${ARTICLE_IMAGES_MAX} images.`,
       );
+    if (input.supersedes)
+      await this.reader.assertEditable(input.supersedes, owner);
     if (!(await this.storage.healthy()))
       throw new ServiceUnavailableException(
         'Article storage is unavailable. Keep your draft and try again later.',

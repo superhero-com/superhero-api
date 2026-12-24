@@ -12,7 +12,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiOkResponse,
   ApiOperation,
   ApiServiceUnavailableResponse,
@@ -79,6 +81,12 @@ export class ArticlesController {
     summary:
       'Pin an article document to IPFS. Returns the content and media for the Tipping post the writer signs.',
   })
+  @ApiBadRequestResponse({
+    description: 'Invalid document, or `supersedes` is not your own article',
+  })
+  @ApiConflictResponse({
+    description: 'The `supersedes` article is not indexed yet; try again',
+  })
   @ApiServiceUnavailableResponse({ description: 'IPFS storage unavailable' })
   async document(
     @Body() body: ArticleDocumentDto,
@@ -88,6 +96,15 @@ export class ArticlesController {
       throw new ServiceUnavailableException('Articles are unavailable');
     const owner = await this.auth.authenticate(authorization);
     return this.documents.create(owner, body);
+  }
+
+  @Get(':id/summary')
+  @ApiOperation({
+    summary: 'One article as the list shows it, without reading IPFS',
+  })
+  @ApiOkResponse({ description: 'The newest version of the article' })
+  summary(@Param('id') id: string) {
+    return this.reader.summary(id);
   }
 
   @Get(':id')
