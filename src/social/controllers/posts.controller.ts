@@ -19,7 +19,11 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { paginate } from 'nestjs-typeorm-paginate';
 import { Repository } from 'typeorm';
-import { newestVersionIn, notArticleEdit } from '@/articles/article-reference';
+import {
+  anyVersion,
+  newestVersionIn,
+  notArticleEdit,
+} from '@/articles/article-reference';
 import { Post } from '../entities/post.entity';
 import { PopularRankingService } from '../services/popular-ranking.service';
 import { PopularPostsQueryDto, PostDto } from '../dto';
@@ -213,7 +217,8 @@ export class PostsController {
     name: 'search',
     type: 'string',
     required: false,
-    description: 'Search term to filter posts by content or topics',
+    description:
+      'Search term to filter posts by content or topics. Every version of an article is searched; the article is returned once, as its original post.',
   })
   @ApiQuery({
     name: 'account_address',
@@ -233,7 +238,7 @@ export class PostsController {
     enum: POST_LANGUAGE_FILTERS,
     required: false,
     description:
-      'Return only posts detected as this script/language. Posts with no detected language are excluded.',
+      'Return only posts detected as this script/language. Posts with no detected language are excluded. With `search`, the version that matched must be in it.',
   })
   @ApiQuery({
     name: 'followed_by',
@@ -301,31 +306,35 @@ export class PostsController {
       .split(',')
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
-    // Only a search needs the join. It multiplies posts by their topics, and
-    // collapsing those again means aggregating every post instead of reading one
-    // page off the created_at index.
-    const matchesTopics = Boolean(search);
     const exactTopic = topic ? normalizeTopicName(topic) : undefined;
 
+    // Lists of ids rather than a join, which would multiply posts by their
+    // topics and need every match grouped before the first page.
     const taggedWith = (name: string) =>
       `SELECT pt.post_id FROM post_topics pt
       JOIN topics t ON t.id = pt.topic_id WHERE t.name ${name}`;
 
     const buildFilteredQuery = () => {
-      const query = this.postRepository.createQueryBuilder('post');
-      if (matchesTopics) {
-        query.leftJoin('post.topics', 'topic');
-      }
-      query.where('post.is_hidden = false');
+      const query = this.postRepository
+        .createQueryBuilder('post')
+        .where('post.is_hidden = false')
+        .andWhere(notArticleEdit('post.media'));
 
+      const inLanguage = (version: string) =>
+        language ? `${version}.language = :language` : 'true';
       if (search) {
+        // Every version is searched, so words added in an edit can be found.
         query.andWhere(
-          '(post.content ILIKE :searchTerm OR topic.name ILIKE :searchTerm)',
-          { searchTerm: `%${search}%` },
+          anyVersion(
+            (version) => `${inLanguage(version)} AND (
+              ${version}.content ILIKE :searchTerm
+              OR ${version}.id IN (${taggedWith('ILIKE :searchTerm')})
+            )`,
+          ),
+          { searchTerm: `%${search}%`, language },
         );
-      } else {
-        // A search keeps them, so words added in an edit can be found.
-        query.andWhere(notArticleEdit('post.media'));
+      } else if (language) {
+        query.andWhere(inLanguage('post'), { language });
       }
 
       if (account_address) {
@@ -339,10 +348,6 @@ export class PostsController {
           `post.sender_address IN (${following.sql})`,
           following.params,
         );
-      }
-
-      if (language) {
-        query.andWhere('post.language = :language', { language });
       }
 
       if (topicNames.length > 0) {
@@ -368,11 +373,8 @@ export class PostsController {
 
     const pageQuery = buildFilteredQuery()
       .select('post.id', 'id')
-      .addSelect(`post.${orderColumn}`, 'order_value');
-    if (matchesTopics) {
-      pageQuery.groupBy('post.id');
-    }
-    pageQuery.orderBy('order_value', orderDirection);
+      .addSelect(`post.${orderColumn}`, 'order_value')
+      .orderBy('order_value', orderDirection);
     // Posts from one micro block share created_at, and the topic feed pages
     // through them, so without a tie-breaker one can fall between two pages.
     if (exactTopic) {
@@ -402,7 +404,7 @@ export class PostsController {
 
     // Get total count for pagination metadata
     const totalCount = await buildFilteredQuery()
-      .select(matchesTopics ? 'COUNT(DISTINCT post.id)' : 'COUNT(*)', 'count')
+      .select('COUNT(*)', 'count')
       .getRawOne<{ count: string }>();
     const totalItems = parseInt(totalCount?.count || '0', 10);
 

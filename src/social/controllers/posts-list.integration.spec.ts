@@ -233,10 +233,12 @@ d('GET /posts list (integration)', () => {
         post('70_v3', 41, [draft, dropped], {
           media: [reference],
           content: 'First words',
+          language: 'en',
         }),
         post('71_v3', 42, [draft, added], {
           media: [reference, 'article-edit:70_v3'],
           content: 'Second words',
+          language: 'zh',
         }),
         post('72_v3', 43, [], { post_id: '71_v3', content: 'On the edit' }),
       ]);
@@ -289,6 +291,20 @@ d('GET /posts list (integration)', () => {
       expect(response.body.meta.totalItems).toBe(expected.length);
     });
 
+    it.each([
+      ['search=first&language=en', ['70_v3']],
+      ['search=first&language=zh', []],
+      ['search=second&language=zh', ['70_v3']],
+      ['search=second&language=en', []],
+      // Without a search, the language of the listed post.
+      ['language=zh', ['untagged']],
+    ])('goes by the version that matched for %s', async (query, expected) => {
+      const response = await list(query);
+
+      expect(ids(response)).toEqual(expected);
+      expect(response.body.meta.totalItems).toBe(expected.length);
+    });
+
     it('is listed once when the popular ranking fails', async () => {
       const { body } = await get('/posts/popular');
 
@@ -299,8 +315,38 @@ d('GET /posts list (integration)', () => {
       expect(body.meta.fallback).toBe(true);
     });
 
-    it('is found by the words of its newest version', async () => {
-      expect(ids(await list('search=second'))).toEqual(['71_v3']);
+    it.each([
+      ['the words of its first version', 'search=first'],
+      ['the words of its newest version', 'search=second'],
+      ['words in both versions', 'search=words'],
+      ['a topic of both versions', 'search=draft'],
+    ])('is found once by %s', async (_, query) => {
+      const response = await list(query);
+
+      expect(ids(response)).toEqual(['70_v3']);
+      expect(response.body.meta.totalItems).toBe(1);
+    });
+
+    it.each([
+      ['another writer', { sender_address: bob }],
+      ['a post without a document', { media: ['article-edit:70_v3'] }],
+      ['a reply', { post_id: 'oldest' }],
+    ])('ignores an edit marker from %s', async (_, extra) => {
+      const posts = db.dataSource.getRepository(Post);
+      await posts.save(
+        post('73_v3', 44, [], {
+          media: [reference, 'article-edit:70_v3'],
+          content: 'Forged',
+          ...extra,
+        }),
+      );
+      try {
+        expect(ids(await list('search=forged'))).toEqual([]);
+        // It still opens by its own id.
+        expect((await get('/posts/73_v3')).body.content).toBe('Forged');
+      } finally {
+        await posts.delete('73_v3');
+      }
     });
 
     it('still opens at the edit, with its comments', async () => {
@@ -316,6 +362,23 @@ d('GET /posts list (integration)', () => {
       ['8_v3', 'Eight one'],
       ['9_v3', 'Eight two', { media: [...media, 'article-edit:8_v3'] }],
       ['10_v3', 'Eight three', { media: [...media, 'article-edit:8_v3'] }],
+      ['20_v3', 'Never edited'],
+      ['30_v3', 'Moderated', { is_hidden: true }],
+      ['31_v3', 'Moderated edit', { media: [...media, 'article-edit:30_v3'] }],
+      ['40_v3', 'Kept'],
+      [
+        '41_v3',
+        'Withdrawn',
+        { media: [...media, 'article-edit:40_v3'], is_hidden: true },
+      ],
+      // The media host is allowed, so the indexer keeps this URL.
+      [
+        '50_v3',
+        'Crafted',
+        { media: [...media, 'https://imgur.com/"article-edit:20_v3'] },
+      ],
+      // The id of a post whose number the indexer could not read.
+      ['abcd1234_v3', 'Unnumbered'],
     ];
 
     beforeAll(async () => {
@@ -345,9 +408,16 @@ d('GET /posts list (integration)', () => {
     });
 
     it.each([
+      ['search=two', ['8_v3']],
+      ['search=three', ['8_v3']],
+      ['search=nine', ['8_v3']],
       ['topic=nine', []],
       ['topic=ten', ['8_v3']],
       ['topics=nine,ten', ['8_v3']],
+      ['search=moderated', []],
+      ['search=withdrawn', []],
+      ['search=crafted', ['50_v3']],
+      ['search=unnumbered', ['abcd1234_v3']],
     ])('lists for %s', async (query, expected) => {
       const response = await list(query);
 

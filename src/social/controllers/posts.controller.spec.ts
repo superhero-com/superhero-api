@@ -3,7 +3,6 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { PostsController } from './posts.controller';
-import { paginate } from 'nestjs-typeorm-paginate';
 
 jest.mock('nestjs-typeorm-paginate', () => ({
   paginate: jest.fn().mockResolvedValue({ items: [], meta: {} }),
@@ -39,12 +38,10 @@ describe('PostsController', () => {
     createQueryBuilder: jest.Mock;
   };
   let baseQueryBuilder: {
-    leftJoin: jest.Mock;
     where: jest.Mock;
     andWhere: jest.Mock;
     select: jest.Mock;
     addSelect: jest.Mock;
-    groupBy: jest.Mock;
     orderBy: jest.Mock;
     addOrderBy: jest.Mock;
     offset: jest.Mock;
@@ -60,12 +57,10 @@ describe('PostsController', () => {
 
   beforeEach(() => {
     baseQueryBuilder = {
-      leftJoin: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
-      groupBy: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
       addOrderBy: jest.fn().mockReturnThis(),
       offset: jest.fn().mockReturnThis(),
@@ -139,48 +134,6 @@ describe('PostsController', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('applies search to post content and topic names', async () => {
-    await controller.listAll(1, 100, 'created_at', 'DESC', 'governance');
-
-    expect(baseQueryBuilder.andWhere).toHaveBeenCalledWith(
-      '(post.content ILIKE :searchTerm OR topic.name ILIKE :searchTerm)',
-      { searchTerm: '%governance%' },
-    );
-    expect(paginate).toHaveBeenCalledWith(emptyResultQueryBuilder, {
-      page: 1,
-      limit: 100,
-    });
-  });
-
-  it.each([
-    ['no filter', undefined, undefined],
-    ['only blank topics', undefined, ' , '],
-    ['topics', undefined, 'ae'],
-  ])('skips the topics join with %s', async (_name, search, topics) => {
-    await controller.listAll(
-      1,
-      100,
-      'created_at',
-      'DESC',
-      search,
-      undefined,
-      topics,
-    );
-
-    expect(baseQueryBuilder.leftJoin).not.toHaveBeenCalled();
-    expect(baseQueryBuilder.groupBy).not.toHaveBeenCalled();
-  });
-
-  it('joins and groups topics with search', async () => {
-    await controller.listAll(1, 100, 'created_at', 'DESC', 'governance');
-
-    expect(baseQueryBuilder.leftJoin).toHaveBeenCalledWith(
-      'post.topics',
-      'topic',
-    );
-    expect(baseQueryBuilder.groupBy).toHaveBeenCalledWith('post.id');
-  });
-
   const listByTopic = (topic: string) =>
     controller.listAll(
       1,
@@ -194,16 +147,6 @@ describe('PostsController', () => {
       undefined,
       topic,
     );
-
-  it('filters an exact topic with a semi-join instead of the topics join', async () => {
-    await listByTopic('AeTernity');
-
-    expect(baseQueryBuilder.andWhere).toHaveBeenCalledWith(expect.any(String), {
-      exactTopic: 'aeternity',
-    });
-    expect(baseQueryBuilder.leftJoin).not.toHaveBeenCalled();
-    expect(baseQueryBuilder.groupBy).not.toHaveBeenCalled();
-  });
 
   it('breaks created_at ties by id for an exact topic', async () => {
     await listByTopic('aeternity');

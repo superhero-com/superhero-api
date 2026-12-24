@@ -17,6 +17,7 @@ import {
 } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { anyVersion, notArticleEdit } from '@/articles/article-reference';
 import { Token } from '@/tokens/entities/token.entity';
 import { attachTokenRanks } from '@/tokens/utils/token-rank.util';
 import { Post } from '@/social/entities/post.entity';
@@ -75,7 +76,7 @@ export class SearchController {
     summary: 'Unified search across tokens, accounts, and posts',
     description:
       'Runs the token/account/post lookups in parallel server-side, each ' +
-      `capped at \`limit\`. Returns empty arrays for \`q\` shorter than ${MIN_QUERY_LENGTH} characters.`,
+      `capped at \`limit\`. Every version of an article is searched; the article is returned once, as its original post. Returns empty arrays for \`q\` shorter than ${MIN_QUERY_LENGTH} characters.`,
   })
   @ApiQuery({
     name: 'q',
@@ -136,7 +137,11 @@ export class SearchController {
     return this.postsRepository
       .createQueryBuilder('post')
       .where('post.is_hidden = false')
-      .andWhere('post.content ILIKE :term', { term: `%${term}%` })
+      .andWhere(notArticleEdit('post.media'))
+      .andWhere(
+        anyVersion((version) => `${version}.content ILIKE :term`),
+        { term: `%${term}%` },
+      )
       .orderBy('post.created_at', 'DESC')
       .limit(limit)
       .getMany();

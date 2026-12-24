@@ -53,7 +53,7 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
 
 Edit: repeat 2–5 with `supersedes` set to the article id. The new post carries `article-edit:<article id>`; readers show the newest version by the same writer. An `article-edit` from another wallet is ignored, since anyone can post one straight to the contract. `POST /documents` answers `400` when `supersedes` is another wallet's article or is itself an edit, and `409` when it is not indexed yet: retry shortly.
 
-Feeds (`/api/feed`, `/api/posts`, `/api/posts/popular`) leave edit posts out, so comments and tips stay on the first version. `/api/posts?topic=` and `?topics=` go by the newest version's hashtags. `/api/posts/:id` and `/api/posts?search=` still return them.
+Feeds (`/api/feed`, `/api/posts`, `/api/posts/popular`) leave edit posts out, so comments and tips stay on the first version. Searches (`/api/posts?search=`, `/api/search`) look through every version and return the first one, never a post marked as an edit, even one from another wallet. `/api/posts?topic=` and `?topics=` go by the newest version's hashtags. `/api/posts/:id` still opens an edit.
 
 Delete/hide: the post and the document are permanent. Moderation hides the post in the index (`posts.is_hidden`), which hides the article.
 

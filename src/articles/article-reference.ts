@@ -93,6 +93,12 @@ const newestEditIds = (matches = 'true') =>
   FROM (${newestMarkedEdits(matches)}) edit
   JOIN posts original ON ${isOriginalOf('edit.target')}`;
 
+/** SQL condition for a `post` that `matches` itself or in one of its edits. */
+export const anyVersion = (matches: (version: string) => string) =>
+  `(${matches('post')} OR post.id IN (
+    SELECT original_id FROM (${newestEditIds(matches('edit'))}) matching
+  ))`;
+
 /**
  * SQL condition for a `post` whose newest version is in the `ids` list. That
  * is worked out once per edit first: as a filter, Postgres may repeat it for
