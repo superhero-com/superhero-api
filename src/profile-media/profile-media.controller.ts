@@ -134,12 +134,21 @@ export class ProfileMediaController {
   @Post('uploads')
   @UseGuards(ProfileMediaGate, ProfileMediaSession)
   async upload(@Req() request: ImageRequest, @Body() body: ImageUploadDto) {
-    await this.auth.rate(
-      `upload:${body.role === 'post' ? 'post:' : ''}${request.imageAddress}`,
-      body.role === 'post' ? 60 : 12,
-      3600,
-    );
-    await this.auth.rate('uploads:global', 100, 86400);
+    const wallet = request.imageAddress;
+    // Posts and avatars have separate daily limits, but share the storage. One
+    // wallet may use only part of either limit.
+    if (body.role === 'post') {
+      await this.auth.rate(`upload:post:daily:${wallet}`, 40, 86400);
+      await this.auth.rate(
+        'uploads:post:global',
+        this.config.postUploadsPerDay,
+        86400,
+      );
+    } else {
+      await this.auth.rate(`upload:${wallet}`, 12, 3600);
+      await this.auth.rate(`upload:daily:${wallet}`, 40, 86400);
+      await this.auth.rate('uploads:global', 100, 86400);
+    }
     return this.uploads.create(
       request.imageAddress,
       body.role,

@@ -26,6 +26,8 @@ export interface ProfileMediaConfig {
   origins: string[];
   publicUrl: string;
   maxStoredBytes: number;
+  /** Post and article images all wallets together may upload per day. */
+  postUploadsPerDay: number;
   scope: string;
 }
 export const IMAGE_PART_BYTES = 1024 * 1024;
@@ -71,8 +73,18 @@ export function profileMediaConfig(): ProfileMediaConfig {
     maxStoredBytes > 1073741824
   )
     throw new Error('Invalid profile media storage budget');
+  const postUploadsPerDay = Number(
+    process.env.PROFILE_MEDIA_POST_UPLOADS_PER_DAY || 100,
+  );
+  if (
+    !Number.isSafeInteger(postUploadsPerDay) ||
+    postUploadsPerDay < 1 ||
+    postUploadsPerDay > 100_000
+  )
+    throw new Error('Invalid PROFILE_MEDIA_POST_UPLOADS_PER_DAY');
   return {
     maxStoredBytes,
+    postUploadsPerDay,
     enabled: true,
     network,
     contract: contract as `ct_${string}`,
