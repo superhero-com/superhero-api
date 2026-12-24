@@ -32,7 +32,7 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
    {"title":"…","body":"…markdown…","cover":"ipfs:superhero:images:<cid>"|null,"language":"en"|null,"supersedes":"<n>_v3"|null}
    ```
 
-   The API checks that every image belongs to the signed-in wallet and is ready, retains them (the same protection as post attachments), builds the document, pins it and returns:
+   The API checks that every image belongs to the signed-in wallet and is ready, pins the document, then rechecks and retains the images before returning the post. If pinning fails, unused images remain eligible for cleanup. The response contains the following fields.
 
    ```json
    {
@@ -67,7 +67,7 @@ Delete/hide: the post and the document are permanent. Moderation hides the post 
 
   `title`/`excerpt` come from the post text, `cover` from the post media; an edit replaces them.
 
-- `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown or hidden; `503` if IPFS is unavailable.
+- `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown, hidden or inconsistent documents (including a different network, owner, title, cover or edit target) and `503` if IPFS is unavailable.
 - `GET /api/articles/:id/summary` returns only the list fields, from the posts index. Use it where waiting for IPFS is not acceptable, such as feed cards and link previews.
 - `GET /api/articles/config` returns `{"enabled":bool,"network":"…","references":{"article":"ipfs:superhero:articles:","image":"ipfs:superhero:images:"},"maxBodyBytes":100000,"maxImages":20}`. When `enabled` is false, keep drafts local and do not publish.
 

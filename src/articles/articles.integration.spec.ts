@@ -5,7 +5,7 @@
  * against real profile image catalog rows.
  */
 import 'dotenv/config';
-import { ValidationPipe } from '@nestjs/common';
+import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { MemoryAccount } from '@aeternity/aepp-sdk';
@@ -38,6 +38,7 @@ const imageRef = (c: string) => `ipfs:superhero:images:${img(c)}`;
 
 /** Pins in memory with the same CID rule as IPFS. */
 class MemoryStorage {
+  readonly network = 'ae_uat';
   readonly pinned = new Map<string, ArticleFile[]>();
   up = true;
   get configured() {
@@ -327,6 +328,17 @@ d('articles on chain and IPFS (integration)', () => {
       undefined,
     );
 
+    const markerOnly = await chainPost(ALICE, 'No document', [
+      'article-edit:' + id,
+    ]);
+    await api()
+      .get('/api/articles/' + markerOnly)
+      .expect(404);
+    await chainPost(ALICE, 'Bad CID', [
+      'ipfs:superhero:articles:invalid',
+      'article-edit:' + id,
+    ]);
+
     // The summary is the list item, without asking IPFS for it.
     const reads = jest.spyOn(storage, 'read');
     for (const version of [id, edit.id])
@@ -406,6 +418,7 @@ d('articles on chain and IPFS (integration)', () => {
           .query({ limit: 1, ...(cursor ? { cursor } : {}) })
           .expect(200)
       ).body;
+      expect(page.items).toHaveLength(1);
       all.push(...page.items);
       cursor = page.next_cursor;
     } while (cursor);
@@ -418,7 +431,64 @@ d('articles on chain and IPFS (integration)', () => {
     expect(new Set(all.map((i: { id: string }) => i.id)).size).toBe(all.length);
     await api().get(`/api/articles/${hidden.id}`).expect(404);
     await api().get('/api/articles/not-an-id').expect(404);
-    await api().get('/api/articles?cursor=bad').expect(400);
+    for (const cursor of [
+      'bad',
+      Buffer.from('2026-02-31 00:00:00|123_v3').toString('base64url'),
+      Buffer.from('2026-02-01 00:00:00|123_v3|extra').toString('base64url'),
+    ])
+      await api().get('/api/articles').query({ cursor }).expect(400);
+  });
+
+  it('keeps unused images eligible for cleanup on pin failure and rechecks them after pinning', async () => {
+    const send = () =>
+      api()
+        .post('/api/articles/documents')
+        .set('Authorization', bob)
+        .send({ title: 'Post', body: 'Text', cover: imageRef('c') });
+    const pin = storage.pin.bind(storage);
+    const spy = jest.spyOn(storage, 'pin');
+    try {
+      spy.mockRejectedValueOnce(new ServiceUnavailableException());
+      await send().expect(503);
+      spy.mockImplementationOnce(async (files) => {
+        await ds.query(
+          'UPDATE profile_media_assets SET cleanup_requested_at=now() WHERE cid=$1',
+          [img('c')],
+        );
+        return pin(files);
+      });
+      await send().expect(400);
+      expect(
+        await ds.query(
+          'SELECT last_linked_at FROM profile_media_assets WHERE cid=$1',
+          [img('c')],
+        ),
+      ).toEqual([{ last_linked_at: null }]);
+    } finally {
+      spy.mockRestore();
+      await ds.query(
+        'UPDATE profile_media_assets SET cleanup_requested_at=NULL WHERE cid=$1',
+        [img('c')],
+      );
+    }
+  });
+
+  it('checks cached documents against the cover, title and edit target of each post', async () => {
+    const { id, doc } = await publish(alice, ALICE, {
+      title: 'Original',
+      body: 'Text',
+    });
+    await api()
+      .get('/api/articles/' + id)
+      .expect(200);
+    for (const invalid of [
+      await chainPost(ALICE, 'Different title', doc.media),
+      await chainPost(ALICE, doc.content, [...doc.media, imageRef('b')]),
+      await chainPost(ALICE, doc.content, [...doc.media, 'article-edit:' + id]),
+    ])
+      await api()
+        .get('/api/articles/' + invalid)
+        .expect(404);
   });
 
   it('hides an article whose document names another owner', async () => {

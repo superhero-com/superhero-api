@@ -17,6 +17,7 @@ const files = (text = '# Hello'): ArticleFile[] => [
 function fakeKubo() {
   const stored = new Map<string, Buffer>();
   const state = {
+    malformed: false,
     lie: false,
     tamper: false,
     auth: [] as (string | undefined)[],
@@ -29,6 +30,7 @@ function fakeKubo() {
     state.auth.push(req.headers.authorization);
     if (url.pathname === '/api/v0/version') return res.end('{}');
     if (url.pathname === '/api/v0/add') {
+      if (state.malformed) return res.end('truncated');
       state.params.push(url.searchParams);
       const form = await new Response(Buffer.concat(chunks), {
         headers: { 'content-type': req.headers['content-type']! },
@@ -106,6 +108,17 @@ describe('ArticleStorage', () => {
     expect(state.auth.at(-1)).toBe(`Bearer ${'t'.repeat(64)}`);
     const read = await storage.read(cid);
     expect(read['article.md'].toString()).toBe('# Hello');
+  });
+
+  it('reports a truncated IPFS reply as unavailable', async () => {
+    state.malformed = true;
+    try {
+      await expect(storage.pin(files(), 'ak_x')).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+    } finally {
+      state.malformed = false;
+    }
   });
 
   it('refuses a pin reply whose CID does not match the bytes', async () => {

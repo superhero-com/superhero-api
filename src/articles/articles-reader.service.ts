@@ -13,8 +13,8 @@ import {
   articleReference,
   notArticleEdit,
 } from './article-reference';
-import { ArticleStorage, sha256 } from './article-storage.service';
-import type { ArticleManifest } from './article-documents.service';
+import { ArticleStorage } from './article-storage.service';
+import { readDocument, type ArticleManifest } from './article-manifest';
 import { ARTICLE_LIST_DEFAULT_LIMIT } from './articles.constants';
 
 export interface ArticleView {
@@ -53,7 +53,7 @@ const notFound = () => new NotFoundException('Article not found');
 // Only the existing chain index: top-level, visible Tipping posts.
 const SELECT = `SELECT p.id, p.sender_address, p.content, p.media, p.created_at,
   p.created_at::text AS at FROM posts p
-  WHERE p.is_hidden = false AND p.post_id IS NULL`;
+  WHERE p.is_hidden = false AND p.post_id IS NULL AND p.id ~ '^[0-9]{1,20}_v3$'`;
 // Matched as text: reading a JSON element that holds \u0000 or half a surrogate
 // pair throws, so one such post would fail the whole list.
 const HAS_REFERENCE = `p.media::text ~ '"${ARTICLE_REFERENCE_PREFIX}bafy[a-z2-7]{55}"'`;
@@ -62,8 +62,16 @@ const encodeCursor = (row: Row) =>
   Buffer.from(`${row.at}|${row.id}`).toString('base64url');
 
 function decodeCursor(cursor: string) {
-  const [at, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
+  const decoded = Buffer.from(cursor, 'base64url');
+  const [at, id, extra] = decoded.toString('utf8').split('|');
+  const seconds = at.slice(0, 19).replace(' ', 'T');
+  const date = new Date(seconds + 'Z');
   if (
+    decoded.toString('base64url') !== cursor ||
+    extra !== undefined ||
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 19) !== seconds ||
+    seconds.startsWith('0000') ||
     !id ||
     !ARTICLE_ID_PATTERN.test(id) ||
     !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$/.test(at)
@@ -139,15 +147,15 @@ export class ArticlesReader {
     let root = await this.post(id);
     if (!root) throw notFound();
     // An edit post's own id opens the article it edits.
-    const { edits } = articleMedia(root.media);
+    const { cid, edits } = articleMedia(root.media);
+    if (!cid) throw notFound();
     if (edits) {
       const original = await this.post(edits);
-      if (!original || original.sender_address !== root.sender_address)
-        throw notFound();
+      if (!original || !this.canEdit(original, root)) throw notFound();
       root = original;
     }
-    if (!articleMedia(root.media).cid || articleMedia(root.media).edits)
-      throw notFound();
+    const originalMedia = articleMedia(root.media);
+    if (!originalMedia.cid || originalMedia.edits) throw notFound();
     const latest = (await this.latestEdits([root])).get(root.id);
     const names = await this.names([root.sender_address]);
     const view = this.view(root, latest, names);
@@ -158,7 +166,14 @@ export class ArticlesReader {
   async get(id: string): Promise<ArticleDetail> {
     const view = await this.summary(id);
     const { body, manifest } = await this.document(view.cid);
-    if (manifest.owner !== view.author_address) throw notFound();
+    // A verified CID can be reused by a different post. Check the binding on every access.
+    if (
+      manifest.owner !== view.author_address ||
+      manifest.title !== view.title ||
+      manifest.cover !== view.cover ||
+      manifest.supersedes !== (view.edited ? view.id : null)
+    )
+      throw notFound();
     return {
       ...view,
       body,
@@ -199,6 +214,14 @@ export class ArticlesReader {
     return rows[0];
   }
 
+  private canEdit(root: Row, edit: Row) {
+    // V3 post numbers are sequential, including for posts in the same block.
+    return (
+      root.sender_address === edit.sender_address &&
+      BigInt(edit.id.slice(0, -3)) > BigInt(root.id.slice(0, -3))
+    );
+  }
+
   /** Newest edit by the same writer for each article. */
   private async latestEdits(roots: Row[]) {
     const latest = new Map<string, Row>();
@@ -207,17 +230,17 @@ export class ArticlesReader {
       `${SELECT} AND ${HAS_REFERENCE}
       AND p.sender_address = ANY($1::text[])
       AND p.media::text LIKE ANY($2::text[])
-      ORDER BY p.created_at ASC, p.id ASC`,
+      ORDER BY length(p.id), p.id`,
       [
         [...new Set(roots.map((row) => row.sender_address))],
         roots.map((row) => `%"${ARTICLE_EDIT_PREFIX}${row.id}"%`),
       ],
     );
-    const owners = new Map(roots.map((row) => [row.id, row.sender_address]));
+    const originals = new Map(roots.map((row) => [row.id, row]));
     for (const edit of edits) {
       const target = articleMedia(edit.media).edits;
-      if (target && owners.get(target) === edit.sender_address)
-        latest.set(target, edit);
+      const root = target && originals.get(target);
+      if (root && this.canEdit(root, edit)) latest.set(root.id, edit);
     }
     return latest;
   }
@@ -253,30 +276,15 @@ export class ArticlesReader {
     if (!cached) {
       if (this.documents.size >= 200)
         this.documents.delete(this.documents.keys().next().value!);
-      cached = this.load(cid);
-      cached.catch(() => this.documents.delete(cid));
+      cached = this.storage
+        .read(cid)
+        .then((files) => readDocument(files, this.storage.network));
+      cached.catch(() => {
+        if (this.documents.get(cid) === cached) this.documents.delete(cid);
+      });
       this.documents.set(cid, cached);
     }
     return cached;
-  }
-
-  private async load(cid: string) {
-    const files = await this.storage.read(cid);
-    let manifest: ArticleManifest;
-    try {
-      manifest = JSON.parse(files['manifest.json'].toString('utf8'));
-    } catch {
-      throw notFound();
-    }
-    const markdown = files['article.md'];
-    if (
-      manifest?.version !== 1 ||
-      manifest.kind !== 'superhero-article' ||
-      manifest.body?.bytes !== markdown.length ||
-      manifest.body?.sha256 !== sha256(markdown)
-    )
-      throw notFound();
-    return { body: markdown.toString('utf8'), manifest };
   }
 
   private async names(addresses: string[]) {
