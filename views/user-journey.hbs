@@ -1,6 +1,8 @@
 {{#> main-layout title="User journey" active="user-journey"}}
 <style>
   .uj { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+  /* Let the page column shrink so wide parts (the graph) scroll inside their card. */
+  .layout > .content { min-width: 0; }
   .uj-card {
     background: white;
     border-radius: 0.5rem;
@@ -21,6 +23,7 @@
   .uj-seg button:hover { background: #f1f5f9; }
   .uj-seg button[aria-pressed="true"] { background: #3b82f6; color: white; }
   .uj-custom { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; }
+  .uj-custom[hidden] { display: none; }
   .uj-custom input, .uj-field select {
     min-height: 44px; padding: 0 0.6rem; border: 1px solid #e2e8f0; border-radius: 0.375rem;
     font-size: 0.875rem; color: #1e293b; background: white;
@@ -135,7 +138,59 @@
   .uj-act .name small { display: block; font-size: 0.7rem; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .uj-act .n { text-align: right; font-variant-numeric: tabular-nums; color: #334155; white-space: nowrap; }
   .uj-act .uj-track { grid-column: 1 / -1; height: 6px; }
+  .uj-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; margin-bottom: 0.75rem; }
+  .uj-head h2 { margin: 0; }
+  .uj-updated { font-size: 0.78rem; color: #64748b; display: inline-flex; align-items: center; gap: 0.4rem; }
+  .uj-dot { width: 0.6rem; height: 0.6rem; border-radius: 999px; background: #16a34a; display: inline-block; flex: none; }
+  .uj-dot.off { background: #94a3b8; }
+  .uj-dot.err { background: #dc2626; }
+  @keyframes uj-pulse { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55); } 70% { box-shadow: 0 0 0 0.5rem rgba(22, 163, 74, 0); } 100% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0); } }
+  .uj-dot.on { animation: uj-pulse 2s infinite; }
+  .uj-live { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 1rem; align-items: start; }
+  .uj-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; align-items: start; }
+  .uj-kpi { border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 0.75rem; min-width: 0; }
+  .uj-kpi b { display: block; font-size: 1.9rem; line-height: 1.1; font-weight: 600; color: #0f172a; font-variant-numeric: tabular-nums; }
+  .uj-kpi span { font-size: 0.78rem; color: #475569; }
+  .uj-spark { grid-column: 1 / -1; border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 0.6rem 0.75rem; min-width: 0; }
+  .uj-spark svg { display: block; width: 100%; height: 96px; }
+  .uj-spark .base { stroke: #cbd5e1; stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .uj-spark .line { fill: none; stroke: #2563eb; stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .uj-spark .area { fill: #dbeafe; }
+  .uj-spark .axis { display: grid; grid-template-columns: repeat(3, 1fr); font-size: 0.72rem; color: #64748b; margin-top: 0.2rem; }
+  .uj-spark .axis span:nth-child(2) { text-align: center; }
+  .uj-spark .axis span:nth-child(3) { text-align: right; }
+  .uj-mini-title { font-size: 0.82rem; font-weight: 600; color: #0f172a; margin-bottom: 0.35rem; }
+  .uj-live-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; min-width: 0; align-items: start; }
+  .uj-rows { list-style: none; display: flex; flex-direction: column; font-size: 0.82rem; min-width: 0; }
+  .uj-rows li { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.3rem 0; border-bottom: 1px solid #f1f5f9; min-width: 0; }
+  .uj-rows .route { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; color: #0f172a; overflow-wrap: anywhere; min-width: 0; }
+  .uj-rows .n { white-space: nowrap; font-variant-numeric: tabular-nums; color: #334155; }
+  .uj-feed { max-height: 17rem; overflow-y: auto; border-bottom: 1px solid #e2e8f0; }
+  .uj-feed li { min-height: 2.3rem; }
+  .uj-feed:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+  .uj-feed li.new { background: #f0fdf4; }
+  .uj-feed .ev { color: #0f172a; }
+  .uj-feed .ev small { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; color: #64748b; overflow-wrap: anywhere; }
+  .uj-fixes { list-style: none; display: flex; flex-direction: column; gap: 0.6rem; }
+  .uj-fix { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: 0.2rem 0.6rem; border: 1px solid #e2e8f0; border-left: 4px solid #f59e0b; border-radius: 0.5rem; padding: 0.75rem; }
+  .uj-fix.better { border-left-color: #16a34a; }
+  .uj-fix.flat { border-left-color: #94a3b8; }
+  .uj-fix .rk { grid-row: span 4; font-size: 1.1rem; font-weight: 600; color: #334155; font-variant-numeric: tabular-nums; }
+  .uj-fix .kind { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; }
+  .uj-fix .what { font-size: 0.92rem; color: #0f172a; }
+  .uj-fix .do { font-size: 0.9rem; color: #0f172a; font-weight: 600; }
+  .uj-fix .do::before { content: 'Try: '; color: #92400e; }
+  .uj-fix .chg { font-size: 0.82rem; color: #475569; }
+  .uj-fix .chg.worse { color: #b91c1c; }
+  .uj-fix .chg.better { color: #15803d; }
+  .uj-range-row { margin-bottom: 0.85rem; }
   @media (max-width: 900px) {
+    .uj-live, .uj-live-lists { grid-template-columns: 1fr; }
+    .uj-range-row .uj-field { width: 100%; }
+    #uj-range { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    #uj-range button { border-left: none; border-top: 1px solid #e2e8f0; }
+    #uj-range button:nth-child(3n + 2), #uj-range button:nth-child(3n + 3) { border-left: 1px solid #e2e8f0; }
+    #uj-range button:nth-child(-n + 3) { border-top: none; }
     .uj-drops { grid-template-columns: 1fr; }
     .uj-actions { grid-template-columns: 1fr; }
     .uj-step { grid-template-columns: 1fr auto; grid-template-areas: "label nums" "track track"; row-gap: 0.35rem; }
@@ -147,21 +202,54 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .uj-bar { transition: none; }
+    .uj-dot.on { animation: none; }
   }
 </style>
 
-<div class="uj" id="uj" data-funnels="{{funnels}}">
-  <section class="uj-card" aria-labelledby="uj-controls-title">
-    <h2 id="uj-controls-title">Where people drop off</h2>
-    <p class="sub">Anonymous step events from the web app. No cookies, IPs or account ids; pages are route patterns.</p>
-    <p class="sub">Counts are sessions, not people. A session is one load of the app in a tab: a reload, new tab or full redirect (X sign-in, wallet app) starts a new one, so steps across one show as lost and pages as exits. Events before 9 Nov 2026 were grouped per browser, so ranges spanning that date mix both.</p>
-    <div class="uj-toolbar">
+<div class="uj" id="uj" data-funnels="{{funnels}}" data-default-days="{{defaultDays}}">
+  <section class="uj-card" id="uj-live-card" aria-labelledby="uj-live-title">
+    <div class="uj-head">
+      <h2 id="uj-live-title">Right now</h2>
+      <span class="uj-updated"><span class="uj-dot off" id="uj-live-dot" aria-hidden="true"></span><span id="uj-live-updated" role="status" aria-live="off">Loading&hellip;</span></span>
+    </div>
+    <div class="uj-live">
+      <div class="uj-kpis">
+        <div class="uj-kpi"><b id="uj-live-active">-</b><span id="uj-live-active-label">active sessions, last 5 min</span></div>
+        <div class="uj-kpi"><b id="uj-live-hour">-</b><span id="uj-live-hour-label">events, last 60 min</span></div>
+        <div class="uj-spark">
+          <div class="uj-mini-title" id="uj-spark-title">Events per minute</div>
+          <div id="uj-spark"></div>
+          <div class="axis" aria-hidden="true"><span>60 min ago</span><span>30 min</span><span>now</span></div>
+        </div>
+      </div>
+      <div class="uj-live-lists">
+        <div>
+          <p class="uj-mini-title" id="uj-live-pages-title">Top pages, last 30 min</p>
+          <ol class="uj-rows" id="uj-live-pages" aria-labelledby="uj-live-pages-title"></ol>
+        </div>
+        <div>
+          <p class="uj-mini-title" id="uj-live-feed-title">Latest events</p>
+          <ol class="uj-rows uj-feed" id="uj-live-feed" aria-labelledby="uj-live-feed-title" tabindex="0"></ol>
+          <p class="uj-hint" id="uj-live-feed-hint" hidden>Scroll the list for older events</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="uj-card" id="uj-fix-card" aria-labelledby="uj-fix-title">
+    <div class="uj-head">
+      <h2 id="uj-fix-title">What to fix</h2>
+      <p class="uj-status" id="uj-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="uj-toolbar uj-range-row">
       <div class="uj-field" role="group" aria-labelledby="uj-range-label">
         <span id="uj-range-label">Date range</span>
         <div class="uj-seg" id="uj-range">
+          <button type="button" data-days="1" aria-pressed="false">Today</button>
           <button type="button" data-days="7" aria-pressed="false">7 days</button>
-          <button type="button" data-days="30" aria-pressed="true">30 days</button>
-          <button type="button" data-days="90" aria-pressed="false">90 days</button>
+          <button type="button" data-days="30" aria-pressed="false">30 days</button>
+          <button type="button" data-days="90" aria-pressed="true">90 days</button>
+          <button type="button" data-days="180" aria-pressed="false">180 days</button>
           <button type="button" data-days="custom" aria-pressed="false">Custom</button>
         </div>
       </div>
@@ -176,21 +264,16 @@
         </div>
         <button type="submit">Apply</button>
       </form>
-      <div class="uj-field">
-        <label for="uj-funnel">Funnel</label>
-        <select id="uj-funnel"></select>
-      </div>
-      <p class="uj-status" id="uj-status" role="status" aria-live="polite"></p>
     </div>
+    <ol class="uj-fixes" id="uj-fixes" aria-labelledby="uj-fix-title"></ol>
   </section>
 
   <div id="uj-empty" class="uj-empty" hidden>
-    No journey events in this range yet. Events appear once the web app release with journey tracking is live.
+    No journey events in this range.
   </div>
 
   <section class="uj-card" id="uj-graph-card" aria-labelledby="uj-graph-title" hidden>
     <h2 id="uj-graph-title">Journey from entry</h2>
-    <p class="sub" id="uj-graph-sub"></p>
     <div class="uj-toolbar">
       <div class="uj-field">
         <label for="uj-entry">Entry page</label>
@@ -227,22 +310,25 @@
 
   <section class="uj-card" id="uj-drops-card" aria-labelledby="uj-drops-title" hidden>
     <h2 id="uj-drops-title">Biggest drop-offs</h2>
-    <p class="sub">Steps that lose the most sessions in this funnel.</p>
     <ol class="uj-drops" id="uj-drops"></ol>
   </section>
 
   <section class="uj-card" id="uj-funnel-card" aria-labelledby="uj-funnel-title" hidden>
-    <h2 id="uj-funnel-title">Funnel</h2>
-    <p class="sub" id="uj-funnel-sub"></p>
+    <div class="uj-head">
+      <h2 id="uj-funnel-title">Funnel</h2>
+      <div class="uj-field">
+        <label for="uj-funnel">Funnel</label>
+        <select id="uj-funnel"></select>
+      </div>
+    </div>
     <ol class="uj-funnel" id="uj-funnel-list"></ol>
   </section>
 
   <section class="uj-card" id="uj-pages-card" aria-labelledby="uj-pages-title" hidden>
     <h2 id="uj-pages-title">Page flow</h2>
-    <p class="sub" id="uj-pages-sub"></p>
     <div class="uj-table-wrap">
       <table>
-        <caption class="sub" style="text-align:left;caption-side:top;">Sorted by exits. Exit = no next page within the visit window. How exits ended: <span class="uj-legend"><span class="uj-key k-bounced"></span>Bounced</span> (under 10 s, no scroll, no tap) &middot; <span class="uj-legend"><span class="uj-key k-engaged"></span>Engaged, left</span> &middot; <span class="uj-legend"><span class="uj-key k-external"></span>Other site</span> &middot; <span class="uj-legend"><span class="uj-key k-newtab"></span>New tab</span> (an app page opened in a new tab) &middot; <span class="uj-legend"><span class="uj-key k-unknown"></span>Not recorded</span> (app versions before engagement tracking).</caption>
+        <caption class="sub" style="text-align:left;caption-side:top;">Most exits first. How exits ended: <span class="uj-legend"><span class="uj-key k-bounced"></span>Bounced</span> &middot; <span class="uj-legend"><span class="uj-key k-engaged"></span>Engaged, left</span> &middot; <span class="uj-legend"><span class="uj-key k-external"></span>Other site</span> &middot; <span class="uj-legend"><span class="uj-key k-newtab"></span>New tab</span> &middot; <span class="uj-legend"><span class="uj-key k-unknown"></span>Not recorded</span></caption>
         <thead>
           <tr>
             <th scope="col">Page</th>
@@ -261,7 +347,6 @@
 
   <section class="uj-card" id="uj-actions-card" aria-labelledby="uj-actions-title" hidden>
     <h2 id="uj-actions-title">What people did here</h2>
-    <p class="sub" id="uj-actions-sub">Clicks and opens recorded on each page, before the next page. % = share of that page's views where it happened at least once. Engaged = 10 s on the page, a scroll past half of it, or a tap.</p>
     <ol class="uj-actions" id="uj-actions"></ol>
   </section>
 </div>
@@ -271,7 +356,8 @@
     var root = document.getElementById('uj');
     var funnels = [];
     try { funnels = JSON.parse(root.getAttribute('data-funnels') || '[]'); } catch (e) { funnels = []; }
-    var state = { days: 30, start: null, end: null, funnel: funnels.length ? funnels[0].id : 'onboarding', depth: 4, entry: null, skipOne: true };
+    var defaultDays = Number(root.getAttribute('data-default-days')) || 90;
+    var state = { days: defaultDays, start: null, end: null, funnel: funnels.length ? funnels[0].id : 'onboarding', depth: 4, entry: null, skipOne: true };
     var nf = new Intl.NumberFormat('en-US');
 
     function el(tag, attrs, children) {
@@ -321,6 +407,7 @@
 
     var custom = document.getElementById('uj-custom');
     var buttons = Array.prototype.slice.call(document.querySelectorAll('#uj-range button'));
+    buttons.forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-days') === String(state.days) ? 'true' : 'false'); });
     buttons.forEach(function (b) {
       b.addEventListener('click', function () {
         buttons.forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
@@ -351,6 +438,7 @@
       var list = document.getElementById('uj-drops');
       list.textContent = '';
       var top = (report.topDropOffs || []).slice(0, 3);
+      document.getElementById('uj-drops-title').textContent = 'Biggest drop-offs (' + top.length + ')';
       if (!top.length) {
         list.appendChild(el('li', { class: 'uj-drop', text: 'Nobody was lost between steps in this range.' }));
         return;
@@ -372,8 +460,7 @@
       list.textContent = '';
       var worst = report.topDropOffs && report.topDropOffs.length ? report.topDropOffs[0].toIndex : -1;
       var start = report.steps.length ? report.steps[0].count : 0;
-      document.getElementById('uj-funnel-sub').textContent =
-        report.funnel.label + ': ' + nf.format(start) + ' sessions started, ' + report.range.start_date + ' to ' + report.range.end_date + '. Each step only counts sessions that did the previous step first.';
+      document.getElementById('uj-funnel-title').textContent = 'Funnel (' + nf.format(start) + ' sessions)';
       report.steps.forEach(function (step, i) {
         if (i > 0) {
           var isWorst = i === worst;
@@ -409,8 +496,7 @@
     function renderPages(report) {
       var body = document.getElementById('uj-pages');
       body.textContent = '';
-      document.getElementById('uj-pages-sub').textContent =
-        'Page views in range, grouped by route pattern. A visit ends after ' + report.visitGapMinutes + ' minutes without another page view.';
+      document.getElementById('uj-pages-title').textContent = 'Page flow (' + nf.format(report.pages.length) + (report.pages.length === 1 ? ' page)' : ' pages)');
       if (!report.pages.length) {
         body.appendChild(el('tr', {}, [el('td', { colspan: '7', class: 'muted', text: 'No page views in this range.' })]));
         return;
@@ -502,6 +588,7 @@
       var pages = report.pages.slice().sort(function (a, b) {
         return (b.page === TOKEN_PAGE) - (a.page === TOKEN_PAGE) || b.exits - a.exits;
       }).slice(0, 6);
+      document.getElementById('uj-actions-title').textContent = 'What people did here (' + pages.length + (pages.length === 1 ? ' page)' : ' pages)');
       if (!pages.length) {
         list.appendChild(el('li', { class: 'muted', text: 'No page views in this range.' }));
         return;
@@ -581,12 +668,7 @@
       } else {
         summary.hidden = true;
       }
-      document.getElementById('uj-graph-sub').textContent = visitCount(report.visits) + ' ' +
-        (report.entry ? 'that started on ' + pageName(report.entry) : 'from every entry page') +
-        (report.skipOnePage ? ', each with at least 2 pages' : '') +
-        ', ' + report.range.start_date + ' to ' + report.range.end_date +
-        '. Each column is the next page in the same visit. A reload, or a link opened in a new tab, starts a new visit.' +
-        (report.entry ? '' : ' Select an entry page, or click one in the first column, to follow only the visits that started there.');
+      document.getElementById('uj-graph-title').textContent = 'Journey from entry (' + visitCount(report.visits) + ')';
 
       var list = document.getElementById('uj-paths');
       list.textContent = '';
@@ -730,7 +812,7 @@
         lastPaths = null;
         fillEntryPicker([]);
         document.getElementById('uj-graph-summary').hidden = true;
-        document.getElementById('uj-graph-sub').textContent = '';
+        document.getElementById('uj-graph-title').textContent = 'Journey from entry';
         document.getElementById('uj-graph-hint').hidden = true;
         document.getElementById('uj-paths').textContent = '';
         var box = document.getElementById('uj-graph');
@@ -747,14 +829,155 @@
       resizeTimer = setTimeout(function () { if (lastPaths && !document.getElementById('uj-graph-card').hidden) renderPaths(lastPaths); }, 150);
     });
 
+
+    // What to fix: ranked findings for the range, each against the period before.
+    var KIND = { funnel: 'Funnel', exits: 'Exits', idle: 'No action', leak: 'Leaves the app' };
+    function renderInsights(report) {
+      var list = document.getElementById('uj-fixes');
+      list.textContent = '';
+      var items = report.findings || [];
+      document.getElementById('uj-fix-title').textContent = 'What to fix (' + items.length + ')';
+      if (!items.length) {
+        list.appendChild(el('li', { class: 'uj-empty', text: 'Not enough data yet: no page or step has ' + report.minSample + ' sessions in this range.' }));
+        return;
+      }
+      items.forEach(function (f) {
+        var c = f.change || {};
+        var arrow = c.direction === 'up' ? '\u2191 ' : c.direction === 'down' ? '\u2193 ' : c.direction === 'flat' ? '= ' : '';
+        list.appendChild(el('li', { class: 'uj-fix' + (c.better === true ? ' better' : c.better === false ? '' : ' flat') }, [
+          el('span', { class: 'rk', text: '#' + f.rank, 'aria-hidden': 'true' }),
+          el('p', { class: 'kind', text: KIND[f.kind] || f.kind }),
+          el('p', { class: 'what', text: f.sentence }),
+          el('p', { class: 'do', text: f.action }),
+          el('p', { class: 'chg' + (c.better === true ? ' better' : c.better === false ? ' worse' : ''), text: arrow + c.text }),
+        ]));
+      });
+    }
+    var insightSeq = 0;
+    // Range the findings show or are loading. Their queries are heavy, so a refresh keeps them for 15 minutes.
+    var insightRange = null, insightAt = 0;
+    function loadInsights(q) {
+      var mine = ++insightSeq;
+      insightRange = q;
+      insightAt = Date.now();
+      var list = document.getElementById('uj-fixes');
+      list.setAttribute('aria-busy', 'true');
+      getJson('/api/analytics/journey/insights?' + q).then(function (report) {
+        if (mine !== insightSeq) return;
+        list.removeAttribute('aria-busy');
+        renderInsights(report);
+      }).catch(function (err) {
+        if (mine !== insightSeq) return;
+        insightRange = null;
+        list.removeAttribute('aria-busy');
+        list.textContent = '';
+        list.appendChild(el('li', { class: 'uj-status error', text: err && err.message ? err.message : 'Could not load findings.' }));
+      });
+    }
+
+    // Right now: polled every 10 s while the tab is visible.
+    var LIVE_MS = 10000;
+    var liveTimer = null, liveAt = 0, livePrevAt = 0, liveFailed = false;
+    var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function eventName(e) { return e === 'page_view' ? 'Viewed a page' : e === 'token_view' ? 'Viewed a token' : e === 'profile_view' ? 'Viewed a profile' : (ACTION_LABELS[e] || e); }
+    function ago(s) { return s < 60 ? s + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : Math.floor(s / 3600) + 'h ago'; }
+    function renderSpark(all) {
+      // The current minute is still filling up; plot whole minutes only.
+      var series = all.slice(0, -1);
+      var thisMinute = all.length ? all[all.length - 1].events : 0;
+      var box = document.getElementById('uj-spark');
+      box.textContent = '';
+      var n = series.length;
+      var max = Math.max.apply(null, series.map(function (m) { return m.events; }).concat([1]));
+      var pts = series.map(function (m, i) { return [n > 1 ? (i / (n - 1)) * 100 : 0, 36 - (m.events / max) * 32]; });
+      var line = pts.map(function (p, i) { return (i ? 'L' : 'M') + p[0].toFixed(2) + ',' + p[1].toFixed(2); }).join(' ');
+      var last = thisMinute;
+      var svg = sv('svg', { viewBox: '0 0 100 40', preserveAspectRatio: 'none', role: 'img',
+        'aria-label': 'Events per minute over the last 60 minutes: peak ' + nf.format(max === 1 && !series.some(function (m) { return m.events; }) ? 0 : max) + ', this minute ' + nf.format(last) + '.' });
+      svg.appendChild(sv('line', { class: 'base', x1: 0, y1: 36, x2: 100, y2: 36 }));
+      if (pts.length) {
+        svg.appendChild(sv('path', { class: 'area', d: line + ' L100,36 L0,36 Z' }));
+        svg.appendChild(sv('path', { class: 'line', d: line }));
+      }
+      box.appendChild(svg);
+      document.getElementById('uj-spark-title').textContent = 'Events per minute (peak ' + nf.format(series.some(function (m) { return m.events; }) ? max : 0) + ', ' + nf.format(thisMinute) + ' so far this minute)';
+    }
+    function renderLive(r) {
+      document.getElementById('uj-live-active').textContent = nf.format(r.activeVisitors);
+      document.getElementById('uj-live-active-label').textContent = (r.activeVisitors === 1 ? 'active session' : 'active sessions') + ', last ' + r.activeMinutes + ' min';
+      document.getElementById('uj-live-hour').textContent = nf.format(r.eventsInSeries);
+      document.getElementById('uj-live-hour-label').textContent = 'events, last ' + r.seriesMinutes + ' min';
+      renderSpark(r.perMinute || []);
+      var pages = document.getElementById('uj-live-pages');
+      pages.textContent = '';
+      document.getElementById('uj-live-pages-title').textContent = 'Top pages, last ' + r.pagesMinutes + ' min (' + r.topPages.length + ')';
+      if (!r.topPages.length) pages.appendChild(el('li', { class: 'muted', text: 'Nobody in the last ' + r.pagesMinutes + ' min.' }));
+      r.topPages.forEach(function (p) {
+        pages.appendChild(el('li', {}, [
+          el('span', { class: 'route', text: pageName(p.page) }),
+          el('span', { class: 'n', text: nf.format(p.visitors) + (p.visitors === 1 ? ' session' : ' sessions') }),
+        ]));
+      });
+      var feed = document.getElementById('uj-live-feed');
+      feed.textContent = '';
+      document.getElementById('uj-live-feed-title').textContent = 'Latest events (' + r.recent.length + ')';
+      if (!r.recent.length) feed.appendChild(el('li', { class: 'muted', text: 'No events in the last hour.' }));
+      var fresh = livePrevAt ? Math.ceil((Date.now() - livePrevAt) / 1000) : -1;
+      r.recent.forEach(function (e) {
+        feed.appendChild(el('li', { class: e.secondsAgo < fresh ? 'new' : '' }, [
+          el('span', { class: 'ev' }, [document.createTextNode(eventName(e.event)), el('small', { text: pageName(e.page) })]),
+          el('span', { class: 'n', text: ago(e.secondsAgo) }),
+        ]));
+      });
+      document.getElementById('uj-live-feed-hint').hidden = feed.scrollHeight <= feed.clientHeight + 1;
+    }
+    function tickUpdated() {
+      var label = document.getElementById('uj-live-updated');
+      var dot = document.getElementById('uj-live-dot');
+      if (document.hidden) { dot.className = 'uj-dot off'; label.textContent = 'Paused while the tab is hidden'; return; }
+      if (liveFailed) { dot.className = 'uj-dot err'; label.textContent = 'Live update failed, retrying'; return; }
+      if (!liveAt) return;
+      dot.className = 'uj-dot' + (reduceMotion ? '' : ' on');
+      label.textContent = 'Live \u00b7 updated ' + Math.max(0, Math.round((Date.now() - liveAt) / 1000)) + 's ago';
+    }
+    function pollLive() {
+      clearTimeout(liveTimer);
+      if (document.hidden) { tickUpdated(); return; }
+      getJson('/api/analytics/journey/live').then(function (r) {
+        liveFailed = false;
+        livePrevAt = liveAt;
+        liveAt = Date.now();
+        renderLive(r);
+      }).catch(function () { liveFailed = true; }).then(function () {
+        tickUpdated();
+        if (!document.hidden) liveTimer = setTimeout(pollLive, LIVE_MS);
+      });
+    }
+    setInterval(tickUpdated, 1000);
+    // Detail sections refresh every 60 s while the range ends today, the findings every 15 minutes.
+    var lastFull = Date.now();
+    setInterval(function () {
+      if (document.hidden || Date.now() - lastFull < 60000) return;
+      if (range().end !== day(new Date())) return;
+      graphRange = null;
+      if (Date.now() - insightAt >= 15 * 60000) insightRange = null;
+      load();
+    }, 5000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { clearTimeout(liveTimer); tickUpdated(); } else { pollLive(); }
+    });
+    pollLive();
+
     var seq = 0;
-    // A range pick refetches the graph even for the same range; a funnel switch doesn't need it.
+    // A range pick refetches the graph and the findings even for the same range; a funnel switch doesn't need them.
     function load(rangeChosen) {
-      if (rangeChosen) graphRange = null;
+      if (rangeChosen) graphRange = insightRange = null;
+      lastFull = Date.now();
       var mine = ++seq;
       var r = range();
       var q = 'start_date=' + encodeURIComponent(r.start) + '&end_date=' + encodeURIComponent(r.end);
       setStatus('Loading\u2026');
+      if (insightRange !== q) loadInsights(q);
       Promise.all([
         getJson('/api/analytics/journey/funnel?funnel=' + encodeURIComponent(state.funnel) + '&' + q),
         getJson('/api/analytics/journey/pages?' + q),
@@ -764,7 +987,7 @@
         var empty = !funnel.eventsInRange;
         document.getElementById('uj-empty').hidden = !empty;
         ['uj-graph-card', 'uj-drops-card', 'uj-funnel-card', 'uj-pages-card', 'uj-actions-card'].forEach(function (id) { document.getElementById(id).hidden = empty; });
-        setStatus(empty ? '' : nf.format(funnel.eventsInRange) + ' events, ' + funnel.range.start_date + ' to ' + funnel.range.end_date);
+        setStatus(nf.format(funnel.eventsInRange) + ' events, ' + funnel.range.start_date + ' to ' + funnel.range.end_date);
         if (empty) return;
         if (graphRange !== r.start + '|' + r.end) loadPaths();
         renderDrops(funnel);

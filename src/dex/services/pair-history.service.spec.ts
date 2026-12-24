@@ -811,6 +811,27 @@ describe('PairHistoryService', () => {
   });
 
   describe('getForPreview', () => {
+    it('keeps the first valid fallback price per millisecond in query order', async () => {
+      const latest = new Date('2025-01-02T00:00:00.001Z');
+      const earlier = new Date('2025-01-02T00:00:00.000Z');
+      queryRunnerMock.query.mockResolvedValueOnce([]).mockResolvedValueOnce([
+        { truncated_time: latest, last_ratio1: '500000000000000000' },
+        { truncated_time: new Date(latest), last_ratio1: '2' },
+        { truncated_time: new Date(latest), last_ratio1: '3' },
+        { truncated_time: earlier, last_ratio1: '1' },
+      ]);
+
+      const preview = await service.getForPreview(makePair(), '1d');
+
+      expect(preview).toMatchObject({
+        count: 2,
+        result: [
+          { end_time: latest, last_price: '2' },
+          { end_time: earlier, last_price: '1' },
+        ],
+      });
+    });
+
     it('normalizes ratio1 by decimals and uses a single price direction', async () => {
       // token0 = 6 dp, token1 = 18 dp → ratio1 raw scaled by 10^(6-18) = 1e-12.
       const pair = {

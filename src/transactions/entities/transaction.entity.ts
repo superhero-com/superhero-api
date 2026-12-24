@@ -94,17 +94,24 @@ export class Transaction {
   })
   protocol_reward: BigNumber; // Protocol reward for this transaction
 
-  // The five price objects below are still written, so a rollback finds them
-  // current, but never read: loads rebuild them from the numeric columns.
+  // The five price objects below are rebuilt from the numeric columns on load.
+  // No query may name their json columns: the next release drops them, and this
+  // one must still run if that release is rolled back.
   @Column({
     type: 'json',
+    nullable: true,
     select: false,
+    insert: false,
+    update: false,
   })
   amount: IPriceDto; // Total spent/received amount
 
   @Column({
     type: 'json',
+    nullable: true,
     select: false,
+    insert: false,
+    update: false,
   })
   unit_price: IPriceDto; // Unit price of this transaction
   //
@@ -112,12 +119,17 @@ export class Transaction {
     type: 'json',
     nullable: true,
     select: false,
+    insert: false,
+    update: false,
   })
   previous_buy_price!: IPriceDto; // Previous buy price before this transaction
 
   @Column({
     type: 'json',
+    nullable: true,
     select: false,
+    insert: false,
+    update: false,
   })
   buy_price: IPriceDto; // Buy price of this transaction
 
@@ -138,6 +150,8 @@ export class Transaction {
     type: 'json',
     nullable: true,
     select: false,
+    insert: false,
+    update: false,
   })
   market_cap!: IPriceDto; // Market cap data at the time of this transaction
 
@@ -148,7 +162,6 @@ export class Transaction {
   })
   public created_at: Date;
 
-  // Filled by a trigger from the json above (migration 1718900000048).
   @Column({ type: 'numeric', nullable: true })
   amount_ae: string | null;
 

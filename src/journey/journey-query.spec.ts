@@ -16,11 +16,11 @@ import { resolveJourneyRange } from './journey-range';
 describe('resolveJourneyRange', () => {
   const now = new Date('2026-10-30T15:00:00Z');
 
-  it('defaults to the last 30 days including today', () => {
+  it('defaults to the last 90 days including today', () => {
     const range = resolveJourneyRange(undefined, undefined, now);
-    expect(range.start_date).toBe('2026-10-01');
+    expect(range.start_date).toBe('2026-08-02');
     expect(range.end_date).toBe('2026-10-30');
-    expect(range.from.toISOString()).toBe('2026-10-01T00:00:00.000Z');
+    expect(range.from.toISOString()).toBe('2026-08-02T00:00:00.000Z');
     expect(range.to.toISOString()).toBe('2026-10-31T00:00:00.000Z');
   });
 

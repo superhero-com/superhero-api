@@ -13,8 +13,8 @@ const waitFor = async (condition: () => boolean, timeoutMs = 1500) => {
   }
 };
 
-// Real sockets: the mocked ws in websocket.service.spec.ts can't show how
-// open, close and error events interleave.
+// How open, close and error events interleave; websocket.service.spec.ts has
+// the rest.
 describe('WebSocketService reconnection', () => {
   let service: WebSocketService;
 

@@ -28,11 +28,12 @@ export class PostTypeDetectionService {
     if (postTypeInfo.isComment) {
       const parentPostId = argument.value
         .find((arg) => arg.value?.includes('comment:'))
-        ?.value?.split('comment:')[1];
+        ?.value?.split('comment:')[1]
+        ?.trim();
 
       // Validate and clean the parent post ID
-      if (parentPostId && parentPostId.trim().length > 0) {
-        postTypeInfo.parentPostId = parentPostId.trim();
+      if (parentPostId) {
+        postTypeInfo.parentPostId = parentPostId;
         // if post id doesn't end with _v3 add it
         if (!parentPostId.endsWith('_v3')) {
           postTypeInfo.parentPostId = `${parentPostId}_v3`;
@@ -51,8 +52,9 @@ export class PostTypeDetectionService {
       }
     }
 
-    postTypeInfo.isHidden = argument.value.some((arg) =>
-      arg.value?.includes('hidden'),
+    // The whole argument: image URLs in the same list can contain the word.
+    postTypeInfo.isHidden = argument.value.some(
+      (arg) => arg.value === 'hidden',
     );
 
     postTypeInfo.isBclSale = argument.value.some((arg) =>

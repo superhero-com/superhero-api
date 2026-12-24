@@ -1,5 +1,9 @@
 import { parseImageReference } from '../../profile-media/image-reference';
 import {
+  parseArticleEdit,
+  parseArticleReference,
+} from '../../articles/article-reference';
+import {
   IParsedPostContent,
   IContentParsingOptions,
 } from '../interfaces/post.interfaces';
@@ -105,11 +109,10 @@ export function extractTopics(
 
   const topics = (content.match(TOPIC_HASHTAG_PATTERN) ?? [])
     .map((topic) => normalizeTopic(topic))
-    .filter((topic) => topic.length > 0 && topic.length <= 50) // Reasonable length limits
-    .slice(0, maxTopics);
+    .filter((topic) => topic.length > 0 && topic.length <= 50); // Reasonable length limits
 
   // Remove duplicates while preserving order
-  return [...new Set(topics)];
+  return [...new Set(topics)].slice(0, maxTopics);
 }
 
 /**
@@ -203,6 +206,8 @@ export function isValidMediaUrl(url: string): boolean {
   }
 
   if (parseImageReference(url)) return true;
+  // Articles: the IPFS document and the article an edit replaces.
+  if (parseArticleReference(url) || parseArticleEdit(url)) return true;
 
   try {
     const parsedUrl = new URL(url);

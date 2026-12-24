@@ -532,6 +532,40 @@ describe('AccountService', () => {
       expect(options).toEqual({ conflictPaths: ['address'] });
     });
 
+    // The totals of `trader` as Postgres returns them.
+    const traderRow = { ...trader, total_volume: '5.000000000000000000' };
+
+    it.each([
+      ['total_tx_count', 3],
+      ['total_buy_tx_count', 3],
+      ['total_sell_tx_count', 1],
+      ['total_created_tokens', 1],
+      ['total_volume', '5.000000000000000001'],
+    ])('writes the totals when %s changed', async (field, value) => {
+      const { service, accountRepository, transactionRepository } =
+        createService();
+      transactionRepository.query.mockResolvedValue([
+        { ...traderRow, [field]: value },
+      ]);
+      accountRepository.findOne.mockResolvedValueOnce(trader);
+
+      await service.ensureAccountFromTransactions('ak_trader');
+
+      expect(accountRepository.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('writes nothing when no total changed', async () => {
+      const { service, accountRepository, transactionRepository } =
+        createService();
+      transactionRepository.query.mockResolvedValue([traderRow]);
+      accountRepository.findOne.mockResolvedValueOnce(trader);
+
+      await expect(
+        service.ensureAccountFromTransactions('ak_trader'),
+      ).resolves.toBe(trader);
+      expect(accountRepository.upsert).not.toHaveBeenCalled();
+    });
+
     it('zeroes the totals once every trade of the account is gone', async () => {
       const { service, accountRepository, transactionRepository } =
         createService();

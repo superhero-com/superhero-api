@@ -1,348 +1,411 @@
+import { once } from 'events';
+import { AddressInfo } from 'net';
+import { setTimeout as realDelay } from 'timers/promises';
+import { Logger } from '@nestjs/common';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   ACTIVE_NETWORK,
-  WEB_SOCKET_CHANNELS,
-  WEB_SOCKET_RECONNECT_TIMEOUT,
-  WEB_SOCKET_SUBSCRIBE,
-  WEB_SOCKET_UNSUBSCRIBE,
+  WEB_SOCKET_RECONNECT_TIMEOUT as HEARTBEAT_MS,
 } from '@/configs';
-import {
-  IMiddlewareWebSocketSubscriptionMessage,
-  ITransaction,
-} from '@/utils/types';
-import { Test } from '@nestjs/testing';
-import { v4 as genUuid } from 'uuid';
-import { WebSocket } from 'ws';
 import { WebSocketService } from './websocket.service';
 
-jest.mock('ws', () => {
-  const WebSocketMock = jest.fn().mockImplementation(() => ({
-    send: jest.fn(),
-    close: jest.fn(),
-    on: jest.fn(),
-    removeAllListeners: jest.fn(),
-    ping: jest.fn(),
-    readyState: 1, // Simulate an "open" WebSocket
-  }));
-  (WebSocketMock as any).OPEN = 1;
-  (WebSocketMock as any).CONNECTING = 0;
-  (WebSocketMock as any).CLOSING = 2;
-  (WebSocketMock as any).CLOSED = 3;
+const until = async (condition: () => boolean, timeoutMs = 1500) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${condition}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
 
-  return { WebSocket: WebSocketMock };
+/** A middleware on a loopback socket; pings go unanswered unless told to. */
+async function startMiddleware() {
+  const server = new WebSocketServer({
+    port: 0,
+    host: '127.0.0.1',
+    autoPong: false,
+  });
+  await once(server, 'listening');
+  const connections: { socket: WebSocket; received: any[]; pings: number }[] =
+    [];
+  const middleware = {
+    url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    connections,
+    answersPings: false,
+    get latest() {
+      return connections[connections.length - 1];
+    },
+    push: (message: unknown) =>
+      middleware.latest.socket.send(
+        typeof message === 'string' ? message : JSON.stringify(message),
+      ),
+    close: () => {
+      server.clients.forEach((client) => client.terminate());
+      server.close();
+    },
+  };
+  server.on('connection', (socket) => {
+    const connection = { socket, received: [] as any[], pings: 0 };
+    connections.push(connection);
+    socket.on('message', (data) =>
+      connection.received.push(JSON.parse(data.toString())),
+    );
+    socket.on('ping', (data) => {
+      connection.pings += 1;
+      if (middleware.answersPings) socket.pong(data);
+    });
+  });
+  return middleware;
+}
+
+const subscribe = (payload: string, source = 'mdw') => ({
+  op: 'Subscribe',
+  payload,
+  source,
+});
+const unsubscribe = (payload: string, source = 'mdw') => ({
+  ...subscribe(payload, source),
+  op: 'Unsubscribe',
 });
 
 describe('WebSocketService', () => {
+  let middleware: Awaited<ReturnType<typeof startMiddleware>>;
   let service: WebSocketService;
-  let mockWsClient;
-  const eventListeners = {};
+
+  const connected = () => until(() => service.isConnected());
+  /** Resolves once everything the middleware sent before it was handled. */
+  const delivered = async () => {
+    const marker = jest.fn();
+    const stop = service.subscribeForChannel(
+      { op: 'Subscribe', payload: 'Object', source: 'mdw' } as any,
+      marker,
+    );
+    middleware.push({ subscription: 'Object', source: 'mdw', payload: {} });
+    await until(() => marker.mock.calls.length > 0);
+    stop();
+  };
 
   beforeEach(async () => {
-    mockWsClient = {
-      send: jest.fn(),
-      close: jest.fn(),
-      ping: jest.fn(),
-      removeAllListeners: jest.fn(),
-      on: jest.fn((event, callback) => {
-        eventListeners[event] = callback;
-      }),
-      readyState: 1, // Simulate an open WebSocket connection
-    };
-
-    (WebSocket as any).mockImplementation(() => mockWsClient);
-
-    const module = await Test.createTestingModule({
-      providers: [WebSocketService],
-    }).compile();
-
-    service = module.get<WebSocketService>(WebSocketService);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    middleware = await startMiddleware();
+    jest.replaceProperty(ACTIVE_NETWORK, 'websocketUrl', middleware.url);
+    // Only the service's own delays are faked; the sockets run in real time.
+    jest.useFakeTimers({
+      doNotFake: ['Date', 'nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    service = new WebSocketService();
   });
 
   afterEach(() => {
-    clearInterval(service.reconnectInterval);
-    service.disconnect();
-    jest.clearAllMocks();
+    service.onModuleDestroy();
+    middleware.close();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-  it('notifies reconnect consumers once subscriptions are restored and supports teardown', async () => {
-    const callback = jest.fn();
-    const stop = service.subscribeForConnection(callback);
-    await service.handleWebsocketOpen();
-    await service.handleWebsocketOpen();
-    expect(callback).toHaveBeenCalledTimes(2);
-    stop();
-    await service.handleWebsocketOpen();
-    expect(callback).toHaveBeenCalledTimes(2);
+  it('reports connected only while the socket is open', async () => {
+    expect(service.isConnected()).toBe(false);
+    await connected();
+
+    middleware.latest.socket.terminate();
+
+    await until(() => !service.isConnected());
   });
 
-  it('should initialize WebSocket connection on creation', () => {
-    expect(WebSocket).toHaveBeenCalledWith(
-      ACTIVE_NETWORK.websocketUrl,
-      expect.anything(),
-    );
-    expect(mockWsClient.on).toHaveBeenCalledWith('open', expect.any(Function));
-  });
-  it('keeps node block notifications separate from middleware consumers before and after reconnect', async () => {
-    const node = jest.fn(),
-      mdw = jest.fn();
-    const stopNode = service.subscribeForMicroBlocksUpdates(node, 'node');
-    const stopMdw = service.subscribeForMicroBlocksUpdates(mdw);
-    await service.handleWebsocketOpen();
-    const nodeRequest = {
-      op: 'Subscribe',
-      payload: 'MicroBlocks',
-      source: 'node',
-    };
-    const mdwRequest = {
-      op: 'Subscribe',
-      payload: 'MicroBlocks',
-      source: 'mdw',
-    };
-    expect(mockWsClient.send).toHaveBeenCalledWith(JSON.stringify(nodeRequest));
-    expect(mockWsClient.send).toHaveBeenCalledWith(JSON.stringify(mdwRequest));
-    const dispatch = (source: string) =>
-      (service as any).handleWebsocketMessage(
-        JSON.stringify({
-          source,
-          subscription: 'MicroBlocks',
-          payload: { hash: 'mh_new', height: 100 },
-        }),
-      );
-    dispatch('node');
-    expect(node).toHaveBeenCalledTimes(1);
-    expect(mdw).not.toHaveBeenCalled();
-    dispatch('mdw');
-    expect(node).toHaveBeenCalledTimes(1);
-    expect(mdw).toHaveBeenCalledTimes(1);
-    mockWsClient.send.mockClear();
-    await service.handleWebsocketOpen();
-    expect(mockWsClient.send).toHaveBeenCalledWith(JSON.stringify(nodeRequest));
-    expect(mockWsClient.send).toHaveBeenCalledWith(JSON.stringify(mdwRequest));
-    stopNode();
-    expect(service.subscribersQueue).toEqual([mdwRequest]);
-    dispatch('node');
-    dispatch('mdw');
-    expect(node).toHaveBeenCalledTimes(1);
-    expect(mdw).toHaveBeenCalledTimes(2);
-    stopMdw();
-    expect(service.subscribersQueue).toEqual([]);
-  });
-  it('preserves explicit sources when subscribing on an already-open socket and deduplicates subscriptions', () => {
-    service.isWsConnected = true;
-    const first = service.subscribeForKeyBlocksUpdates(jest.fn(), 'node');
-    const second = service.subscribeForKeyBlocksUpdates(jest.fn(), 'node');
-    expect(mockWsClient.send).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockWsClient.send.mock.calls[0][0])).toMatchObject({
-      source: 'node',
-      payload: 'KeyBlocks',
-    });
-    first();
-    expect(mockWsClient.send).toHaveBeenCalledTimes(1);
-    second();
-    expect(JSON.parse(mockWsClient.send.mock.calls[1][0])).toMatchObject({
-      source: 'node',
-      op: 'Unsubscribe',
-    });
-    second();
-    expect(mockWsClient.send).toHaveBeenCalledTimes(2);
-  });
+  describe('subscriptions', () => {
+    it('sends one made before the connection opened as soon as it opens', async () => {
+      service.subscribeForTransactionsUpdates(jest.fn());
 
-  it('should handle WebSocket open event and send queued subscriptions', async () => {
-    service.isWsConnected = false;
-    service.subscribersQueue.push({
-      op: 'Subscribe',
-      payload: 'test',
-    } as IMiddlewareWebSocketSubscriptionMessage);
+      await until(() => middleware.latest?.received.length === 1);
 
-    await service.handleWebsocketOpen();
-
-    expect(service.isWsConnected).toBe(true);
-    expect(mockWsClient.send).toHaveBeenCalledWith(
-      JSON.stringify({ op: 'Subscribe', payload: 'test' }),
-    );
-  });
-
-  describe('after the connection closes', () => {
-    let reconnecting: WebSocketService;
-
-    const emit = (event: string, data?: string) => eventListeners[event](data);
-
-    beforeEach(() => {
-      jest.useFakeTimers();
-      reconnecting = new WebSocketService();
-      (WebSocket as any).mockClear();
+      expect(middleware.latest.received).toEqual([subscribe('Transactions')]);
     });
 
-    afterEach(() => {
-      reconnecting.onModuleDestroy();
-      jest.useRealTimers();
+    it('shares one between consumers until the last one leaves', async () => {
+      await connected();
+      const stopFirst = service.subscribeForKeyBlocksUpdates(jest.fn());
+      const stopSecond = service.subscribeForKeyBlocksUpdates(jest.fn());
+      stopFirst();
+      stopFirst();
+      // Messages arrive in order, so this one fences off the calls above.
+      service.subscribeForMicroBlocksUpdates(jest.fn());
+      stopSecond();
+      stopSecond();
+      service.subscribeForTransactionsUpdates(jest.fn());
+
+      await until(() => middleware.latest.received.length >= 4);
+
+      expect(middleware.latest.received).toEqual([
+        subscribe('KeyBlocks'),
+        subscribe('MicroBlocks'),
+        unsubscribe('KeyBlocks'),
+        subscribe('Transactions'),
+      ]);
     });
 
-    it('reconnects at once, then every 2 s until a pong proves the connection', () => {
-      emit('close');
-      expect(reconnecting.isConnected()).toBe(false);
+    it('holds one per source, across reconnects', async () => {
+      await connected();
+      const both = [subscribe('MicroBlocks', 'node'), subscribe('MicroBlocks')];
+      service.subscribeForMicroBlocksUpdates(jest.fn(), 'node');
+      const stopMdw = service.subscribeForMicroBlocksUpdates(jest.fn());
+      await until(() => middleware.latest.received.length >= 2);
+      expect(middleware.latest.received).toEqual(both);
+
+      middleware.latest.socket.terminate();
+      await until(() => !service.isConnected());
       jest.advanceTimersByTime(0);
-      expect(WebSocket).toHaveBeenCalledTimes(1);
+      await connected();
+      await until(() => middleware.latest.received.length >= 2);
+      expect(middleware.latest.received).toEqual(both);
 
-      for (const attempts of [2, 3]) {
-        // A rejected connection still opens first.
-        emit('open');
-        emit('close');
-        jest.advanceTimersByTime(1999);
-        expect(WebSocket).toHaveBeenCalledTimes(attempts - 1);
-        jest.advanceTimersByTime(1);
-        expect(WebSocket).toHaveBeenCalledTimes(attempts);
+      stopMdw();
+      service.subscribeForTransactionsUpdates(jest.fn());
+      await until(() => middleware.latest.received.length >= 4);
+      expect(middleware.latest.received.slice(2)).toEqual([
+        unsubscribe('MicroBlocks'),
+        subscribe('Transactions'),
+      ]);
+    });
+
+    it('restores the live ones on a new connection, then tells connection consumers', async () => {
+      await connected();
+      service.subscribeForKeyBlocksUpdates(jest.fn(), 'node');
+      const stop = service.subscribeForTransactionsUpdates(jest.fn());
+      stop();
+      const onConnection = jest.fn();
+      const goneConsumer = jest.fn();
+      service.subscribeForConnection(onConnection);
+      service.subscribeForConnection(goneConsumer)();
+
+      middleware.latest.socket.terminate();
+      await until(() => !service.isConnected());
+      jest.advanceTimersByTime(0);
+      await connected();
+      await until(() => middleware.latest.received.length > 0);
+
+      expect(middleware.connections).toHaveLength(2);
+      expect(middleware.latest.received).toEqual([
+        subscribe('KeyBlocks', 'node'),
+      ]);
+      expect(onConnection).toHaveBeenCalledTimes(1);
+      expect(goneConsumer).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('messages', () => {
+    beforeEach(connected);
+
+    it('hands the camelCased payload to every consumer of that channel only', async () => {
+      const first = jest.fn();
+      const second = jest.fn();
+      const blocks = jest.fn();
+      service.subscribeForTransactionsUpdates(first);
+      service.subscribeForTransactionsUpdates(second);
+      service.subscribeForMicroBlocksUpdates(blocks);
+
+      middleware.push({
+        subscription: 'Transactions',
+        source: 'mdw',
+        payload: { block_height: 7, tx: { caller_id: 'ak_caller' } },
+      });
+      await delivered();
+
+      const payload = { blockHeight: 7, tx: { callerId: 'ak_caller' } };
+      expect(first.mock.calls).toEqual([[payload]]);
+      expect(second.mock.calls).toEqual([[payload]]);
+      expect(blocks).not.toHaveBeenCalled();
+    });
+
+    it('keeps node and middleware notifications apart', async () => {
+      const node = jest.fn();
+      const mdw = jest.fn();
+      service.subscribeForMicroBlocksUpdates(node, 'node');
+      service.subscribeForMicroBlocksUpdates(mdw);
+
+      const block = (hash: string, source?: string) =>
+        middleware.push({
+          subscription: 'MicroBlocks',
+          source,
+          payload: { hash },
+        });
+      block('mh_node', 'node');
+      block('mh_mdw', 'mdw');
+      block('mh_unlabelled');
+      await delivered();
+
+      expect(node.mock.calls).toEqual([[{ hash: 'mh_node' }]]);
+      expect(mdw.mock.calls).toEqual([
+        [{ hash: 'mh_mdw' }],
+        [{ hash: 'mh_unlabelled' }],
+      ]);
+    });
+
+    it('stops at the unsubscribe call', async () => {
+      const consumer = jest.fn();
+      const stop = service.subscribeForKeyBlocksUpdates(consumer);
+      stop();
+
+      middleware.push({ subscription: 'KeyBlocks', payload: { height: 1 } });
+      await delivered();
+
+      expect(consumer).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['malformed JSON', 'not valid json {'],
+      ['an unknown channel', { subscription: 'Nope', payload: { hash: 'x' } }],
+      ['no payload', { subscription: 'KeyBlocks' }],
+      ['a subscription list', ['KeyBlocks']],
+    ])('skips a message with %s and handles the next one', async (_, bad) => {
+      const consumer = jest.fn();
+      service.subscribeForKeyBlocksUpdates(consumer);
+
+      middleware.push(bad);
+      middleware.push({ subscription: 'KeyBlocks', payload: { height: 2 } });
+      await delivered();
+
+      expect(consumer.mock.calls).toEqual([[{ height: 2 }]]);
+    });
+  });
+
+  describe('keeping the connection alive', () => {
+    beforeEach(connected);
+
+    const heartbeat = async () => {
+      const { latest } = middleware;
+      const pings = latest.pings;
+      jest.advanceTimersByTime(HEARTBEAT_MS);
+      await until(() => latest.pings === pings + 1);
+    };
+    const drop = async () => {
+      middleware.latest.socket.terminate();
+      await until(() => !service.isConnected());
+    };
+
+    it('replaces a connection that stops answering pings', async () => {
+      await heartbeat();
+
+      jest.advanceTimersByTime(HEARTBEAT_MS);
+
+      await until(() => middleware.connections.length === 2);
+      await connected();
+    });
+
+    it('keeps a connection that answers them', async () => {
+      middleware.answersPings = true;
+
+      for (let beat = 0; beat < 3; beat++) {
+        await heartbeat();
+        await delivered();
       }
 
-      emit('pong', JSON.stringify({ payload: { id: genUuid() } }));
-      emit('close');
+      expect(middleware.connections).toHaveLength(1);
+      expect(service.isConnected()).toBe(true);
+    });
+
+    it('takes a pong that is not JSON as an answer', async () => {
+      await heartbeat();
+      middleware.latest.socket.pong('not valid json {');
+      await delivered();
+
+      // Pings the same connection again instead of replacing it.
+      await heartbeat();
+
+      expect(middleware.connections).toHaveLength(1);
+      expect(service.isConnected()).toBe(true);
+    });
+
+    it('does not take a pong without a ping id as an answer', async () => {
+      await heartbeat();
+      middleware.latest.socket.pong('{"payload":{}}');
+      await delivered();
+
+      jest.advanceTimersByTime(HEARTBEAT_MS);
+
+      await until(() => middleware.connections.length === 2);
+      await connected();
+    });
+
+    it('reconnects at once, then every 2 s until a pong proves the connection', async () => {
+      await drop();
       jest.advanceTimersByTime(0);
-      expect(WebSocket).toHaveBeenCalledTimes(4);
+      await until(() => middleware.connections.length === 2);
+      await connected();
+
+      // The middleware can accept a connection and still reject it.
+      for (const attempts of [3, 4]) {
+        await drop();
+        jest.advanceTimersByTime(1999);
+        await realDelay(30);
+        expect(middleware.connections).toHaveLength(attempts - 1);
+        jest.advanceTimersByTime(1);
+        await until(() => middleware.connections.length === attempts);
+        await connected();
+      }
+
+      middleware.answersPings = true;
+      await heartbeat();
+      await delivered();
+      await drop();
+      jest.advanceTimersByTime(0);
+      await until(() => middleware.connections.length === 5);
     });
 
-    it('does not reconnect after shutdown', () => {
-      emit('close');
-      reconnecting.onModuleDestroy();
-      jest.advanceTimersByTime(60_000);
-      expect(WebSocket).not.toHaveBeenCalled();
-    });
-
-    it('does not report connected when a failed setup is retried on a closed socket', () => {
-      reconnecting.subscribeForConnection(() => {
+    it('retries a connection consumer that failed', async () => {
+      const consumer = jest.fn().mockImplementationOnce(() => {
         throw new Error('setup failed');
       });
-      emit('open');
-      reconnecting.disconnect();
-      jest.advanceTimersByTime(WEB_SOCKET_RECONNECT_TIMEOUT);
-      expect(reconnecting.isConnected()).toBe(false);
-    });
-  });
+      service.subscribeForConnection(consumer);
+      await drop();
+      jest.advanceTimersByTime(0);
+      await until(() => consumer.mock.calls.length === 1);
 
-  it('should subscribe to a channel and return an unsubscribe function', () => {
-    const callback = jest.fn();
-    const message = {
-      op: WEB_SOCKET_SUBSCRIBE,
-      payload: WEB_SOCKET_CHANNELS.Transactions,
-    } as IMiddlewareWebSocketSubscriptionMessage;
+      jest.advanceTimersByTime(HEARTBEAT_MS);
 
-    const unsubscribe = service.subscribeForChannel(message, callback);
-
-    expect(service.subscribers[message.payload]).toBeDefined();
-    expect(Object.keys(service.subscribers[message.payload]).length).toBe(1);
-
-    unsubscribe();
-    expect(Object.keys(service.subscribers[message.payload]).length).toBe(0);
-  });
-
-  it('should unsubscribe when no more subscribers exist', () => {
-    const message = {
-      op: WEB_SOCKET_SUBSCRIBE,
-      payload: WEB_SOCKET_CHANNELS.Transactions,
-      source: 'mdw',
-    } as IMiddlewareWebSocketSubscriptionMessage;
-
-    const unsubscribe = service.subscribeForChannel(message, jest.fn());
-    unsubscribe();
-
-    expect(mockWsClient.send).toHaveBeenCalledWith(
-      JSON.stringify({
-        ...message,
-        op: WEB_SOCKET_UNSUBSCRIBE,
-        source: 'mdw',
-      }),
-    );
-  });
-
-  it('should handle WebSocket messages and notify subscribers', () => {
-    const callback = jest.fn();
-    const message = {
-      op: WEB_SOCKET_SUBSCRIBE,
-      payload: WEB_SOCKET_CHANNELS.Transactions,
-    } as IMiddlewareWebSocketSubscriptionMessage;
-
-    service.subscribeForChannel(message, callback);
-
-    const payloadData: ITransaction = { hash: 'testHash' } as any;
-    const wsMessage = JSON.stringify({
-      subscription: message.payload,
-      payload: payloadData,
+      expect(consumer).toHaveBeenCalledTimes(2);
     });
 
-    (service as any).handleWebsocketMessage(wsMessage);
+    it('does not report connected when that retry finds the socket closed', async () => {
+      const consumer = jest.fn(() => {
+        throw new Error('setup failed');
+      });
+      service.subscribeForConnection(consumer);
+      await drop();
+      jest.advanceTimersByTime(0);
+      await until(() => consumer.mock.calls.length === 1);
+      service.onModuleDestroy();
 
-    expect(callback).toHaveBeenCalledWith(payloadData);
-  });
+      jest.advanceTimersByTime(HEARTBEAT_MS);
 
-  it('should handle PONG messages and remove processed pings', () => {
-    const pingId = genUuid();
-    service.pings.push({ id: pingId, timestamp: Date.now() });
-
-    const pongMessage = JSON.stringify({ payload: { id: pingId } });
-
-    // Retrieve the registered `pong` event callback
-    const pongCallback = mockWsClient.on.mock.calls.find(
-      ([event]) => event === 'pong',
-    )?.[1];
-    if (pongCallback) {
-      pongCallback(pongMessage);
-    }
-
-    expect(service.pings.length).toBe(0);
-  });
-
-  it('should ignore messages for unknown subscriptions without crashing', () => {
-    const wsMessage = JSON.stringify({
-      subscription: 'NonExistentChannel',
-      payload: { data: 'test' },
+      expect(service.isConnected()).toBe(false);
+      expect(consumer).toHaveBeenCalledTimes(1);
     });
 
-    expect(() => {
-      (service as any).handleWebsocketMessage(wsMessage);
-    }).not.toThrow();
-  });
+    it('drops a pending reconnect on shutdown', async () => {
+      await drop();
 
-  it('should not call subscribers when subscription channel is unknown', () => {
-    const callback = jest.fn();
-    const message = {
-      op: WEB_SOCKET_SUBSCRIBE,
-      payload: WEB_SOCKET_CHANNELS.Transactions,
-    } as IMiddlewareWebSocketSubscriptionMessage;
-    service.subscribeForChannel(message, callback);
+      service.onModuleDestroy();
+      jest.advanceTimersByTime(HEARTBEAT_MS);
+      await realDelay(30);
 
-    const wsMessage = JSON.stringify({
-      subscription: 'CompletelyDifferentChannel',
-      payload: { hash: 'shouldNotReach' },
+      expect(middleware.connections).toHaveLength(1);
     });
 
-    (service as any).handleWebsocketMessage(wsMessage);
+    it('unsubscribes and stays away after shutdown', async () => {
+      service.subscribeForKeyBlocksUpdates(jest.fn());
+      const { socket, received } = middleware.latest;
 
-    expect(callback).not.toHaveBeenCalled();
-  });
+      service.onModuleDestroy();
+      await until(() => socket.readyState === WebSocket.CLOSED);
+      jest.advanceTimersByTime(3 * HEARTBEAT_MS);
+      await realDelay(30);
 
-  it('should handle PONG with missing payload.id gracefully', () => {
-    service.pings.push({ id: genUuid(), timestamp: Date.now() });
-
-    const pongCallback = mockWsClient.on.mock.calls.find(
-      ([event]) => event === 'pong',
-    )?.[1];
-
-    // pong with no id in payload
-    const pongNoId = JSON.stringify({ payload: {} });
-    expect(() => pongCallback?.(pongNoId)).not.toThrow();
-    expect(service.pings.length).toBe(1);
-  });
-
-  it('should handle malformed PONG JSON without crashing', () => {
-    service.pings.push({ id: genUuid(), timestamp: Date.now() });
-
-    const pongCallback = mockWsClient.on.mock.calls.find(
-      ([event]) => event === 'pong',
-    )?.[1];
-
-    expect(() => pongCallback?.('not valid json {')).not.toThrow();
-    // pings are cleared on parse failure as a safety measure
-    expect(service.pings.length).toBe(0);
+      expect(received).toEqual([
+        subscribe('KeyBlocks'),
+        unsubscribe('KeyBlocks'),
+      ]);
+      expect(middleware.connections).toHaveLength(1);
+      expect(service.isConnected()).toBe(false);
+    });
   });
 });

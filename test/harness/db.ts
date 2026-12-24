@@ -306,3 +306,114 @@ export async function createIsolatedSchema(
     },
   };
 }
+
+/** Runs `body` before each row write until the returned function is called. */
+async function beforeWrites(
+  dataSource: DataSource,
+  table: string,
+  events: string,
+  body: string,
+  when = 'TRUE',
+): Promise<() => Promise<void>> {
+  await dataSource.query(`
+    CREATE OR REPLACE FUNCTION before_test_write() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NEW; END $$`);
+  await dataSource.query(
+    `CREATE TRIGGER before_test_write BEFORE ${events} ON "${table}"
+     FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION before_test_write()`,
+  );
+  return async () => {
+    await dataSource.query(`DROP TRIGGER before_test_write ON "${table}"`);
+  };
+}
+
+/**
+ * Makes Postgres refuse writes to `table` until the returned function is
+ * called. Unlike a mock, this also aborts the transaction the write is in.
+ * `when` limits it to some rows, e.g. `NEW.status = 'paid'`.
+ */
+export const refuseWrites = (
+  dataSource: DataSource,
+  table: string,
+  events = 'INSERT OR UPDATE',
+  when?: string,
+) =>
+  beforeWrites(
+    dataSource,
+    table,
+    events,
+    `RAISE EXCEPTION 'write refused';`,
+    when,
+  );
+
+/** Like `beforeWrites`, but runs `body` when each write commits. */
+async function atCommits(
+  dataSource: DataSource,
+  table: string,
+  body: string,
+): Promise<() => Promise<void>> {
+  await dataSource.query(`
+    CREATE OR REPLACE FUNCTION at_test_commit() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN ${body} RETURN NULL; END $$`);
+  await dataSource.query(
+    `CREATE CONSTRAINT TRIGGER at_test_commit
+     AFTER INSERT OR UPDATE ON "${table}" DEFERRABLE INITIALLY DEFERRED
+     FOR EACH ROW EXECUTE FUNCTION at_test_commit()`,
+  );
+  return async () => {
+    await dataSource.query(`DROP TRIGGER at_test_commit ON "${table}"`);
+  };
+}
+
+/**
+ * Lets every write to `table` succeed but refuses its commit, until the
+ * returned function is called.
+ */
+export const refuseCommits = (dataSource: DataSource, table: string) =>
+  atCommits(dataSource, table, `RAISE EXCEPTION 'commit refused';`);
+
+/**
+ * Holds back every transaction that wrote to `table` at its commit.
+ * `reached` resolves once one or more are held, `release` lets them all go.
+ */
+export async function holdCommits(dataSource: DataSource, table: string) {
+  const gate = dataSource.createQueryRunner();
+  await gate.query('SELECT pg_advisory_lock(1)');
+  const restore = await atCommits(
+    dataSource,
+    table,
+    'PERFORM pg_advisory_xact_lock(1);',
+  );
+  return {
+    reached: async (transactions = 1) => {
+      for (let attempt = 0; attempt < 300; attempt++) {
+        const [{ held }] = await dataSource.query(
+          `SELECT count(*)::int AS held FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event = 'advisory'`,
+        );
+        if (held >= transactions) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(
+        `Fewer than ${transactions} transactions that wrote to "${table}" are committing`,
+      );
+    },
+    release: async () => {
+      await gate.query('SELECT pg_advisory_unlock(1)');
+      await gate.release();
+      await restore();
+    },
+  };
+}
+
+/**
+ * Makes each row write to `table` take 50 ms until the returned function is
+ * called, so that transactions started together do overlap.
+ */
+export const slowWrites = (dataSource: DataSource, table: string) =>
+  beforeWrites(
+    dataSource,
+    table,
+    'INSERT OR UPDATE',
+    'PERFORM pg_sleep(0.05);',
+  );

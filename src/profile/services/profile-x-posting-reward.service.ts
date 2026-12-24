@@ -723,7 +723,7 @@ export class ProfileXPostingRewardService {
       const reward = await this.postingRewardRepository.findOne({
         where: { address },
       });
-      if (!reward || reward.status === 'blocked_x_identity_conflict') {
+      if (!reward) {
         return;
       }
 
@@ -744,9 +744,9 @@ export class ProfileXPostingRewardService {
 
       // Reset the cached identity BEFORE settling anything. Moving the settle
       // pass ahead of the cooldown (below) put it ahead of the reset too, and
-      // that is a payout bug: `resetStaleXIdentityState` zeroes
-      // `qualified_posts_count` precisely so earnings from a PREVIOUS handle
-      // are not paid out, so settling on the un-reset row would send an
+      // that is a payout bug: `resetStaleXIdentityState` clears `x_user_id`
+      // precisely so earnings from a PREVIOUS handle are not paid out until a
+      // scan confirms it, so settling on the un-reset row would send an
       // onboarding reward earned under an X account the user has since
       // swapped away from. The signed path is safe because it resets first;
       // this has to as well.
@@ -759,6 +759,9 @@ export class ProfileXPostingRewardService {
         // Only when something actually changed — a re-link is rare, and this
         // is a read path that should not write on every request.
         await this.postingRewardRepository.save(reward);
+      }
+      if (reward.status === 'blocked_x_identity_conflict') {
+        return;
       }
 
       // Settle anything already earned but stuck, BEFORE the cooldown gate.
@@ -915,6 +918,7 @@ export class ProfileXPostingRewardService {
           new Date(reward.next_retry_at).getTime() <= now.getTime();
         if (
           retryDue &&
+          reward.x_user_id &&
           Number(reward.qualified_posts_count || 0) >= threshold
         ) {
           return true;
@@ -1017,8 +1021,10 @@ export class ProfileXPostingRewardService {
    * resolve, accrue and PAY against the old X account (or count its tweets
    * toward onboarding/streak). Earned history — the per-post ledger and streak
    * bonus rows, keyed by the old `x_user_id` — is intentionally left intact
-   * (anti-sybil; immutable record of what was already paid). Returns true when a
-   * reset was applied. No-op when the handle is unchanged or none was stored.
+   * (anti-sybil; immutable record of what was already paid). So is the scan state
+   * of an address bound to an X identity: any other one is refused, and reading
+   * its posts again would pay a streak twice. Returns true when a reset was
+   * applied. No-op when the handle is unchanged or none was stored.
    */
   private resetStaleXIdentityState(
     reward: ProfileXPostingReward,
@@ -1029,14 +1035,22 @@ export class ProfileXPostingRewardService {
       return false;
     }
     reward.x_user_id = null;
-    reward.last_scanned_tweet_id = null;
     reward.follower_count = null;
     reward.follower_tier_index = null;
     reward.follower_snapshot_at = null;
-    reward.last_qualifying_post_day = null;
-    reward.current_streak_days = 0;
-    reward.qualified_posts_count = 0;
+    if (!reward.rewarded_x_user_id) {
+      reward.last_scanned_tweet_id = null;
+      reward.last_qualifying_post_day = null;
+      reward.current_streak_days = 0;
+      reward.qualified_posts_count = 0;
+    }
     reward.x_lookup_failure_count = 0;
+    if (reward.status === 'blocked_x_identity_conflict') {
+      // The block was about the previous account. If this address was paid
+      // before, its tx_hash still stops a second payout.
+      reward.status = 'pending';
+      reward.error = null;
+    }
     return true;
   }
 
@@ -1080,7 +1094,11 @@ export class ProfileXPostingRewardService {
     address: string,
   ): Promise<ProfileXPostingReward> {
     const reward = await this.bootstrapCandidate(address);
-    reward.error = null;
+    // A block outlasts the check, so its reason has to as well.
+    reward.error =
+      reward.status === 'blocked_x_identity_conflict'
+        ? 'x_identity_already_rewarded'
+        : null;
     await this.postingRewardRepository.save(reward);
     await this.ensureReferralCodePersisted(reward);
     return reward;
@@ -1104,7 +1122,7 @@ export class ProfileXPostingRewardService {
               { address },
               {
                 status: 'blocked_x_identity_conflict',
-                error: 'X identity already claimed by another reward row',
+                error: 'x_identity_already_rewarded',
               },
             );
             return;
@@ -1231,7 +1249,8 @@ export class ProfileXPostingRewardService {
       return;
     }
     rewardEntry.x_lookup_failure_count = 0;
-    rewardEntry.x_username = normalizeXUsername(xUserProfile.username);
+    // x_username stays the linked name even if the account was renamed: any
+    // other one is taken for an account swap, which drops the identity.
     rewardEntry.x_user_id = xUserProfile.id;
     if (xUserProfile.followersCount !== null) {
       rewardEntry.follower_count = xUserProfile.followersCount;
@@ -1255,10 +1274,21 @@ export class ProfileXPostingRewardService {
       rewardEntry.rewarded_x_user_id &&
       rewardEntry.rewarded_x_user_id !== xUserProfile.id
     ) {
+      // Unique, and it belongs to the address that earns with it.
+      rewardEntry.x_user_id = null;
       rewardEntry.error = 'x_identity_already_rewarded';
       await this.saveScanState(rewardEntry);
       return;
     }
+
+    // Read before the conflict check: an address that earns between the two then
+    // shows up as a conflict, not as one that has since re-linked.
+    const rewardedElsewhere =
+      !rewardEntry.rewarded_x_user_id &&
+      (await this.isXIdentityRewardedElsewhere(
+        rewardEntry.address,
+        xUserProfile.id,
+      ));
 
     // Any active row already holding this x_user_id would make our save below
     // fail on the unique index anyway, so block BEFORE the (paid) posts fetch
@@ -1268,7 +1298,7 @@ export class ProfileXPostingRewardService {
       this.postingRewardRepository,
       rewardEntry.address,
       xUserProfile.id,
-      rewardEntry.x_username,
+      normalizeXUsername(xUserProfile.username),
     );
     if (
       conflictingReward &&
@@ -1276,6 +1306,8 @@ export class ProfileXPostingRewardService {
         conflictingReward.status === 'paid')
     ) {
       rewardEntry.status = 'blocked_x_identity_conflict';
+      // Unique, and the other row may hold it.
+      rewardEntry.x_user_id = null;
       rewardEntry.error = 'x_identity_already_rewarded';
       await this.saveScanState(rewardEntry);
       return;
@@ -1284,13 +1316,7 @@ export class ProfileXPostingRewardService {
     // A re-link clears x_user_id on the address that earned, so the check above
     // misses it. Not sticky, and x_user_id is dropped so this row doesn't hold
     // the identity's unique slot against the address it belongs to.
-    if (
-      !rewardEntry.rewarded_x_user_id &&
-      (await this.isXIdentityRewardedElsewhere(
-        rewardEntry.address,
-        xUserProfile.id,
-      ))
-    ) {
+    if (rewardedElsewhere) {
       rewardEntry.x_user_id = null;
       rewardEntry.error = 'x_identity_already_rewarded';
       await this.saveScanState(rewardEntry);
@@ -1858,7 +1884,11 @@ export class ProfileXPostingRewardService {
     const threshold = isValidPositiveInteger(PROFILE_X_ONBOARDING_THRESHOLD)
       ? PROFILE_X_ONBOARDING_THRESHOLD
       : 1;
-    if (Number(reward.qualified_posts_count || 0) < threshold) {
+    // Without an x_user_id, the linked account may not be the one that earned it.
+    if (
+      !reward.x_user_id ||
+      Number(reward.qualified_posts_count || 0) < threshold
+    ) {
       return;
     }
     if (!PROFILE_X_ONBOARDING_REWARD_PRIVATE_KEY) {
@@ -2381,7 +2411,7 @@ export class ProfileXPostingRewardService {
       min_followers_required: PROFILE_X_REWARD_MIN_FOLLOWERS,
       follower_tier_index: reward.follower_tier_index ?? null,
       tier_amount_ae: tier ? tier.amountAe : null,
-      current_streak_days: this.toLiveStreakDays(reward),
+      current_streak_days: reward.x_user_id ? this.toLiveStreakDays(reward) : 0,
       streak_required: streakRequired,
       streak_bonus_status: streakBonus?.status ?? 'not_started',
       streak_bonus_paid_count: streakBonus?.paidCount ?? 0,
@@ -2815,6 +2845,10 @@ export class ProfileXPostingRewardService {
       const byUsername = await rewardRepo.findOne({
         where: {
           x_username: xUsername,
+          // A known id found no conflict above, so it is another account.
+          x_user_id: IsNull(),
+          // One that earned is held to that account, whatever name it links.
+          rewarded_x_user_id: IsNull(),
           address: Not(address),
           status: In(activeStatuses),
         },

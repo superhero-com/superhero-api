@@ -1,5 +1,5 @@
 import { AccountService } from '@/account/services/account.service';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { Transaction } from '@/transactions/entities/transaction.entity';
 import { Token } from '@/tokens/entities/token.entity';
@@ -12,8 +12,6 @@ import {
 
 @Injectable()
 export class TransactionPersistenceService {
-  private readonly logger = new Logger(TransactionPersistenceService.name);
-
   constructor(private readonly accountService: AccountService) {}
 
   /** Acquire before token-row writes; a lock error must abort the transaction. */
@@ -90,26 +88,14 @@ export class TransactionPersistenceService {
       conflictPaths: ['tx_hash'],
     });
 
+    // A replay skips a stored trade, so nothing below is caught: a count that
+    // cannot be updated fails the trade, and its retry repairs the count.
     if (isNewTransaction && TRADE_ELIGIBLE_TX_TYPES.has(txData.tx_type)) {
-      try {
-        await incrementTradeEligibilityCount(txData.sale_address, manager);
-      } catch (error) {
-        this.logger.error(
-          `Failed to increment trade eligibility count for ${txData.sale_address}`,
-          error instanceof Error ? error.stack : String(error),
-        );
-      }
+      await incrementTradeEligibilityCount(txData.sale_address, manager);
     }
 
     if (txData.address) {
-      try {
-        await this.refreshAccountFromTransactions(txData.address, manager);
-      } catch (error) {
-        this.logger.error(
-          `Failed to refresh account totals for ${txData.address}`,
-          error instanceof Error ? error.stack : String(error),
-        );
-      }
+      await this.refreshAccountFromTransactions(txData.address, manager);
     }
 
     // Fetch and return the transaction entity
@@ -123,21 +109,14 @@ export class TransactionPersistenceService {
     }
 
     if (txData.sale_address) {
-      try {
-        const txCount = await transactionRepository.count({
-          where: { sale_address: txData.sale_address },
-        });
+      const txCount = await transactionRepository.count({
+        where: { sale_address: txData.sale_address },
+      });
 
-        await tokenRepository.update(txData.sale_address, {
-          tx_count: txCount,
-          last_sync_tx_count: txCount,
-        });
-      } catch (error) {
-        this.logger.error(
-          `Failed to refresh transaction counters for ${txData.sale_address}`,
-          error instanceof Error ? error.stack : String(error),
-        );
-      }
+      await tokenRepository.update(txData.sale_address, {
+        tx_count: txCount,
+        last_sync_tx_count: txCount,
+      });
     }
 
     return transaction;

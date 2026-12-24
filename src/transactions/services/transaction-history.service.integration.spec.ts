@@ -7,14 +7,14 @@ import { Transaction } from '../entities/transaction.entity';
 import { TransactionHistoryService } from './transaction-history.service';
 
 /**
- * Runs the paginated candle SQL against real Postgres, which is the only way to
- * check the bound price key and paging. Skipped automatically when no DB host
- * is set.
+ * Runs the candle and preview SQL against real Postgres, which is the only way
+ * to check the bound price key, paging and bucketing. Skipped automatically when
+ * no DB host is set.
  */
 const HAS_DB = !!process.env.DB_HOST;
 const d = HAS_DB ? describe : describe.skip;
 
-d('TransactionHistoryService.getPaginatedHistoricalData (integration)', () => {
+d('TransactionHistoryService (integration)', () => {
   let db: IsolatedDb;
   let service: TransactionHistoryService;
   const token = Object.assign(new Token(), {
@@ -187,5 +187,30 @@ d('TransactionHistoryService.getPaginatedHistoricalData (integration)', () => {
     expect(latest.close).toBe('2');
     expect(previous.close).toBe('3');
     expect(await fetchHistory({ page: 3, limit: 1 })).toEqual([]);
+  });
+
+  it('keeps preview trades from different hours apart', async () => {
+    const thisHour = moment().startOf('hour');
+    const at = (hoursAgo: number, minute: number) =>
+      thisHour.clone().subtract(hoursAgo, 'hours').minute(minute);
+    const trade = (hash: string, time: moment.Moment, ae: string) =>
+      insert(hash, 'ct_preview', time.format('YYYY-MM-DD HH:mm:ss'), ae, ae, 1);
+    await trade('th_preview_1', at(3, 5), '1');
+    await trade('th_preview_2', at(2, 5), '2');
+    await trade('th_preview_3', at(2, 19), '3');
+    await trade('th_preview_4', at(2, 20), '4');
+
+    const { result } = await service.getForPreview(
+      Object.assign(new Token(), { sale_address: 'ct_preview' }),
+      '1d',
+    );
+
+    expect(
+      result.map(({ end_time, last_price }) => [end_time, last_price]),
+    ).toEqual([
+      [at(3, 0).toDate(), '1'],
+      [at(2, 0).toDate(), '3'],
+      [at(2, 20).toDate(), '4'],
+    ]);
   });
 });

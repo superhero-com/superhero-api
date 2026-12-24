@@ -1,7 +1,7 @@
 import { AccountMemory, encode, Encoding } from '@aeternity/aepp-sdk';
 import { NETWORKS } from '../configs/network';
 import { ProfileMediaChain } from './profile-media-chain.service';
-import { profileMediaConfig } from './profile-media.config';
+import { profileMediaConfig, profileMediaOrigin } from './profile-media.config';
 import { ProfileMediaOperations } from './profile-media-operations.module';
 
 describe('profile media configuration', () => {
@@ -59,6 +59,47 @@ describe('profile media configuration', () => {
       origin: 'https://web.example',
       publicUrl: 'https://api.example/profile-images',
     });
+  });
+
+  it('accepts extra sign-in origins from PROFILE_MEDIA_WEB_ORIGINS', () => {
+    process.env.SHORTS_SERVICE_ENVIRONMENT = 'mainnet-development';
+    process.env.PROFILE_MEDIA_WEB_ORIGINS =
+      ' https://pr-1-superhero.stg.service.aepps.com/ , https://dev.superhero.chat';
+    const config = profileMediaConfig();
+    expect(config.origin).toBe('https://dev.superhero.chat');
+    expect(config.origins).toEqual([
+      'https://dev.superhero.chat',
+      'https://pr-1-superhero.stg.service.aepps.com',
+    ]);
+    expect(
+      profileMediaOrigin(
+        config,
+        'https://pr-1-superhero.stg.service.aepps.com',
+      ),
+    ).toBe('https://pr-1-superhero.stg.service.aepps.com');
+    for (const other of [undefined, 'https://evil.example', 'null'])
+      expect(profileMediaOrigin(config, other)).toBe(
+        'https://dev.superhero.chat',
+      );
+  });
+
+  it('keeps a single sign-in origin by default and rejects untrusted extras', () => {
+    expect(profileMediaConfig().origins).toEqual(['https://superhero.com']);
+    process.env.PROFILE_MEDIA_WEB_ORIGINS = 'http://insecure.example';
+    expect(profileMediaConfig).toThrow(/endpoint/);
+  });
+
+  it('takes the daily limit of post images from the environment', () => {
+    const name = 'PROFILE_MEDIA_POST_UPLOADS_PER_DAY';
+    expect(profileMediaConfig().postUploadsPerDay).toBe(100);
+    process.env[name] = '';
+    expect(profileMediaConfig().postUploadsPerDay).toBe(100);
+    process.env[name] = '500';
+    expect(profileMediaConfig().postUploadsPerDay).toBe(500);
+    for (const value of ['0', '-1', '1.5', 'many', '100001']) {
+      process.env[name] = value;
+      expect(profileMediaConfig).toThrow(name);
+    }
   });
 
   it.each(['SHORTS_WEB_ORIGIN', 'SUPERHERO_API_URL'])(

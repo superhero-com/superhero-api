@@ -1,0 +1,37 @@
+import { ARTICLE_EXCERPT_MAX } from './articles.constants';
+
+// No part may contain a bracket, so a scan never runs past the next `[` and a
+// body of unclosed `[` or `<` stays linear (unbounded parts were quadratic).
+const LINK = /\[([^[\]]*)\]\([^)[\]]*\)/g;
+const TAG = /<[^<>]*>/g;
+
+/** Drops control characters (keeps tab and newline) and normalises line ends. */
+export function cleanText(value: string): string {
+  return value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+}
+
+/** First paragraph of a Markdown body as plain text, for cards and link previews. */
+export function excerptFromMarkdown(
+  markdown: string,
+  max = ARTICLE_EXCERPT_MAX,
+): string {
+  const paragraph =
+    markdown
+      .split(/\n{2,}/)
+      .map((block) => block.trim())
+      .find((block) => block && !/^(#|!\[|```|>|[-*] |\d+\. |<)/.test(block)) ||
+    '';
+  const plain = paragraph
+    .replace(TAG, '')
+    .replace(LINK, '$1')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.length > max ? `${plain.slice(0, max - 1).trimEnd()}…` : plain;
+}
+
+export function byteLength(value: string): number {
+  return Buffer.byteLength(value, 'utf8');
+}

@@ -50,6 +50,16 @@ type AggregatedAccountRow = {
   total_volume: string;
 };
 
+function hasSameTotals(a: Account, b: Account): boolean {
+  return (
+    a.total_tx_count === b.total_tx_count &&
+    a.total_buy_tx_count === b.total_buy_tx_count &&
+    a.total_sell_tx_count === b.total_sell_tx_count &&
+    a.total_created_tokens === b.total_created_tokens &&
+    !!a.total_volume?.eq(b.total_volume)
+  );
+}
+
 @Injectable()
 export class AccountService {
   private readonly logger = new Logger(AccountService.name);
@@ -141,6 +151,11 @@ export class AccountService {
         },
       );
       return accountRepository.findOne({ where: { address } });
+    }
+
+    // Every profile view gets here, and the totals only change with a trade.
+    if (existing && hasSameTotals(existing, aggregated)) {
+      return existing;
     }
 
     await accountRepository.upsert(aggregated, {

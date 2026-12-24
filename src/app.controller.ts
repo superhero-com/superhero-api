@@ -26,6 +26,8 @@ export class AppController {
   @Get('/stats')
   async getApiStats() {
     const duration = moment.duration(moment().diff(this.appService.startedAt));
+    // Not days(): that is what remains after whole months.
+    const days = Math.floor(duration.asDays());
     const syncState = await this.syncStateRepository.findOne({
       where: { id: 'global' },
     });
@@ -52,7 +54,7 @@ export class AppController {
       apiVersion: this.appService.getApiVersion(),
 
       mdwConnected: this.websocketService.isConnected(),
-      uptime: `${duration.days()}d ${duration.hours()}h ${duration.minutes()}m ${duration.seconds()}s`,
+      uptime: `${days}d ${duration.hours()}h ${duration.minutes()}m ${duration.seconds()}s`,
       uptimeDurationSeconds: duration.asSeconds(),
     };
   }

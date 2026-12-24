@@ -1,5 +1,6 @@
 import BigNumber from 'bignumber.js';
 import { IPriceDto } from '@/tokens/dto/price.dto';
+import { CurrencyRates } from '@/utils/types';
 
 export const PRICE_COLUMNS = [
   'amount',
@@ -27,6 +28,26 @@ export const TRANSACTION_PRICE_FIELDS: readonly string[] = [
   ...PRICE_COLUMNS.map((column) => `${column}_ae`),
   ...RATE_CODES.map((code) => `rate_${code}`),
 ];
+
+export type TradePriceColumns = Record<`${PriceColumn}_ae`, string> &
+  Record<`rate_${RateCode}`, string | null>;
+
+/** A trade's prices as `transactions` stores them. */
+export function tradePriceColumns(
+  prices: Record<PriceColumn, BigNumber>,
+  rates: CurrencyRates | null,
+): TradePriceColumns {
+  return Object.fromEntries([
+    ...PRICE_COLUMNS.map((column) => [
+      `${column}_ae`,
+      prices[column].toFixed(),
+    ]),
+    ...RATE_CODES.map((code) => [
+      `rate_${code}`,
+      rates ? new BigNumber(rates[code]).toFixed() : null,
+    ]),
+  ]) as TradePriceColumns;
+}
 
 type NumericText = string | null | undefined;
 export type TransactionPriceRow = Partial<Record<string, unknown>>;
@@ -158,19 +179,20 @@ export function buildRowPrices(
   ) as Record<PriceColumn, IPriceDto | null>;
 }
 
-/** A raw `transactions` row in the shape the API has always returned. */
-export function toTransactionResponseRow<T extends TransactionPriceRow>(
-  row: T,
-): T {
-  const prices = buildRowPrices(row);
-  const result: TransactionPriceRow = {};
-  for (const [key, value] of Object.entries(row)) {
-    if (TRANSACTION_PRICE_FIELDS.includes(key)) {
-      continue;
-    }
-    result[key] = prices && key in prices ? prices[key as PriceColumn] : value;
-  }
-  return result as T;
+/**
+ * A `transactions` row in the shape the API has always returned. The prices are
+ * added even when the row has no key for them, as once the json is dropped.
+ */
+export function toTransactionResponseRow<T extends object>(row: T): T {
+  const response = Object.fromEntries(
+    Object.entries(row).filter(
+      ([key]) => !TRANSACTION_PRICE_FIELDS.includes(key),
+    ),
+  );
+  return Object.assign(
+    response,
+    buildRowPrices(row as TransactionPriceRow),
+  ) as unknown as T;
 }
 
 /** The price in AE or one fiat currency, as numeric SQL. */
@@ -204,6 +226,23 @@ export function priceColumnsSql(alias: string, column: PriceColumn): string {
     ...RATE_CODES.map((code) => `${alias}.rate_${code}`),
   ].join(', ');
 }
+
+// The AE market cap of all tokens at $1. One index probe per token: DISTINCT ON
+// would read and sort every trade.
+export const MARKET_CAP_SUM_SQL = `
+  SELECT COALESCE(SUM(cap.market_cap), 0) AS total
+  FROM (
+    SELECT DISTINCT sale_address FROM transactions WHERE created_at <= $1
+  ) s
+  CROSS JOIN LATERAL (
+    SELECT NULLIF(t.market_cap_ae, 'NaN') AS market_cap
+    FROM transactions t
+    WHERE t.sale_address = s.sale_address
+      AND t.market_cap_ae IS NOT NULL
+      AND t.created_at <= $1
+    ORDER BY t.created_at DESC
+    LIMIT 1
+  ) cap`;
 
 /** The price object as json, identical to what the json column held. */
 export function priceJsonSql(alias: string, column: PriceColumn): string {

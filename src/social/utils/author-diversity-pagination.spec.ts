@@ -186,6 +186,38 @@ describe('paginateByAuthorDiversity', () => {
     }
   });
 
+  // Each page is asked for alone and loads only the items it may need.
+  it('puts every item on one page when each page looks at a limited pool', () => {
+    for (let seed = 1; seed <= 1_000; seed++) {
+      const { items, limit } = randomCase(seed);
+      const unique = [
+        ...new Map(items.map((item) => [item.id, item])).values(),
+      ];
+      const poolSize = limit + (seed % 20);
+
+      const served: Item[] = [];
+      for (let offset = 0; offset < unique.length; offset += limit) {
+        const loaded = unique.slice(0, offset + poolSize);
+        served.push(
+          ...paginateByAuthorDiversity(
+            loaded,
+            limit,
+            offset,
+            authorKey,
+            poolSize,
+          ),
+        );
+      }
+
+      expect({ seed, served: positions(served).sort((a, b) => a - b) }).toEqual(
+        {
+          seed,
+          served: positions(unique).sort((a, b) => a - b),
+        },
+      );
+    }
+  });
+
   // Counts work instead of timing it: the replaced loop re-filtered the whole
   // remaining list per round, about N²/2 id reads at limit=1.
   it('reads each item a bounded number of times, however deep the page', () => {

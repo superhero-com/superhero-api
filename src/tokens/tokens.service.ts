@@ -3,11 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
 import {
   EntityManager,
+  Equal,
   FindOptionsWhere,
-  In,
   IsNull,
   MoreThan,
   Not,
+  Or,
   Raw,
   Repository,
   SelectQueryBuilder,
@@ -333,9 +334,21 @@ export class TokensService {
     return this.tokensRepository.findOneBy({ sale_address });
   }
 
-  async findByNameOrSymbol(name: string) {
-    return this.tokensRepository
-      .createQueryBuilder('token')
+  /** With `collection`, only that collection's token or one with none. */
+  async findByNameOrSymbol(name: string, collection?: string) {
+    const query = this.tokensRepository.createQueryBuilder('token');
+    if (collection !== undefined) {
+      return query
+        .where('(token.name = :name OR token.symbol = :name)', {
+          name: normalizeTokenSymbol(name),
+        })
+        .andWhere(
+          '(token.collection = :collection OR token.collection IS NULL)',
+          { collection },
+        )
+        .getOne();
+    }
+    return query
       .where('token.name = :name', { name: normalizeTokenSymbol(name) })
       .orWhere('token.symbol = :name', { name: normalizeTokenSymbol(name) })
       .getOne();
@@ -361,6 +374,9 @@ export class TokensService {
       .orWhere('token.symbol = :symbol', {
         symbol: normalizeTokenSymbol(address),
       })
+      // Collections can share a name; the oldest token keeps it.
+      .orderBy('token.created_at', 'ASC')
+      .addOrderBy('token.sale_address', 'ASC')
       .getOne();
 
     if (!token) {
@@ -542,13 +558,17 @@ export class TokensService {
     // The indexer creates most tokens through here, not the raw-tx creators.
     tokenData.dao_address = createTx.tx.return.value[0]?.value;
     tokenData.create_tx_hash = createTx.hash;
+    // Without it, the row clashes with a same-name token of any collection.
+    tokenData.collection = createTx.tx.arguments?.[0]?.value;
 
-    // prevent duplicate tokens by symbol
+    // prevent duplicate tokens by symbol, within the collection only (see
+    // storeCreateTransaction)
     if (tokenData?.symbol) {
       await this.tokensRepository.delete({
         symbol: tokenData.symbol,
         name: tokenData.name,
         sale_address: Not(saleAddress),
+        collection: Or(Equal(tokenData.collection), IsNull()),
       });
     }
 
@@ -1235,15 +1255,6 @@ export class TokensService {
     };
   }
 
-  async getTokensByAex9Address(aex9Addresses: string[]): Promise<Token[]> {
-    if (!aex9Addresses.length) {
-      return [];
-    }
-    return this.tokensRepository.find({
-      where: { address: In(aex9Addresses) },
-    });
-  }
-
   async createTokenFromRawTransaction(rawTransaction: any): Promise<Token> {
     const stored = await this.storeCreateTransaction(rawTransaction);
     if (!stored) {
@@ -1310,7 +1321,12 @@ export class TokensService {
     const saleAddress = tx?.return?.value[1]?.value;
 
     const tokenName = tx?.arguments?.[1]?.value;
-    let tokenExists = await this.findByNameOrSymbol(tokenName);
+    // Names are unique per collection only, and "-" is valid in every one: a
+    // same-name token elsewhere is another token, not a stale one to replace.
+    let tokenExists = await this.findByNameOrSymbol(
+      tokenName,
+      tx.arguments[0].value,
+    );
 
     if (
       !!tokenExists?.sale_address &&
@@ -2009,7 +2025,8 @@ export class TokensService {
     const windowStart = moment()
       .subtract(TRENDING_SCORE_CONFIG.WINDOW_HOURS, 'hours')
       .toDate();
-    const windowStartDate = moment(windowStart).format('YYYY-MM-DD');
+    // Reads are stored per UTC day.
+    const windowStartDate = moment.utc(windowStart).format('YYYY-MM-DD');
     const normalizedSymbol = (token.symbol || '').trim().toUpperCase();
 
     const [tradeRows, socialRows] = await Promise.all([
@@ -2089,11 +2106,6 @@ export class TokensService {
             WHERE tip.post_id IN (SELECT id FROM matched_post_ids)
               AND tip.sender_address != tipped_post.sender_address
               AND tip.created_at >= $1
-            UNION ALL
-            SELECT reads.date::timestamp
-            FROM post_reads_daily reads
-            WHERE reads.post_id IN (SELECT id FROM matched_post_ids)
-              AND reads.date >= $3::date
           )
           SELECT
             (SELECT COUNT(*) FROM mentioned_root_posts) AS mention_posts,
@@ -2121,6 +2133,13 @@ export class TokensService {
               WHERE reads.post_id IN (SELECT id FROM matched_post_ids)
                 AND reads.date >= $3::date
             ) AS reads,
+            -- As text: a timestamp would be read as local midnight, not UTC.
+            (
+              SELECT MAX(reads.date)::text
+              FROM post_reads_daily reads
+              WHERE reads.post_id IN (SELECT id FROM matched_post_ids)
+                AND reads.date >= $3::date
+            ) AS last_read_day,
             (SELECT MAX(created_at) FROM social_activity) AS last_social_activity_at
         `,
         [windowStart, normalizedSymbol, windowStartDate],
@@ -2207,9 +2226,10 @@ export class TokensService {
     const lastTradeAt = trade.last_trade_at
       ? new Date(trade.last_trade_at)
       : null;
-    const lastSocialActivityAt = social.last_social_activity_at
-      ? new Date(social.last_social_activity_at)
-      : null;
+    const lastSocialActivityAt = this.getLatestDate(
+      social.last_social_activity_at,
+      social.last_read_day,
+    );
     const lastActivityAt = this.getLatestDate(
       lastTradeAt,
       lastSocialActivityAt,

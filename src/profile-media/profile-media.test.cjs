@@ -29,7 +29,7 @@ const { ShortsPrivateObjectsService } = require('../shorts/shorts-private-object
 
 const url = process.env.PROFILE_MEDIA_TEST_DATABASE_URL;
 const alice = AccountMemory.generate(), bob = AccountMemory.generate();
-const config = { enabled: true, maxStoredBytes: 268435456, scope: 'profile-media-test', network: 'ae_uat', contract: 'ct_test',
+const config = { enabled: true, maxStoredBytes: 268435456, postUploadsPerDay: 100, scope: 'profile-media-test', network: 'ae_uat', contract: 'ct_test',
   origin: 'https://profiles.example', publicUrl: 'https://profiles.example/profile-images' };
 let source, app, worker, db, schema, png, token, otherToken, getCount = 0;
 const assets = new Map(), links = new Map(), writes = new Map(), encrypted = new Map();
@@ -225,6 +225,20 @@ test('shared admission and storage reservations are atomic and bounded', { skip:
   const oldBudget = config.maxStoredBytes; config.maxStoredBytes = 2;
   try { await post('/uploads', { role: 'avatar', bytes: png.length, sha256: profileImageHash(png) }).expect(503); }
   finally { config.maxStoredBytes = oldBudget; }
+});
+
+test('post images stop at their own daily limit while avatars still upload', { skip: !url }, async () => {
+  await db.query('DELETE FROM profile_media_rates WHERE scope=$1', [config.scope]);
+  const create = (role, session) => post('/uploads', { role, bytes: png.length, sha256: profileImageHash(png) }, session);
+  const oldLimit = config.postUploadsPerDay; config.postUploadsPerDay = 1;
+  try {
+    const first = await create('post', token).expect(201);
+    const refused = await create('post', otherToken).expect(429);
+    assert.match(refused.body.message, /Too many requests/);
+    const avatar = await create('avatar', otherToken).expect(201);
+    await post(`/uploads/${first.body.id}/cancel`, {}).expect(201);
+    await post(`/uploads/${avatar.body.id}/cancel`, {}, otherToken).expect(201);
+  } finally { config.postUploadsPerDay = oldLimit; }
 });
 
 test('testnet deployment records signed bytes before broadcast and resumes the same deployment', async () => {

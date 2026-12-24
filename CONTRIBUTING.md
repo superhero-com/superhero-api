@@ -29,11 +29,10 @@ export default tseslint.config(
 
 We maintain high test coverage using the following practices:
 - Unit Tests: Use Jest (NestJS default testing framework)
-- E2E Tests: Use SuperTest with Jest
+- Integration Tests: Use SuperTest with Jest and a real PostgreSQL, in `.integration.spec.ts` files
 - Test files should be placed next to the code they test with the `.spec.ts` suffix
 - Run tests using:
-  - `npm run test` - unit tests
-  - `npm run test:e2e` - end-to-end tests
+  - `npm run test` - unit tests, plus the integration tests when `DB_HOST` is set
   - `npm run test:cov` - test coverage
 
 ### Dependency Updates

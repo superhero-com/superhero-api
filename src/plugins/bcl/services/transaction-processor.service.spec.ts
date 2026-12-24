@@ -1,537 +1,213 @@
-import BigNumber from 'bignumber.js';
-import { BCL_FUNCTIONS } from '@/configs';
 import { Logger } from '@nestjs/common';
+import { BCL_FUNCTIONS } from '@/configs';
 import { SyncDirectionEnum } from '../../plugin.interface';
 import { TransactionProcessorService } from './transaction-processor.service';
 
+/**
+ * Failures and ordering only; what gets stored is covered against Postgres in
+ * transaction-processor.service.integration.spec.ts.
+ */
 describe('TransactionProcessorService', () => {
-  let service: TransactionProcessorService;
-  let validationService: { validateTransaction: jest.Mock };
-  let dataService: {
-    calculatePrices: jest.Mock;
-    prepareTransactionData: jest.Mock;
-  };
-  let persistenceService: {
-    lockTransaction: jest.Mock;
-    cleanupOldTransactions: jest.Mock;
-    saveTransaction: jest.Mock;
-    refreshAccountFromTransactions: jest.Mock;
-  };
-  let transactionsService: {
-    decodeTxEvents: jest.Mock;
-    parseTransactionData: jest.Mock;
-    isTokenSupportedCollection: jest.Mock;
-  };
-  let tokenService: {
-    getToken: jest.Mock;
-    createTokenFromRawTransaction: jest.Mock;
-    update: jest.Mock;
-    updateTokenMetaDataFromCreateTx: jest.Mock;
-    refreshTokenPrice: jest.Mock;
-    updateTokenTrendingScore: jest.Mock;
-    findByAddress: jest.Mock;
-    markForRefresh: jest.Mock;
-  };
-  let tokenHolderService: { updateTokenHolder: jest.Mock };
-  let transaction: jest.Mock;
-  let committed: boolean;
+  const token = { sale_address: 'ct_sale', factory_address: 'ct_factory' };
+  const buy = { hash: 'th_buy', function: BCL_FUNCTIONS.buy } as any;
+  const create = {
+    hash: 'th_create',
+    function: BCL_FUNCTIONS.create_community,
+  } as any;
 
+  let service: TransactionProcessorService;
+  let validation: { validateTransaction: jest.Mock };
+  let persistence: Record<
+    | 'lockTransaction'
+    | 'cleanupOldTransactions'
+    | 'saveTransaction'
+    | 'refreshAccountFromTransactions',
+    jest.Mock
+  >;
+  let tokens: Record<
+    | 'getToken'
+    | 'findByAddress'
+    | 'createTokenFromRawTransaction'
+    | 'update'
+    | 'refreshTokenPrice'
+    | 'updateTokenTrendingScore'
+    | 'markForRefresh',
+    jest.Mock
+  >;
+  let emitBalanceChanged: jest.Mock;
+  let openTransaction: jest.Mock;
+
+  const run = (tx: any) =>
+    service.processTransaction(tx, SyncDirectionEnum.Live);
+
+  beforeAll(() => Logger.overrideLogger(false));
+
+  // A live trade of a stored token that succeeds, unless a test breaks a step.
   beforeEach(() => {
-    validationService = {
-      validateTransaction: jest.fn(),
+    validation = {
+      validateTransaction: jest
+        .fn()
+        .mockResolvedValue({ isValid: true, saleAddress: 'ct_sale' }),
     };
-    dataService = {
-      calculatePrices: jest.fn(),
-      prepareTransactionData: jest.fn(),
-    };
-    persistenceService = {
-      lockTransaction: jest.fn().mockResolvedValue(undefined),
+    persistence = {
+      lockTransaction: jest.fn(),
       cleanupOldTransactions: jest.fn().mockResolvedValue([]),
-      saveTransaction: jest.fn(),
+      saveTransaction: jest.fn().mockResolvedValue({ id: 1 }),
       refreshAccountFromTransactions: jest.fn(),
     };
-    transactionsService = {
-      decodeTxEvents: jest.fn(),
-      parseTransactionData: jest.fn(),
-      isTokenSupportedCollection: jest.fn(),
-    };
-    tokenService = {
-      getToken: jest.fn(),
-      createTokenFromRawTransaction: jest.fn(),
-      update: jest.fn(),
-      updateTokenMetaDataFromCreateTx: jest.fn(),
-      refreshTokenPrice: jest.fn().mockResolvedValue(undefined),
+    tokens = {
+      getToken: jest.fn().mockResolvedValue(token),
+      findByAddress: jest.fn().mockResolvedValue(null),
+      createTokenFromRawTransaction: jest.fn().mockResolvedValue(token),
+      update: jest.fn().mockResolvedValue(token),
+      refreshTokenPrice: jest.fn(),
       updateTokenTrendingScore: jest.fn(),
-      findByAddress: jest.fn(),
-      markForRefresh: jest.fn().mockResolvedValue(undefined),
+      markForRefresh: jest.fn(),
     };
-    tokenHolderService = {
-      updateTokenHolder: jest.fn(),
-    };
-
-    committed = false;
-    transaction = jest.fn(async (handler: any) => {
-      const result = await handler({});
-      committed = true;
-      return result;
-    });
-    const transactionRepository = { manager: { transaction } };
+    emitBalanceChanged = jest.fn();
+    openTransaction = jest.fn((handler: any) => handler({}));
 
     service = new TransactionProcessorService(
-      validationService as any,
-      dataService as any,
-      persistenceService as any,
-      transactionsService as any,
-      tokenService as any,
-      tokenHolderService as any,
-      transactionRepository as any,
+      validation as any,
+      {
+        calculatePrices: () => ({}),
+        prepareTransactionData: async () => ({ address: 'ak_trader' }),
+      } as any,
+      persistence as any,
+      {
+        decodeTxEvents: async (_token: unknown, tx: unknown) => tx,
+        parseTransactionData: async () => ({ _should_revalidate: false }),
+        isTokenSupportedCollection: async () => true,
+      } as any,
+      tokens as any,
+      { updateTokenHolder: async () => emitBalanceChanged } as any,
+      { manager: { transaction: openTransaction } } as any,
     );
   });
 
-  it('skips transactions rejected by validation', async () => {
-    validationService.validateTransaction.mockResolvedValue({
+  it('skips a transaction that is not a valid BCL call', async () => {
+    validation.validateTransaction.mockResolvedValue({
       isValid: false,
       saleAddress: null,
     });
 
-    const result = await service.processTransaction(
-      {
-        hash: 'th_invalid',
-        function: BCL_FUNCTIONS.buy,
-      } as any,
-      SyncDirectionEnum.Live,
-    );
-
-    expect(result).toBeNull();
-    expect(tokenService.getToken).not.toHaveBeenCalled();
-    expect(persistenceService.saveTransaction).not.toHaveBeenCalled();
+    expect(await run(buy)).toBeNull();
+    expect(openTransaction).not.toHaveBeenCalled();
   });
 
-  it('does not create the token or save the trade when the transaction lock fails', async () => {
-    validationService.validateTransaction.mockResolvedValue({
-      isValid: true,
-      saleAddress: 'ct_sale',
-    });
-    persistenceService.lockTransaction.mockRejectedValue(
-      new Error('lock failed'),
-    );
+  // Resolving a token can take node calls with retries, which would hold the
+  // transaction's connection idle.
+  describe('before a transaction is opened', () => {
+    it('the token is resolved', async () => {
+      tokens.getToken.mockImplementation(async () => {
+        expect(openTransaction).not.toHaveBeenCalled();
+        return token;
+      });
 
-    await expect(
-      service.processTransaction(
-        { hash: 'th_locked', function: BCL_FUNCTIONS.create_community } as any,
-        SyncDirectionEnum.Live,
-      ),
-    ).rejects.toThrow('lock failed');
-    expect(tokenService.createTokenFromRawTransaction).not.toHaveBeenCalled();
-    expect(persistenceService.saveTransaction).not.toHaveBeenCalled();
+      await run(buy);
+
+      expect(openTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('a trade of an unavailable token is skipped', async () => {
+      tokens.getToken.mockResolvedValue(null);
+
+      expect(await run(buy)).toBeNull();
+      expect(openTransaction).not.toHaveBeenCalled();
+    });
+
+    it('a trade whose token lookup fails is rejected, so it is retried', async () => {
+      tokens.getToken.mockRejectedValue(new Error('timeout exceeded'));
+
+      await expect(run(buy)).rejects.toThrow('timeout exceeded');
+      expect(openTransaction).not.toHaveBeenCalled();
+    });
   });
 
-  it('parks a buy whose token lookup fails instead of skipping it', async () => {
-    validationService.validateTransaction.mockResolvedValue({
-      isValid: true,
-      saleAddress: 'ct_sale',
-    });
-    tokenService.getToken.mockRejectedValue(
-      new Error('timeout exceeded when trying to connect'),
-    );
+  describe('a creation', () => {
+    it('is built from its own call when the token lookup fails', async () => {
+      tokens.getToken.mockRejectedValue(new Error('not deployed yet'));
 
-    await expect(
-      service.processTransaction(
-        { hash: 'th_buy', function: BCL_FUNCTIONS.buy } as any,
-        SyncDirectionEnum.Live,
-      ),
-    ).rejects.toThrow('timeout exceeded when trying to connect');
-    expect(persistenceService.saveTransaction).not.toHaveBeenCalled();
-  });
-
-  it('still falls back to the raw tx for create_community when the token lookup fails', async () => {
-    validationService.validateTransaction.mockResolvedValue({
-      isValid: true,
-      saleAddress: 'ct_sale',
-    });
-    tokenService.getToken.mockRejectedValue(new Error('not deployed yet'));
-    tokenService.createTokenFromRawTransaction.mockResolvedValue(null);
-
-    await expect(
-      service.processTransaction(
-        { hash: 'th_create', function: BCL_FUNCTIONS.create_community } as any,
-        SyncDirectionEnum.Live,
-      ),
-    ).resolves.toBeNull();
-    expect(tokenService.createTokenFromRawTransaction).toHaveBeenCalled();
-    expect(tokenService.markForRefresh).not.toHaveBeenCalled();
-  });
-
-  describe('a create_community whose token is not stored yet', () => {
-    const rawTransaction = {
-      hash: 'th_create',
-      function: BCL_FUNCTIONS.create_community,
-      block_height: 123,
-      caller_id: 'ak_creator',
-      raw: { log: [] },
-    };
-    const token = {
-      sale_address: 'ct_sale',
-      factory_address: 'ct_factory',
-    };
-
-    beforeEach(() => {
-      validationService.validateTransaction.mockResolvedValue({
-        isValid: true,
-        saleAddress: 'ct_sale',
-      });
-      tokenService.getToken.mockResolvedValue(null);
-      tokenService.findByAddress.mockResolvedValue(null);
-      tokenService.createTokenFromRawTransaction.mockResolvedValue(token);
-      transactionsService.decodeTxEvents.mockResolvedValue(rawTransaction);
-      transactionsService.parseTransactionData.mockResolvedValue({
-        amount: new BigNumber(0),
-        volume: new BigNumber(0),
-        total_supply: new BigNumber(0),
-        protocol_reward: new BigNumber(0),
-        _should_revalidate: false,
-      });
-      dataService.calculatePrices.mockReturnValue({});
-      dataService.prepareTransactionData.mockResolvedValue({
-        tx_hash: rawTransaction.hash,
-      });
-      persistenceService.saveTransaction.mockResolvedValue({ id: 1 });
-      transactionsService.isTokenSupportedCollection.mockResolvedValue(true);
+      expect(await run(create)).toMatchObject({ transactionToken: token });
+      expect(tokens.createTokenFromRawTransaction).toHaveBeenCalled();
     });
 
-    it('marks the token it created once the transaction commits', async () => {
-      let committedAtMark: boolean | undefined;
-      tokenService.markForRefresh.mockImplementation(async () => {
-        committedAtMark = committed;
-      });
+    it('is skipped when its call does not describe a token', async () => {
+      tokens.getToken.mockResolvedValue(null);
+      tokens.createTokenFromRawTransaction.mockResolvedValue(null);
 
-      await service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Backward,
-      );
-
-      expect(tokenService.createTokenFromRawTransaction).toHaveBeenCalledWith(
-        rawTransaction,
-        expect.anything(),
-      );
-      expect(tokenService.markForRefresh).toHaveBeenCalledTimes(1);
-      expect(tokenService.markForRefresh).toHaveBeenCalledWith('ct_sale');
-      expect(committedAtMark).toBe(true);
+      expect(await run(create)).toBeNull();
+      expect(persistence.saveTransaction).not.toHaveBeenCalled();
+      expect(tokens.markForRefresh).not.toHaveBeenCalled();
     });
 
-    it('marks nothing when the transaction rolls back', async () => {
-      persistenceService.saveTransaction.mockRejectedValue(
-        new Error('save failed'),
-      );
+    it('does not mark its token when the transaction rolls back', async () => {
+      tokens.getToken.mockResolvedValue(null);
+      persistence.saveTransaction.mockRejectedValue(new Error('save failed'));
 
-      await expect(
-        service.processTransaction(
-          rawTransaction as any,
-          SyncDirectionEnum.Backward,
+      await expect(run(create)).rejects.toThrow('save failed');
+      expect(tokens.markForRefresh).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing without the transaction lock', async () => {
+      tokens.getToken.mockResolvedValue(null);
+      persistence.lockTransaction.mockRejectedValue(new Error('lock failed'));
+
+      await expect(run(create)).rejects.toThrow('lock failed');
+      expect(tokens.createTokenFromRawTransaction).not.toHaveBeenCalled();
+      expect(persistence.saveTransaction).not.toHaveBeenCalled();
+    });
+
+    it('recounts each replaced creator once; saving already recounted its own', async () => {
+      persistence.cleanupOldTransactions.mockResolvedValue([
+        'ak_old',
+        'ak_trader',
+        'ak_old',
+        '',
+      ]);
+
+      await run(create);
+
+      expect(
+        persistence.refreshAccountFromTransactions.mock.calls.map(
+          ([address]) => address,
         ),
-      ).rejects.toThrow('save failed');
-      expect(tokenService.markForRefresh).not.toHaveBeenCalled();
+      ).toEqual(['ak_old']);
     });
 
-    it('does not mark a token that was already stored', async () => {
-      tokenService.getToken.mockResolvedValue(token);
-
-      await service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Backward,
+    it('is rejected when recounting a replaced creator fails, so it is retried', async () => {
+      persistence.cleanupOldTransactions.mockResolvedValue(['ak_old']);
+      persistence.refreshAccountFromTransactions.mockRejectedValue(
+        new Error('insert failed'),
       );
 
-      expect(tokenService.createTokenFromRawTransaction).not.toHaveBeenCalled();
-      expect(tokenService.markForRefresh).not.toHaveBeenCalled();
+      await expect(run(create)).rejects.toThrow('insert failed');
     });
   });
 
-  it('rejects buy transactions that have no decoded events yet', async () => {
-    const rawTransaction = {
-      hash: 'th_broken_live',
-      function: BCL_FUNCTIONS.buy,
-      block_height: 123,
-      caller_id: 'ak_test',
-      raw: { log: [] },
-    };
-    const token = {
-      sale_address: 'ct_sale',
-      factory_address: 'ct_factory',
-    };
-
-    validationService.validateTransaction.mockResolvedValue({
-      isValid: true,
-      saleAddress: 'ct_sale',
-    });
-    tokenService.getToken.mockResolvedValue(token);
-    transactionsService.decodeTxEvents.mockResolvedValue(rawTransaction);
-    transactionsService.parseTransactionData.mockResolvedValue({
-      amount: new BigNumber(0),
-      volume: new BigNumber(0),
-      total_supply: new BigNumber(0),
-      protocol_reward: new BigNumber(0),
-      _should_revalidate: true,
-    });
-
-    await expect(
-      service.processTransaction(rawTransaction as any, SyncDirectionEnum.Live),
-    ).rejects.toThrow(
-      'Missing decoded events for buy transaction th_broken_live',
-    );
-
-    expect(dataService.calculatePrices).not.toHaveBeenCalled();
-    expect(persistenceService.saveTransaction).not.toHaveBeenCalled();
-  });
-
-  it('updates the trending score after a successful live transaction', async () => {
-    const rawTransaction = {
-      hash: 'th_live_success',
-      function: BCL_FUNCTIONS.buy,
-      block_height: 123,
-      caller_id: 'ak_test',
-      raw: { log: [] },
-    };
-    const token = {
-      sale_address: 'ct_sale',
-      factory_address: 'ct_factory',
-    };
-
-    validationService.validateTransaction.mockResolvedValue({
-      isValid: true,
-      saleAddress: 'ct_sale',
-    });
-    tokenService.getToken.mockResolvedValue(token);
-    transactionsService.decodeTxEvents.mockResolvedValue(rawTransaction);
-    transactionsService.parseTransactionData.mockResolvedValue({
-      amount: new BigNumber(10),
-      volume: new BigNumber(2),
-      total_supply: new BigNumber(100),
-      protocol_reward: new BigNumber(1),
-    });
-    dataService.calculatePrices.mockReturnValue({
-      unitPriceData: { ae: 1 },
-      marketCapData: { ae: 10 },
-      buyPriceData: { ae: 1 },
-      previousBuyPriceData: { ae: 1 },
-    });
-    dataService.prepareTransactionData.mockResolvedValue({
-      tx_hash: rawTransaction.hash,
-    });
-    persistenceService.saveTransaction.mockResolvedValue({ id: 1 });
-    tokenService.update.mockResolvedValue(token);
-    transactionsService.isTokenSupportedCollection.mockResolvedValue(true);
-    tokenHolderService.updateTokenHolder.mockResolvedValue(undefined);
-    tokenService.updateTokenTrendingScore.mockResolvedValue(undefined);
-
-    await service.processTransaction(
-      rawTransaction as any,
-      SyncDirectionEnum.Live,
-    );
-
-    expect(tokenService.updateTokenTrendingScore).toHaveBeenCalledWith(token);
-    expect(
-      persistenceService.lockTransaction.mock.invocationCallOrder[0],
-    ).toBeLessThan(
-      persistenceService.saveTransaction.mock.invocationCallOrder[0],
-    );
-  });
-
-  it('continues processing when cleanup account refresh fails', async () => {
-    const rawTransaction = {
-      hash: 'th_cleanup_fail',
-      function: BCL_FUNCTIONS.create_community,
-      block_height: 123,
-      caller_id: 'ak_test',
-      raw: { log: [] },
-    };
-    const token = {
-      sale_address: 'ct_sale',
-      factory_address: 'ct_factory',
-    };
-
-    validationService.validateTransaction.mockResolvedValue({
-      isValid: true,
-      saleAddress: 'ct_sale',
-    });
-    tokenService.getToken.mockResolvedValue(token);
-    transactionsService.decodeTxEvents.mockResolvedValue(rawTransaction);
-    transactionsService.parseTransactionData.mockResolvedValue({
-      amount: new BigNumber(10),
-      volume: new BigNumber(2),
-      total_supply: new BigNumber(100),
-      protocol_reward: new BigNumber(1),
-    });
-    dataService.calculatePrices.mockReturnValue({
-      unitPriceData: { ae: 1 },
-      marketCapData: { ae: 10 },
-      buyPriceData: { ae: 1 },
-      previousBuyPriceData: { ae: 1 },
-    });
-    dataService.prepareTransactionData.mockResolvedValue({
-      tx_hash: rawTransaction.hash,
-      address: 'ak_trader',
-    });
-    persistenceService.saveTransaction.mockResolvedValue({ id: 1 });
-    persistenceService.cleanupOldTransactions.mockResolvedValue(['ak_old']);
-    persistenceService.refreshAccountFromTransactions.mockRejectedValue(
-      new Error('insert failed'),
-    );
-    tokenService.update.mockResolvedValue(token);
-    transactionsService.isTokenSupportedCollection.mockResolvedValue(true);
-    tokenHolderService.updateTokenHolder.mockResolvedValue(undefined);
-    tokenService.updateTokenTrendingScore.mockResolvedValue(undefined);
-    const loggerError = jest
-      .spyOn(Logger.prototype, 'error')
-      .mockImplementation(() => undefined);
-
-    await expect(
-      service.processTransaction(rawTransaction as any, SyncDirectionEnum.Live),
-    ).resolves.not.toThrow();
-
-    expect(
-      persistenceService.refreshAccountFromTransactions,
-    ).toHaveBeenCalledWith('ak_old', expect.anything());
-    expect(loggerError).toHaveBeenCalled();
-  });
-
-  describe('outside the transaction', () => {
-    const rawTransaction = {
-      hash: 'th_live',
-      function: BCL_FUNCTIONS.buy,
-      block_height: 123,
-      caller_id: 'ak_test',
-      raw: { log: [] },
-    };
-    const token = {
-      sale_address: 'ct_sale',
-      factory_address: 'ct_factory',
-    };
-    let emitBalanceChanged: jest.Mock;
-
-    beforeEach(() => {
-      validationService.validateTransaction.mockResolvedValue({
-        isValid: true,
-        saleAddress: 'ct_sale',
-      });
-      tokenService.getToken.mockResolvedValue(token);
-      transactionsService.decodeTxEvents.mockResolvedValue(rawTransaction);
-      transactionsService.parseTransactionData.mockResolvedValue({
-        amount: new BigNumber(10),
-        volume: new BigNumber(2),
-        total_supply: new BigNumber(100),
-        protocol_reward: new BigNumber(1),
-        _should_revalidate: false,
-      });
-      dataService.calculatePrices.mockReturnValue({});
-      dataService.prepareTransactionData.mockResolvedValue({
-        tx_hash: rawTransaction.hash,
-      });
-      persistenceService.saveTransaction.mockResolvedValue({ id: 1 });
-      tokenService.update.mockResolvedValue(token);
-      transactionsService.isTokenSupportedCollection.mockResolvedValue(true);
-      emitBalanceChanged = jest.fn();
-      tokenHolderService.updateTokenHolder.mockResolvedValue(
-        emitBalanceChanged,
-      );
-      tokenService.updateTokenTrendingScore.mockResolvedValue(undefined);
-    });
-
-    it('resolves the token before opening the transaction', async () => {
-      await service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Live,
+  describe('after a live trade commits', () => {
+    it('the new price is saved before the balance change is announced', async () => {
+      let finishRefresh: () => void;
+      tokens.refreshTokenPrice.mockReturnValue(
+        new Promise<void>((resolve) => (finishRefresh = resolve)),
       );
 
-      expect(tokenService.getToken.mock.invocationCallOrder[0]).toBeLessThan(
-        transaction.mock.invocationCallOrder[0],
-      );
-    });
-
-    it('skips an unavailable token without opening a transaction', async () => {
-      tokenService.getToken.mockResolvedValue(null);
-
-      await expect(
-        service.processTransaction(
-          rawTransaction as any,
-          SyncDirectionEnum.Live,
-        ),
-      ).resolves.toBeNull();
-      expect(transaction).not.toHaveBeenCalled();
-    });
-
-    it('refreshes the live price after commit', async () => {
-      let committedAtRefresh: boolean | undefined;
-      tokenService.refreshTokenPrice.mockImplementation(async () => {
-        committedAtRefresh = committed;
-      });
-
-      await service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Live,
-      );
-
-      expect(committedAtRefresh).toBe(true);
-      expect(tokenService.refreshTokenPrice).toHaveBeenCalledTimes(1);
-      expect(tokenService.refreshTokenPrice).toHaveBeenCalledWith(token);
-    });
-
-    it('waits for the refresh before the balance emit and trending update', async () => {
-      let finishRefresh: () => void = () => undefined;
-      tokenService.refreshTokenPrice.mockReturnValue(
-        new Promise<void>((resolve) => {
-          finishRefresh = resolve;
-        }),
-      );
-
-      const processing = service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Live,
-      );
+      const processing = run(buy);
       await new Promise(setImmediate);
-
-      expect(tokenService.refreshTokenPrice).toHaveBeenCalled();
+      expect(tokens.refreshTokenPrice).toHaveBeenCalledWith(token);
       expect(emitBalanceChanged).not.toHaveBeenCalled();
-      expect(tokenService.updateTokenTrendingScore).not.toHaveBeenCalled();
+      expect(tokens.updateTokenTrendingScore).not.toHaveBeenCalled();
 
       finishRefresh();
       await processing;
-
       expect(emitBalanceChanged).toHaveBeenCalledTimes(1);
-      expect(tokenService.updateTokenTrendingScore).toHaveBeenCalledWith(token);
+      expect(tokens.updateTokenTrendingScore).toHaveBeenCalledWith(token);
     });
 
-    it('does not refresh when the transaction rolls back', async () => {
-      tokenHolderService.updateTokenHolder.mockRejectedValue(
-        new Error('holder write failed'),
-      );
+    it('a failing trending score does not fail the trade', async () => {
+      tokens.updateTokenTrendingScore.mockRejectedValue(new Error('no score'));
 
-      await expect(
-        service.processTransaction(
-          rawTransaction as any,
-          SyncDirectionEnum.Live,
-        ),
-      ).rejects.toThrow('holder write failed');
-      expect(tokenService.refreshTokenPrice).not.toHaveBeenCalled();
-    });
-
-    it('does not refresh outside live sync', async () => {
-      await service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Backward,
-      );
-
-      expect(tokenService.refreshTokenPrice).not.toHaveBeenCalled();
-    });
-
-    it('does not refresh tokens outside a supported collection', async () => {
-      transactionsService.isTokenSupportedCollection.mockResolvedValue(false);
-
-      await service.processTransaction(
-        rawTransaction as any,
-        SyncDirectionEnum.Live,
-      );
-
-      expect(tokenService.refreshTokenPrice).not.toHaveBeenCalled();
+      expect(await run(buy)).toMatchObject({ savedTransaction: { id: 1 } });
     });
   });
 });

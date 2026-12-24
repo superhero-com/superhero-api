@@ -53,6 +53,14 @@ export class JourneyIngestBuffer implements OnModuleInit, OnModuleDestroy {
     return this.rows.length;
   }
 
+  /**
+   * A copy of the rows waiting to be written, so the live view can count them
+   * before the next flush.
+   */
+  pending(): JourneyEventRow[] {
+    return this.rows.slice();
+  }
+
   /** Rows dropped because the buffer was full or an insert failed. */
   get droppedCount(): number {
     return this.dropped;

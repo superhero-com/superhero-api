@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { recordSyncTokenHoldersDuration } from '@/utils/stabilization-metrics';
 import { SyncTokenHoldersQueue } from './sync-token-holders.queue';
 import { RetryableTokenHoldersSyncError } from '../tokens.service';
@@ -29,6 +30,19 @@ describe('SyncTokenHoldersQueue', () => {
     recordShadowHit: jest.Mock;
   };
   let queue: SyncTokenHoldersQueue;
+  const { SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS } = process.env;
+
+  /** The timeout is read when the queue is constructed. */
+  const createQueue = (jobTimeoutMs = 180_000) => {
+    process.env.SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS = String(jobTimeoutMs);
+    return new SyncTokenHoldersQueue(
+      tokenService as any,
+      tokenHoldersLockService as any,
+      tokenRefreshState as any,
+    );
+  };
+
+  beforeAll(() => Logger.overrideLogger(false));
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -46,25 +60,27 @@ describe('SyncTokenHoldersQueue', () => {
       holdersSnapshot: jest.fn(),
       recordShadowHit: jest.fn().mockResolvedValue(undefined),
     };
-    queue = new SyncTokenHoldersQueue(
-      tokenService as any,
-      tokenHoldersLockService as any,
-      tokenRefreshState as any,
-    );
+    queue = createQueue();
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
+    if (SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS === undefined) {
+      delete process.env.SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS;
+    } else {
+      process.env.SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS =
+        SYNC_TOKEN_HOLDERS_JOB_TIMEOUT_MS;
+    }
   });
 
-  it('clears timeout handle when sync completes quickly', async () => {
+  it('syncs under the token lock and leaves no timer running', async () => {
     tokenService.loadAndSaveTokenHoldersFromMdw.mockResolvedValue(undefined);
-    const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
+    jest.useFakeTimers();
 
     await queue.process({ data: { saleAddress } } as any);
 
-    expect(clearTimeoutSpy).toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
     expect(recordSyncTokenHoldersDuration).toHaveBeenCalledTimes(1);
     expect(tokenHoldersLockService.acquireLock).toHaveBeenCalledWith(
       saleAddress,
@@ -113,7 +129,7 @@ describe('SyncTokenHoldersQueue', () => {
 
   it('join-inflight path times out so queue recovery can retry', async () => {
     jest.useFakeTimers();
-    (queue as any).jobTimeoutMs = 50;
+    queue = createQueue(50);
 
     const neverResolving = new Promise<void>(() => {});
     tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(neverResolving);
@@ -139,7 +155,7 @@ describe('SyncTokenHoldersQueue', () => {
 
   it('clears the owner mark once after a timed-out sync succeeds', async () => {
     jest.useFakeTimers();
-    (queue as any).jobTimeoutMs = 10;
+    queue = createQueue(10);
 
     const { promise, finish } = deferredSync();
     tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
@@ -169,7 +185,7 @@ describe('SyncTokenHoldersQueue', () => {
 
   it('starts a fresh sync once the running one has outlived the lock TTL', async () => {
     jest.useFakeTimers();
-    (queue as any).jobTimeoutMs = 10;
+    queue = createQueue(10);
     tokenHoldersLockService.lockTtlMs = 30;
 
     const first = deferredSync();
@@ -238,6 +254,7 @@ describe('SyncTokenHoldersQueue', () => {
   });
 
   it('schedules a delayed retry for contract-not-ready sync failures', async () => {
+    queue = createQueue(5_000);
     const add = jest.fn().mockResolvedValue(undefined);
     tokenService.loadAndSaveTokenHoldersFromMdw.mockRejectedValue(
       new RetryableTokenHoldersSyncError('contract not ready', 60_000),
@@ -250,11 +267,17 @@ describe('SyncTokenHoldersQueue', () => {
 
     expect(add).toHaveBeenCalledWith(
       { saleAddress },
-      expect.objectContaining({
+      {
         jobId: `syncTokenHolders-retry-${saleAddress}`,
         delay: 60_000,
         attempts: 3,
-      }),
+        backoff: { type: 'fixed', delay: 240_000 },
+        timeout: 5_000,
+        // Bull ignores a new job whose id is still kept, so a finished retry
+        // would block every later one.
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     );
     expect(tokenHoldersLockService.releaseLock).toHaveBeenCalledWith(
       saleAddress,
@@ -278,6 +301,59 @@ describe('SyncTokenHoldersQueue', () => {
       expect.anything(),
     );
     expect(tokenRefreshState.clearMark).not.toHaveBeenCalled();
+  });
+
+  it('fails a retried job that finds the token locked, so Bull tries again', async () => {
+    tokenHoldersLockService.acquireLock.mockResolvedValue(null);
+
+    await expect(
+      queue.process({
+        data: { saleAddress },
+        attemptsMade: 1,
+        opts: { attempts: 3 },
+      } as any),
+    ).rejects.toThrow('lock is busy');
+  });
+
+  describe('the delayed retry itself', () => {
+    const add = jest.fn();
+    const retry = (attemptsMade: number) =>
+      queue.process({
+        id: `syncTokenHolders-retry-${saleAddress}`,
+        data: { saleAddress },
+        queue: { add },
+        attemptsMade,
+        opts: { attempts: 3 },
+      } as any);
+
+    // Its own id is taken while it runs, so Bull would drop another retry.
+    it.each([
+      [
+        'the contract is still not ready',
+        new RetryableTokenHoldersSyncError('contract not ready'),
+      ],
+      ['the sync breaks', new Error('sync failed')],
+    ])(
+      'fails when %s, and marks the token on its last attempt',
+      async (_label, error) => {
+        tokenService.loadAndSaveTokenHoldersFromMdw.mockRejectedValue(error);
+
+        await expect(retry(0)).rejects.toThrow(error.message);
+        expect(tokenRefreshState.mark).not.toHaveBeenCalled();
+
+        await expect(retry(2)).rejects.toThrow(error.message);
+        expect(tokenRefreshState.mark).toHaveBeenCalledWith([saleAddress]);
+        expect(add).not.toHaveBeenCalled();
+      },
+    );
+
+    it('marks the token when nothing was stored', async () => {
+      tokenService.loadAndSaveTokenHoldersFromMdw.mockResolvedValue(null);
+
+      await retry(0);
+
+      expect(tokenRefreshState.mark).toHaveBeenCalledWith([saleAddress]);
+    });
   });
 
   describe('writes skipped by a trade during the read', () => {
@@ -338,7 +414,7 @@ describe('SyncTokenHoldersQueue', () => {
       'schedules one late retry after the owner timed out with %i joiners',
       async (joinerCount) => {
         jest.useFakeTimers();
-        (queue as any).jobTimeoutMs = 10;
+        queue = createQueue(10);
 
         const { promise, finish } = deferredSync();
         tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
@@ -453,7 +529,7 @@ describe('SyncTokenHoldersQueue', () => {
       'marks a recovery left running by a timeout after %i attempts: %s',
       async (attemptsMade, marked) => {
         jest.useFakeTimers();
-        (queue as any).jobTimeoutMs = 10;
+        queue = createQueue(10);
         tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(
           deferredSync().promise,
         );
@@ -474,7 +550,7 @@ describe('SyncTokenHoldersQueue', () => {
 
     it('marks the token if a late retry cannot be enqueued', async () => {
       jest.useFakeTimers();
-      (queue as any).jobTimeoutMs = 10;
+      queue = createQueue(10);
       const { promise, finish } = deferredSync();
       tokenService.loadAndSaveTokenHoldersFromMdw.mockReturnValue(promise);
       const add = jest.fn().mockRejectedValue(new Error('Redis unavailable'));
@@ -542,9 +618,7 @@ describe('SyncTokenHoldersQueue', () => {
         holders: [],
       });
       tokenRefreshState.clearMark.mockRejectedValue(new Error('db down'));
-      jest
-        .spyOn((queue as any).logger, 'error')
-        .mockImplementation(() => undefined);
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
       await expect(
         queue.process({
@@ -566,10 +640,10 @@ describe('SyncTokenHoldersQueue', () => {
 
     beforeEach(() => {
       errorLog = jest
-        .spyOn((queue as any).logger, 'error')
+        .spyOn(Logger.prototype, 'error')
         .mockImplementation(() => undefined);
       warnLog = jest
-        .spyOn((queue as any).logger, 'warn')
+        .spyOn(Logger.prototype, 'warn')
         .mockImplementation(() => undefined);
       tokenService.loadAndSaveTokenHoldersFromMdw.mockResolvedValue({
         aex9Address: 'ct_aex9',

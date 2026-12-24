@@ -8,6 +8,8 @@ import { MDW_PLUGIN, POPULAR_RANKING_CONTRIBUTOR } from './plugin.tokens';
 import { BclPlugin } from './bcl/bcl.plugin';
 import { BclPluginModule } from './bcl/bcl-plugin.module';
 import { SocialPlugin } from './social/social.plugin';
+import { TimelineLikesModule } from './timeline-likes/timeline-likes.module';
+import { TimelineLikesPlugin } from './timeline-likes/timeline-likes.plugin';
 import { SocialPluginModule } from './social/social-plugin.module';
 import { DexPlugin } from './dex/dex.plugin';
 import { DexPluginModule } from './dex/dex-plugin.module';
@@ -41,6 +43,7 @@ export const PLUGIN_MODULES: ModuleMetadata['imports'] = [
   SocialGraphPluginModule,
   BclPluginModule,
   SocialPluginModule,
+  TimelineLikesModule,
   DexPluginModule,
   SocialTippingPluginModule,
   BclAffiliationPluginModule,
@@ -68,6 +71,7 @@ export const getPluginProvider = (): Provider => ({
     aex9TransferPlugin: Aex9TransferPlugin,
     communityRoomStatePlugin: CommunityRoomStatePlugin,
     socialGraphPlugin: SocialGraphPlugin,
+    timelineLikesPlugin: TimelineLikesPlugin,
     shortsPlugin?: Plugin,
   ) => {
     return [
@@ -81,6 +85,7 @@ export const getPluginProvider = (): Provider => ({
       aex9TransferPlugin,
       communityRoomStatePlugin,
       socialGraphPlugin,
+      timelineLikesPlugin,
       ...(shortsPlugin ? [shortsPlugin] : []),
     ];
   },
@@ -95,6 +100,7 @@ export const getPluginProvider = (): Provider => ({
     Aex9TransferPlugin,
     CommunityRoomStatePlugin,
     SocialGraphPlugin,
+    TimelineLikesPlugin,
     { token: 'SHORTS_MDW_PLUGIN', optional: true },
   ],
 });

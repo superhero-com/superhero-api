@@ -73,27 +73,33 @@ export class AePricingService {
   }
 
   /**
-   * Retrieves the price data for a given amount of AE tokens.
-   * Reads from the coin_prices DB table (last saved rates snapshot).
+   * The last saved rates snapshot, or null when there is no complete one.
    * If no DB row exists yet, uses in-memory / Redis rates via CoinGeckoService.
-   * @param price - The amount of AE tokens.
-   * @returns An object containing the price data for AE and other currencies.
    */
-  async getPriceData(price: BigNumber): Promise<IPriceDto> {
-    const latestRates = this.latestRates;
+  async getLatestRates(): Promise<CurrencyRates | null> {
     const now = Date.now();
     if (
-      !latestRates ||
+      !this.latestRates ||
       now - this.latestRatesFetchedAt >= AePricingService.RATES_SNAPSHOT_TTL_MS
     ) {
       await this.refreshLatestRates(now);
     }
+    const rates: unknown = this.latestRates?.rates;
+    return isCompleteCurrencyRates(rates) ? rates : null;
+  }
 
+  /**
+   * Retrieves the price data for a given amount of AE tokens at the latest rates.
+   * @param price - The amount of AE tokens.
+   * @returns An object containing the price data for AE and other currencies.
+   */
+  async getPriceData(price: BigNumber): Promise<IPriceDto> {
+    const rates = await this.getLatestRates();
     const prices: Record<string, BigNumber | null> = {
       ae: price,
     };
 
-    if (!this.latestRates || !isCompleteCurrencyRates(this.latestRates.rates)) {
+    if (!rates) {
       CURRENCIES.forEach(({ code }) => {
         prices[code] = null;
       });
@@ -102,7 +108,7 @@ export class AePricingService {
 
     CURRENCIES.forEach(({ code }) => {
       try {
-        prices[code] = price.multipliedBy(this.latestRates.rates![code]) as any;
+        prices[code] = price.multipliedBy(rates[code]) as any;
       } catch (error) {
         prices[code] = null;
       }

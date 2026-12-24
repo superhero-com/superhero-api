@@ -198,19 +198,14 @@ export class TransactionProcessorService {
           manager,
         );
 
+        // Not caught: the replaced creator may never trade again, and only a
+        // retry would then recount its totals.
         for (const address of new Set(cleanupAffectedAddresses)) {
           if (address && address !== txData.address) {
-            try {
-              await this.persistenceService.refreshAccountFromTransactions(
-                address,
-                manager,
-              );
-            } catch (error) {
-              this.logger.error(
-                `Failed to refresh account totals for ${address}`,
-                error instanceof Error ? error.stack : String(error),
-              );
-            }
+            await this.persistenceService.refreshAccountFromTransactions(
+              address,
+              manager,
+            );
           }
         }
 

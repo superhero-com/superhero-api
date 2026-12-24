@@ -981,6 +981,178 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
     });
   });
 
+  describe('right now', () => {
+    const now = new Date('2026-12-15T12:00:30Z');
+
+    it('counts the last hour from stored and buffered rows, with no ids out', async () => {
+      await insert([
+        [A, 'page_view', '/', '2026-12-15T11:58:10Z'],
+        [A, 'token_view', '/trends/tokens/:tokenName', '2026-12-15T11:59:00Z'],
+        [B, 'page_view', '/trends', '2026-12-15T11:40:00Z'],
+        // Over an hour ago: out of everything.
+        [C, 'page_view', '/old', '2026-12-15T10:59:00Z'],
+      ]);
+      const report = await queries.getLive(
+        [
+          {
+            anon_id: D,
+            event: 'page_view',
+            page: '/trends',
+            occurred_at: new Date('2026-12-15T12:00:20Z'),
+          },
+        ],
+        now,
+      );
+      // A and D within 5 minutes; B was 20 minutes ago.
+      expect(report.activeVisitors).toBe(2);
+      expect(report.perMinute).toHaveLength(60);
+      expect(report.perMinute[59]).toEqual({
+        minute: '2026-12-15T12:00:00.000Z',
+        events: 1,
+      });
+      expect(report.perMinute[58].events).toBe(1);
+      expect(report.perMinute[57].events).toBe(1);
+      expect(report.eventsInSeries).toBe(4);
+      expect(report.topPages).toEqual([
+        { page: '/trends', visitors: 2, events: 2 },
+        { page: '/', visitors: 1, events: 1 },
+        { page: '/trends/tokens/:tokenName', visitors: 1, events: 1 },
+      ]);
+      expect(report.recent[0]).toEqual({
+        event: 'page_view',
+        page: '/trends',
+        secondsAgo: 10,
+      });
+      expect(report.recent.map((r) => r.page)).not.toContain('/old');
+      const json = JSON.stringify(report);
+      for (const id of [A, B, C, D]) expect(json).not.toContain(id);
+    });
+  });
+
+  describe('what to fix', () => {
+    const TOKEN = '/trends/tokens/:tokenName';
+    const id = (n: number) =>
+      `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+
+    it('finds the idle token page, compares with the period before, and skips thin pages', async () => {
+      const rows: [string, string, string, string][] = [];
+      // One engaged view first in each period, so every view after it counts
+      // as recorded by an app version that sends clicks.
+      rows.push([id(999), 'page_view', '/', '2026-11-01T00:00:00Z']);
+      rows.push([id(999), 'page_engaged', '/', '2026-11-01T00:00:05Z']);
+      rows.push([id(998), 'page_view', '/', '2026-11-20T00:00:00Z']);
+      rows.push([id(998), 'page_engaged', '/', '2026-11-20T00:00:05Z']);
+      // Current range: 40 token views, 30 with nothing, 10 that bought.
+      for (let i = 0; i < 40; i++) {
+        const at = new Date(Date.UTC(2026, 11, 1, 10, i));
+        rows.push([id(i), 'page_view', TOKEN, at.toISOString()]);
+        rows.push([id(i), 'token_view', TOKEN, at.toISOString()]);
+        if (i < 10) {
+          rows.push([
+            id(i),
+            'token_buy_open',
+            TOKEN,
+            new Date(at.getTime() + 5000).toISOString(),
+          ]);
+        }
+      }
+      // Previous range: 40 views, 20 idle.
+      for (let i = 0; i < 40; i++) {
+        const at = new Date(Date.UTC(2026, 10, 10, 10, i));
+        rows.push([id(100 + i), 'page_view', TOKEN, at.toISOString()]);
+        if (i < 20) {
+          rows.push([
+            id(100 + i),
+            'token_buy_open',
+            TOKEN,
+            new Date(at.getTime() + 5000).toISOString(),
+          ]);
+        }
+      }
+      // A thin page: 5 views, all idle.
+      for (let i = 0; i < 5; i++) {
+        rows.push([
+          id(200 + i),
+          'page_view',
+          '/chat',
+          new Date(Date.UTC(2026, 11, 2, 10, i)).toISOString(),
+        ]);
+      }
+      await insert(rows);
+
+      const report = await queries.getInsights(
+        resolveJourneyRange('2026-11-16', '2026-12-15'),
+      );
+      expect(report.previous).toEqual({
+        start_date: '2026-10-17',
+        end_date: '2026-11-15',
+      });
+      const idle = report.findings.find((f) => f.kind === 'idle');
+      expect(idle).toMatchObject({
+        page: TOKEN,
+        affected: 30,
+        base: 40,
+        pct: 75,
+        action: 'Put Buy above the fold.',
+        change: { previousPct: 50, direction: 'up', better: false },
+      });
+      expect(idle?.sentence).toBe(
+        'Token page: 75% of 40 views end without a single click or open.',
+      );
+      const funnel = report.findings.find(
+        (f) => f.kind === 'funnel' && f.subject.startsWith('Token page'),
+      );
+      // The Token page funnel step (30 of 40 never open Buy) gives the same
+      // fix for the same page, so only one of the two is listed.
+      expect(funnel).toBeUndefined();
+      expect(
+        report.findings.filter((f) => f.action === 'Put Buy above the fold.'),
+      ).toHaveLength(1);
+      expect(report.findings.some((f) => f.page === '/chat')).toBe(false);
+      expect(report.findings.map((f) => f.rank)).toEqual(
+        report.findings.map((_, i) => i + 1),
+      );
+    });
+
+    it('counts each view that opens another site, a new tab or both once', async () => {
+      const rows: [string, string, string, string][] = [];
+      for (let i = 0; i < 40; i++) {
+        // 15 views open only another site, 10 both, 5 only a new tab, 10 neither.
+        const events = ['page_view', 'page_engaged'];
+        if (i < 25) events.push('outbound_click');
+        if (i >= 15 && i < 30) events.push('new_tab_open');
+        events.forEach((event, second) =>
+          rows.push([
+            id(i),
+            event,
+            '/post/:slug',
+            new Date(Date.UTC(2026, 11, 1, 10, i, second)).toISOString(),
+          ]),
+        );
+      }
+      await insert(rows);
+
+      const { findings } = await queries.getInsights(
+        resolveJourneyRange('2026-12-01', '2026-12-15'),
+      );
+      expect(findings.find((f) => f.kind === 'leak')?.sentence).toBe(
+        'Post page: 30 of 40 views (75%) send people out: 25 to another site, 15 to a new tab.',
+      );
+    });
+
+    it('says not enough data on a thin range', async () => {
+      await insert([[A, 'page_view', '/', '2026-12-10T10:00:00Z']]);
+      const report = await queries.getInsights(
+        resolveJourneyRange('2026-12-01', '2026-12-15'),
+      );
+      expect(report).toMatchObject({
+        findings: [],
+        notEnoughData: true,
+        minSample: 30,
+      });
+    });
+  });
+
   describe('dashboard login', () => {
     beforeEach(async () => {
       await ds.getRepository(AffiliationDashboardSession).clear();
@@ -991,6 +1163,8 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
       '/api/analytics/journey/funnel',
       '/api/analytics/journey/pages',
       '/api/analytics/journey/paths',
+      '/api/analytics/journey/live',
+      '/api/analytics/journey/insights',
       '/api/analytics/journey/preview',
     ])('answers a signed-out fetch to %s with 401', async (path) => {
       await request(server()).get(path).set(FETCH).expect(401);
@@ -1072,16 +1246,49 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
         .expect(200);
       expect(skipped.body).toMatchObject({ skipOnePage: true, visits: 0 });
 
+      const live = await request(server())
+        .get('/api/analytics/journey/live')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(live.body).toMatchObject({ activeVisitors: 0, activeMinutes: 5 });
+      expect(live.body.perMinute).toHaveLength(60);
+
+      const insights = await request(server())
+        .get('/api/analytics/journey/insights')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(200);
+      // No dates: the last 90 days.
+      const days =
+        (Date.parse(insights.body.range.end_date) -
+          Date.parse(insights.body.range.start_date)) /
+          86400000 +
+        1;
+      expect(days).toBe(90);
+      expect(insights.body.notEnoughData).toBe(true);
+
+      await request(server())
+        .get('/api/analytics/journey/insights?start_date=nope')
+        .set(FETCH)
+        .set('Cookie', cookie)
+        .expect(400);
+
       const page = await request(server())
         .get('/api/analytics/journey/preview')
         .set(NAVIGATE)
         .set('Cookie', cookie)
         .expect(200);
+      expect(page.text).toContain('Right now');
+      expect(page.text).toContain('What to fix');
+      expect(page.text).toContain('data-default-days="90"');
+      expect(page.text).toMatch(/data-days="90" aria-pressed="true">90 days</);
+      expect(page.text).not.toMatch(/data-days="30" aria-pressed="true"/);
       expect(page.text).toContain('Biggest drop-offs');
       expect(page.text).toContain('Journey from entry');
       expect(page.text).toContain('What people did here');
       expect(page.text).toContain('How exits ended');
-      expect(page.text).toContain('No journey events in this range yet.');
+      expect(page.text).toContain('No journey events in this range.');
       expect(page.text).toContain('href="/api/analytics/journey/preview"');
     });
 

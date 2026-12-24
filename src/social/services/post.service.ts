@@ -45,6 +45,8 @@ import {
 } from '../utils/thread-comment-counts.util';
 import { refreshTrendingScoresForPostSafely } from '../utils/token-mentions.util';
 import { normalizeTopicName } from '../utils/topic-name.util';
+import { refreshTopicPostCounts } from '../utils/topic-post-counts.util';
+import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
 import { TokensService } from '@/tokens/tokens.service';
 
 // How old a comment must be before fixOrphanedComments will permanently
@@ -107,6 +109,8 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       // Run cleanup for any orphaned comments from previous runs
       await this.fixOrphanedComments();
+      // The pull above stores posts without looking for their tips.
+      await linkTipsToPosts(this.postRepository.manager);
     } catch (error) {
       this.logger.error('Failed to initialize PostService module', error);
       // Don't throw - allow the service to start even if initial sync fails
@@ -480,11 +484,14 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
         return null;
       }
 
+      const id = this.generatePostId(transaction, contract);
+
       // For new comments, validate parent post exists with retry logic
       if (postTypeInfo.isComment && postTypeInfo.parentPostId) {
-        const parentPostExists = await this.validateParentPost(
-          postTypeInfo.parentPostId,
-        );
+        // The post it is about to replace can still hold its own id.
+        const parentPostExists =
+          postTypeInfo.parentPostId !== id &&
+          (await this.validateParentPost(postTypeInfo.parentPostId));
         if (!parentPostExists) {
           this.logger.warn(
             'Cannot create comment: parent post not found after retries',
@@ -514,7 +521,6 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       const topics = await this.createOrGetTopics(parsedContent.topics);
 
       // Create post data with proper validation
-      const id = this.generatePostId(transaction, contract);
       const slug = this.generatePostSlug(parsedContent.content, id);
       const postData: ICreatePostData = {
         id: id,
@@ -696,11 +702,12 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
     if (postTypeInfo.isComment) {
       const parentPostId = argument.value
         .find((arg) => arg.value?.includes('comment:'))
-        ?.value?.split('comment:')[1];
+        ?.value?.split('comment:')[1]
+        ?.trim();
 
       // Validate and clean the parent post ID
-      if (parentPostId && parentPostId.trim().length > 0) {
-        postTypeInfo.parentPostId = parentPostId.trim();
+      if (parentPostId) {
+        postTypeInfo.parentPostId = parentPostId;
         // if post id doesn't end with _v3 add it
         if (!parentPostId.endsWith('_v3')) {
           postTypeInfo.parentPostId = `${parentPostId}_v3`;
@@ -719,8 +726,9 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       }
     }
 
-    postTypeInfo.isHidden = argument.value.some((arg) =>
-      arg.value?.includes('hidden'),
+    // The whole argument: image URLs in the same list can contain the word.
+    postTypeInfo.isHidden = argument.value.some(
+      (arg) => arg.value === 'hidden',
     );
 
     postTypeInfo.isBclSale = argument.value.some((arg) =>
@@ -837,6 +845,11 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       return { success: false, error: 'Invalid comment information' };
     }
 
+    // Its own id is in the chain data, but a post can't answer itself.
+    if (postTypeInfo.parentPostId === existingPost.id) {
+      return { success: false, error: 'Post names itself as its parent' };
+    }
+
     // Check if parent post exists
     const parentPostExists = await this.validateParentPost(
       postTypeInfo.parentPostId,
@@ -912,7 +925,8 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
    *
    * Set-based instead of a per-comment validate+getCount() loop: one UPDATE
    * converts every comment whose parent is still missing back to a standalone
-   * post, then `recountAllThreadComments` repairs every thread whose
+   * post, as well as any post that is its own parent, then
+   * `recountAllThreadComments` repairs every thread whose
    * total_comments no longer add up -- this also catches up parents that only
    * just appeared (their comment count update was a no-op while the parent
    * row didn't exist yet), which is the actual race this cleanup exists for.
@@ -932,11 +946,13 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
 
       const orphanResult = await this.postRepository.query(`
         UPDATE posts
-        SET post_id = NULL
+        SET post_id = NULL,
+            total_comments = CASE WHEN post_id = id THEN 0 ELSE total_comments END
         WHERE post_id IS NOT NULL
           AND created_at < NOW() - INTERVAL '${ORPHAN_CLEANUP_GRACE_PERIOD}'
           AND NOT EXISTS (
-            SELECT 1 FROM posts parent WHERE parent.id = posts.post_id
+            SELECT 1 FROM posts parent
+            WHERE parent.id = posts.post_id AND parent.id <> posts.id
           )
       `);
 
@@ -974,7 +990,8 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
     // Bulk-upsert any missing topics in one round trip, then one IN() read,
     // instead of a sequential findOne+save per topic name. DO NOTHING (not
     // DO UPDATE) so an existing topic's accumulated post_count is never
-    // clobbered by a same-named insert racing in from another post.
+    // clobbered by a same-named insert racing in from another post. Inserted
+    // by name, or two posts with the same new topics could deadlock.
     await this.topicRepository.query(
       `
         INSERT INTO topics (id, name, post_count, version, created_at, updated_at)
@@ -983,7 +1000,7 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
       `,
       [
         normalizedNames.map(() => randomUUID()),
-        normalizedNames,
+        [...normalizedNames].sort(),
         this.syncVersion,
       ],
     );
@@ -1008,69 +1025,23 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * Updates the post count for topics
-   * @param topics - Topics to update post counts for
-   * @param manager - Optional EntityManager to use for transaction isolation
+   * Updates the post counts of topics inside the caller's transaction. A
+   * failure is only logged: a stale count must not cost the post.
    */
   private async updateTopicPostCounts(
     topics: Topic[],
-    manager?: EntityManager,
+    manager: EntityManager,
   ): Promise<void> {
-    // Use transaction manager's repositories if provided, otherwise use injected repositories
-    const postRepository = manager
-      ? manager.getRepository(Post)
-      : this.postRepository;
-    const topicRepository = manager
-      ? manager.getRepository(Topic)
-      : this.topicRepository;
-
-    if (topics.length === 0) {
-      return;
-    }
-
-    let countByTopicId = new Map<string, number>();
     try {
-      const rows = await postRepository
-        .createQueryBuilder('post')
-        .innerJoin('post.topics', 'topic')
-        .select('topic.id', 'topic_id')
-        .addSelect('COUNT(post.id)', 'count')
-        .where('topic.id IN (:...topicIds)', {
-          topicIds: topics.map((topic) => topic.id),
-        })
-        .groupBy('topic.id')
-        .getRawMany<{ topic_id: string; count: string }>();
-      countByTopicId = new Map(
-        rows.map((row) => [row.topic_id, parseInt(row.count, 10)]),
+      await refreshTopicPostCounts(
+        manager,
+        topics.map((topic) => topic.id),
       );
     } catch (error) {
-      this.logger.error('Failed to load topic post counts', {
-        topicIds: topics.map((topic) => topic.id),
+      this.logger.error('Failed to update topic post counts', {
+        topics: topics.map((topic) => topic.name),
         error: error instanceof Error ? error.message : String(error),
       });
-      return;
-    }
-
-    for (const topic of topics) {
-      try {
-        const count = countByTopicId.get(topic.id) ?? 0;
-
-        await topicRepository.update(topic.id, {
-          post_count: count,
-        });
-
-        this.logger.debug('Updated topic post count', {
-          topicId: topic.id,
-          topicName: topic.name,
-          postCount: count,
-        });
-      } catch (error) {
-        this.logger.error('Failed to update topic post count', {
-          topicId: topic.id,
-          topicName: topic.name,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
     }
   }
 

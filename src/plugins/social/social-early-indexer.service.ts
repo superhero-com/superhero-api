@@ -164,16 +164,12 @@ export class SocialEarlyIndexerService
           hash,
           postId: result.post.id,
         });
-      } else if (result && !result.success && !result.skipped) {
-        this.logger.warn('Early indexing failed, leaving tx to MDW', {
-          hash,
-          error: result.error,
-        });
       }
     } catch (error) {
       this.logger.error('Early indexing failed, leaving tx to MDW', {
         hash,
         error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
       });
     }
   }

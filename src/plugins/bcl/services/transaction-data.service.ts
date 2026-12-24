@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
-import { IPriceDto } from '@/tokens/dto/price.dto';
+import {
+  TradePriceColumns,
+  tradePriceColumns,
+} from '@/transactions/utils/transaction-prices';
 import { toAe } from '@aeternity/aepp-sdk';
 import BigNumber from 'bignumber.js';
 import moment from 'moment';
@@ -21,7 +24,8 @@ export interface PriceCalculations {
   _market_cap: BigNumber;
 }
 
-export interface TransactionData {
+/** A row of `transactions`; responses need `toTransactionResponseRow`. */
+export interface TransactionData extends TradePriceColumns {
   sale_address: string;
   tx_type: string;
   tx_hash: string;
@@ -29,12 +33,7 @@ export interface TransactionData {
   address: string;
   volume: BigNumber;
   protocol_reward: BigNumber;
-  amount: IPriceDto;
-  unit_price: IPriceDto;
-  previous_buy_price: IPriceDto;
-  buy_price: IPriceDto;
   total_supply: BigNumber;
-  market_cap: IPriceDto;
   created_at: Date;
   verified: boolean;
 }
@@ -89,17 +88,16 @@ export class TransactionDataService {
     parsedData: ParsedTransactionData,
     priceCalculations: PriceCalculations,
   ): Promise<TransactionData> {
-    // Get price data from external API (outside transaction scope)
-    const [amount, unit_price, previous_buy_price, buy_price, market_cap] =
-      await Promise.all([
-        this.aePricingService.getPriceData(parsedData.amount),
-        this.aePricingService.getPriceData(priceCalculations._unit_price),
-        this.aePricingService.getPriceData(
-          priceCalculations._previous_buy_price,
-        ),
-        this.aePricingService.getPriceData(priceCalculations._buy_price),
-        this.aePricingService.getPriceData(priceCalculations._market_cap),
-      ]);
+    const prices = tradePriceColumns(
+      {
+        amount: parsedData.amount,
+        unit_price: priceCalculations._unit_price,
+        previous_buy_price: priceCalculations._previous_buy_price,
+        buy_price: priceCalculations._buy_price,
+        market_cap: priceCalculations._market_cap,
+      },
+      await this.aePricingService.getLatestRates(),
+    );
 
     const txData: TransactionData = {
       sale_address: saleAddress,
@@ -109,12 +107,8 @@ export class TransactionDataService {
       address: decodedTx.caller_id,
       volume: parsedData.volume,
       protocol_reward: parsedData.protocol_reward,
-      amount,
-      unit_price,
-      previous_buy_price,
-      buy_price,
+      ...prices,
       total_supply: parsedData.total_supply,
-      market_cap,
       created_at: moment(parseInt(decodedTx.micro_time, 10)).toDate(),
       verified:
         !parsedData._should_revalidate &&

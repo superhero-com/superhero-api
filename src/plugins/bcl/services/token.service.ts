@@ -53,12 +53,15 @@ export class TokenService {
     // No rank here: this used to recompute RANK() OVER (...) across every
     // token of the factory on each call -- 135ms against 63k tokens, on the
     // indexer's hot path, for a value no caller here reads.
+    // Same order as TokensService.findByAddress.
     return repository
       .createQueryBuilder('token')
       .where('token.address = :address', { address })
       .orWhere('token.sale_address = :address', { address })
       .orWhere('token.name = :address', { address })
       .orWhere('token.symbol = :address', { address })
+      .orderBy('token.created_at', 'ASC')
+      .addOrderBy('token.sale_address', 'ASC')
       .getOne();
   }
 
@@ -90,11 +93,16 @@ export class TokenService {
       return null;
     }
 
+    const collection = tx.raw.arguments[0].value;
     const daoAddress = tx.raw.return.value[0]?.value;
     const saleAddress = tx.raw.return.value[1]?.value;
     const tokenName = tx.raw.arguments?.[1]?.value;
 
-    let tokenExists = await this.findByNameOrSymbol(tokenName, manager);
+    let tokenExists = await this.findByNameOrSymbol(
+      tokenName,
+      collection,
+      manager,
+    );
 
     if (
       !!tokenExists?.sale_address &&
@@ -113,7 +121,7 @@ export class TokenService {
       dao_address: daoAddress,
       sale_address: saleAddress,
       factory_address: factory.address,
-      collection: tx?.raw?.arguments?.[0]?.value,
+      collection,
       creator_address: tx.caller_id || tokenExists?.creator_address,
       created_at: moment(parseInt(tx.micro_time, 10)).toDate(),
       name: tokenName,
@@ -139,18 +147,22 @@ export class TokenService {
     return token;
   }
 
-  /**
-   * Find token by name or symbol
-   */
+  /** Scoped to the collection, as in TokensService.storeCreateTransaction. */
   private async findByNameOrSymbol(
     name: string,
+    collection: string,
     manager?: EntityManager,
   ): Promise<Token | null> {
     const repository = manager?.getRepository(Token) || this.tokensRepository;
     return repository
       .createQueryBuilder('token')
-      .where('token.name = :name', { name })
-      .orWhere('token.symbol = :name', { name })
+      .where('(token.name = :name OR token.symbol = :name)', { name })
+      .andWhere(
+        '(token.collection = :collection OR token.collection IS NULL)',
+        {
+          collection,
+        },
+      )
       .getOne();
   }
 

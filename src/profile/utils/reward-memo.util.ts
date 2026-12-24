@@ -9,9 +9,8 @@ export type RewardMemoKind =
  * reading the chain without our API.
  *
  * Public forever, so it names the program and nothing else — no X handle,
- * tweet id or date. It must also never start with `TIP_`: the tipping indexers
- * (social-tipping plugin, TipService) read any SpendTx payload with that
- * prefix as a tip.
+ * tweet id or date. It must also never start with `TIP_`: the social-tipping
+ * plugin reads any SpendTx payload with that prefix as a tip.
  */
 export function rewardMemoText(
   kind: RewardMemoKind,

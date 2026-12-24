@@ -354,7 +354,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     const cids = [links.avatar, links.cover].filter(imageCid);
     if (!cids.length) return result;
     const assets = await this.db.query(
-      `SELECT cid,address,role,ready FROM profile_media_assets WHERE scope=$1 AND cid=ANY($2::text[])`,
+      `SELECT cid,address,role,ready,last_linked_at FROM profile_media_assets WHERE scope=$1 AND cid=ANY($2::text[])`,
       [this.config.scope, cids],
     );
     for (const asset of assets) {
@@ -365,10 +365,11 @@ export class ProfileMediaService implements OnApplicationBootstrap {
       )
         continue;
       // Covers external resubmission and recovery; chain state remains canonical.
-      await this.db.query(
-        'UPDATE profile_media_assets SET last_linked_at=COALESCE(last_linked_at,now()) WHERE scope=$1 AND cid=$2 AND ready',
-        [this.config.scope, asset.cid],
-      );
+      if (!asset.last_linked_at)
+        await this.db.query(
+          'UPDATE profile_media_assets SET last_linked_at=now() WHERE scope=$1 AND cid=$2 AND ready AND last_linked_at IS NULL',
+          [this.config.scope, asset.cid],
+        );
       const url = `${this.config.publicUrl}/images/${asset.cid}`;
       if (asset.role === 'avatar') {
         result.avatarurl = `${url}/image.webp`;

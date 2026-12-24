@@ -28,7 +28,7 @@ export interface IdentityBackfillResult {
  * Iterates the **relevant holders** — distinct `room_membership.member_address`
  * values joined to `accounts` — and resolves `Account.links[<provider>]` to a
  * normalized hex pubkey, seeding {@link IdentityService}'s in-memory cache and
- * writing `room_membership.member_pubkey` for every linked holder.
+ * writing `room_membership.member_pubkey` where a row holds anything else.
  *
  * We read `Account.links` **directly** — the reactive link sync already
  * materialized it — so this is a plain DB scan, NOT an MDW-log replay (unlike the
@@ -37,7 +37,7 @@ export interface IdentityBackfillResult {
  * **Resumable / bounded / idempotent:** the scan is cursor-paginated by
  * `member_address` (`WHERE member_address > :cursor ORDER BY member_address ASC
  * LIMIT :N`) so a large membership table never loads in one query, and re-running
- * converges to the same state (every write is the normalized value, null for
+ * converges to the same state (every row ends at the normalized value, null for
  * unlinked — honoring the unlinked-but-eligible invariant §6.6).
  */
 @Injectable()
@@ -89,32 +89,33 @@ export class IdentityBackfillService implements OnApplicationBootstrap {
     let cursor = '';
 
     while (true) {
-      const addresses = await this.nextMemberBatch(cursor, batchSize);
-      if (addresses.length === 0) break;
+      const members = await this.nextMemberBatch(cursor, batchSize);
+      if (members.length === 0) break;
+      const addresses = members.map((member) => member.member_address);
 
       // Resolve each address' link from `accounts.links` in this page.
       const links = await this.loadLinks(addresses);
 
-      for (const address of addresses) {
+      for (const { member_address: address, pubkeys } of members) {
         result.scanned += 1;
-        const hex = normalizePubkey(links.get(address));
+        const hex = normalizePubkey(links.get(address)) ?? null;
         if (hex) {
           this.identityService.setCacheEntry(address, hex);
-          await this.identityService.setMemberPubkey(
-            { member_address: address },
-            hex,
-          );
           result.linked += 1;
         } else {
           // Unlinked / unparseable: enforce the §6.6 invariant — member_pubkey
           // stays null. We never persist a malformed pubkey, and we do NOT touch
           // eligibility/relay_state (Task 06/10 own those).
           this.identityService.clearCacheEntry(address);
+          result.unlinked += 1;
+        }
+        // The app doesn't listen until this is done, and after the first boot
+        // nearly every row already holds the right key.
+        if (pubkeys.length !== 1 || pubkeys[0] !== hex) {
           await this.identityService.setMemberPubkey(
             { member_address: address },
-            null,
+            hex,
           );
-          result.unlinked += 1;
         }
       }
 
@@ -134,17 +135,17 @@ export class IdentityBackfillService implements OnApplicationBootstrap {
   private async nextMemberBatch(
     cursor: string,
     batchSize: number,
-  ): Promise<string[]> {
-    const rows = await this.membershipRepo
+  ): Promise<Array<{ member_address: string; pubkeys: (string | null)[] }>> {
+    return this.membershipRepo
       .createQueryBuilder('m')
       .innerJoin(Account, 'a', 'a.address = m.member_address')
       .select('m.member_address', 'member_address')
+      .addSelect('array_agg(DISTINCT m.member_pubkey)', 'pubkeys')
       .where('m.member_address > :cursor', { cursor })
       .groupBy('m.member_address')
       .orderBy('m.member_address', 'ASC')
       .limit(batchSize)
-      .getRawMany<{ member_address: string }>();
-    return rows.map((r) => r.member_address);
+      .getRawMany();
   }
 
   /** Bulk-load `links` for a page of addresses → `address → links[provider]`. */

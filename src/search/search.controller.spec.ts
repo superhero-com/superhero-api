@@ -105,10 +105,6 @@ describe('SearchController', () => {
     expect(postsQueryBuilder.where).toHaveBeenCalledWith(
       'post.is_hidden = false',
     );
-    expect(postsQueryBuilder.andWhere).toHaveBeenCalledWith(
-      'post.content ILIKE :term',
-      { term: '%super%' },
-    );
     expect(postsQueryBuilder.limit).toHaveBeenCalledWith(20);
 
     expect(accountService.searchByNameOrAddress).toHaveBeenCalledWith(

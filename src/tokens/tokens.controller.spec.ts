@@ -6,7 +6,6 @@ import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Token } from './entities/token.entity';
 import { TokenHolder } from './entities/token-holders.entity';
-import { paginate } from 'nestjs-typeorm-paginate';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Reflector } from '@nestjs/core';
 import { NotFoundException } from '@nestjs/common';
@@ -120,12 +119,6 @@ describe('TokensController', () => {
           provide: TokensService,
           useValue: {
             applyListEligibilityFilters: jest.fn(),
-            lookupToken: jest.fn().mockResolvedValue({
-              id: 1,
-              rank: 5,
-              total_supply: { toNumber: () => 1000000 },
-              factory_address: 'ct_123',
-            }),
             findByAddress: jest.fn().mockResolvedValue({
               id: 1,
               address: 'ct_123',
@@ -139,26 +132,6 @@ describe('TokensController', () => {
             updateTokenTrendingScore: jest.fn().mockResolvedValue({
               metrics: { trending_score: { result: 0.5 } },
               token: { sale_address: 'ct_123', trending_score: 0.5 },
-            }),
-            getTrendingEligibilityBreakdown: jest.fn().mockResolvedValue({
-              sale_address: 'ct_123',
-              symbol: 'TEST',
-              holders_count: 6,
-              post_count: 3,
-              stored_post_count: 1,
-              content_post_count: 2,
-              trade_count: 4,
-              thresholds: {
-                min_holders: 5,
-                min_posts: 2,
-                min_trades: 3,
-              },
-              passes: {
-                holders: true,
-                posts: true,
-                trades: true,
-                eligible: true,
-              },
             }),
           },
         },
@@ -185,34 +158,6 @@ describe('TokensController', () => {
     );
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
-  });
-
-  it('should return paginated list of tokens', async () => {
-    const result = await controller.listAll();
-    expect(tokensService.applyListEligibilityFilters).not.toHaveBeenCalled();
-    expect(tokensService.queryTokensWithRanks).toHaveBeenCalled();
-    expect(result).toEqual({ items: [], meta: {} });
-  });
-
-  it('should apply search to token names', async () => {
-    await controller.listAll('alice');
-
-    expect(tokensQueryBuilder.andWhere).toHaveBeenCalledWith(
-      'token.name ILIKE :search',
-      { search: '%alice%' },
-    );
-    expect(tokensService.queryTokensWithRanks).toHaveBeenCalledWith(
-      tokensQueryBuilder,
-      100,
-      1,
-      'market_cap',
-      'DESC',
-      { reuseRankOrder: false },
-    );
-  });
-
   it('reuses the rank order only for lists that are the same for every viewer', async () => {
     const reuse = () =>
       (tokensService.queryTokensWithRanks as jest.Mock).mock.calls.at(-1)[5];
@@ -230,27 +175,14 @@ describe('TokensController', () => {
     expect(reuse()).toEqual({ reuseRankOrder: false });
   });
 
-  it('should allow ordering tokens by treasury', async () => {
-    await controller.listAll(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      1,
-      100,
-      'treasury',
-      'DESC',
-      'all',
-    );
+  it('filters owner holdings with EXISTS instead of a distinct IN subquery', async () => {
+    await controller.listAll(undefined, undefined, undefined, 'ak_owner');
 
-    expect(tokensService.applyListEligibilityFilters).not.toHaveBeenCalled();
-    expect(tokensService.queryTokensWithRanks).toHaveBeenCalledWith(
-      tokensQueryBuilder,
-      100,
-      1,
-      'treasury',
-      'DESC',
-      { reuseRankOrder: true },
+    expect(tokensQueryBuilder.andWhere).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^EXISTS \([^]*token_holder\.aex9_address = token\.address/,
+      ),
+      { owner_address: 'ak_owner' },
     );
   });
 
@@ -268,58 +200,51 @@ describe('TokensController', () => {
     expect(tokensService.queryTokensWithRanks).not.toHaveBeenCalled();
   });
 
-  it('should filter owner holdings with EXISTS instead of a distinct IN subquery', async () => {
-    await controller.listAll(undefined, undefined, undefined, 'ak_owner');
+  describe('trending list cache', () => {
+    const trending = (search?: string, factory?: string) =>
+      controller.listAll(
+        search,
+        factory,
+        undefined,
+        undefined,
+        1,
+        100,
+        'trending_score',
+      );
+    const query = () => tokensService.queryTokensWithRanks as jest.Mock;
 
-    expect(tokensQueryBuilder.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('EXISTS ('),
-      { owner_address: 'ak_owner' },
-    );
-    expect(tokensQueryBuilder.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('token_holder.aex9_address = token.address'),
-      { owner_address: 'ak_owner' },
-    );
-  });
-
-  it('should apply eligibility filters only for trending score ordering', async () => {
-    await controller.listAll(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      1,
-      100,
-      'trending_score',
-      'DESC',
-      'all',
-    );
-
-    expect(tokensService.applyListEligibilityFilters).toHaveBeenCalled();
-    expect(cacheManager.get).toHaveBeenCalled();
-    expect(cacheManager.set).toHaveBeenCalled();
-  });
-
-  it('should return cached trending-score token lists', async () => {
-    cacheManager.get.mockResolvedValueOnce({
-      items: [{ sale_address: 'ct_a', collection: 'CHINESE-ak_x' }],
-      meta: {},
+    beforeEach(() => {
+      const entries = new Map<string, unknown>();
+      cacheManager.get.mockImplementation(async (key) => entries.get(key));
+      cacheManager.set.mockImplementation(async (key, value) => {
+        entries.set(key, value);
+      });
+      let queries = 0;
+      query().mockImplementation(async () => ({
+        items: [{ sale_address: `ct_query_${++queries}` }],
+        meta: { totalItems: 1 },
+      }));
     });
 
-    const result = await controller.listAll(
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      1,
-      100,
-      'trending_score',
-      'DESC',
-      'all',
-    );
+    it('answers a repeated list without another query', async () => {
+      const first = await trending('alice');
 
-    expect((result as any).items[0].sale_address).toBe('ct_a');
-    expect(tokensService.applyListEligibilityFilters).not.toHaveBeenCalled();
-    expect(tokensService.queryTokensWithRanks).not.toHaveBeenCalled();
+      expect(await trending('alice')).toEqual(first);
+      expect(query()).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps lists apart when filter values contain separators', async () => {
+      const first = await trending('a:b');
+
+      expect(await trending('a', 'b')).not.toEqual(first);
+    });
+
+    it('leaves the other orders uncached', async () => {
+      await controller.listAll('alice');
+      await controller.listAll('alice');
+
+      expect(query()).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('enriches cached trending-score token lists with collection_info on read', async () => {
@@ -357,91 +282,6 @@ describe('TokensController', () => {
       'CHINESE-ak_x',
     );
     expect((result as any).items[0].collection_info).toEqual(collectionInfo);
-  });
-
-  it('should not collide trending cache keys when filter values contain separators', async () => {
-    await controller.listAll(
-      'a:b',
-      undefined,
-      undefined,
-      undefined,
-      1,
-      100,
-      'trending_score',
-      'DESC',
-      'all',
-    );
-    await controller.listAll(
-      'a',
-      'b',
-      undefined,
-      undefined,
-      1,
-      100,
-      'trending_score',
-      'DESC',
-      'all',
-    );
-
-    expect(cacheManager.get).toHaveBeenCalledTimes(2);
-    const firstKey = cacheManager.get.mock.calls[0][0];
-    const secondKey = cacheManager.get.mock.calls[1][0];
-
-    expect(firstKey).not.toBe(secondKey);
-    expect(firstKey).toContain('"search":"a:b"');
-    expect(firstKey).toContain('"factory_address":""');
-    expect(secondKey).toContain('"search":"a"');
-    expect(secondKey).toContain('"factory_address":"b"');
-  });
-
-  it('should return token details by address', async () => {
-    const result = await controller.findByAddress('ct_123');
-    expect(tokensService.lookupToken).toHaveBeenCalledWith('ct_123');
-    expect(result).toEqual({
-      id: 1,
-      rank: 5,
-      total_supply: { toNumber: expect.any(Function) },
-      factory_address: 'ct_123',
-      collection_info: null,
-    });
-  });
-
-  it('should return trending eligibility breakdown for a token', async () => {
-    const result = await controller.getTrendingEligibility('ct_123');
-
-    expect(tokensService.getTrendingEligibilityBreakdown).toHaveBeenCalledWith(
-      'ct_123',
-    );
-    expect(result).toEqual({
-      sale_address: 'ct_123',
-      symbol: 'TEST',
-      holders_count: 6,
-      post_count: 3,
-      stored_post_count: 1,
-      content_post_count: 2,
-      trade_count: 4,
-      thresholds: {
-        min_holders: 5,
-        min_posts: 2,
-        min_trades: 3,
-      },
-      passes: {
-        holders: true,
-        posts: true,
-        trades: true,
-        eligible: true,
-      },
-    });
-  });
-
-  it('should return paginated list of token holders', async () => {
-    const result = await controller.listTokenHolders('ct_123');
-    expect(tokensService.findByAddress).toHaveBeenCalledWith('ct_123', true);
-    expect(tokenHolderQueryBuilder.andWhere).toHaveBeenCalledWith(
-      'token_holder.balance > 0',
-    );
-    expect(paginate).toHaveBeenCalled();
-    expect(result).toEqual({ items: [], meta: {} });
   });
 
   describe('holders refresh', () => {

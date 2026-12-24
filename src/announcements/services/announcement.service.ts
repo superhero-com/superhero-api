@@ -173,14 +173,17 @@ export class AnnouncementService {
    * mistaken for stale claims.
    */
   async releaseStuck(staleAfterMs = 5 * 60 * 1000): Promise<number> {
-    const cutoff = new Date(Date.now() - staleAfterMs);
     const result = await this.announcementRepository
       .createQueryBuilder()
       .update(Announcement)
       .set({ claimed_at: null, claim_token: null })
       .where('claimed_at IS NOT NULL')
       .andWhere('processed_at IS NULL')
-      .andWhere('claimed_at < :cutoff', { cutoff })
+      // In SQL, like the now() that stamps claimed_at: the column has no time
+      // zone, so a JS Date would be read in Node's zone, not Postgres's.
+      .andWhere('claimed_at < now() - make_interval(secs => :staleSeconds)', {
+        staleSeconds: staleAfterMs / 1000,
+      })
       .execute();
     const released = result.affected ?? 0;
     if (released > 0) {

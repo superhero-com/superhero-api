@@ -11,7 +11,7 @@ import { DataSource } from 'typeorm';
 import { DEX_CONTRACTS } from '../config/dex-contracts.config';
 import { PairSummaryDto } from '../dto/pair-summary.dto';
 import { Pair } from '../entities/pair.entity';
-import { isSanePrice } from '../utils/price-sanity';
+import { isSanePrice, MAX_SANE_PRICE } from '../utils/price-sanity';
 import { isWae, priceScale as priceScaleOf } from '../utils/dex-math';
 import { clampLimit, clampPage } from '@/utils/pagination';
 
@@ -532,72 +532,56 @@ export class PairHistoryService {
   async getForPreview(pair: Pair, intervalType: '1d' | '7d' | '30d') {
     if (!pair) return { result: [], timeframe: '' };
     const types = {
-      '1d': {
-        interval: '20 minutes',
-        unit: 'minute',
-        size: 20,
-        timeframe: '1 day',
-      },
-      '7d': {
-        interval: '1 hour',
-        unit: 'hour',
-        size: 1,
-        timeframe: '7 days',
-      },
-      '30d': {
-        interval: '4 hours',
-        unit: 'hour',
-        size: 4,
-        timeframe: '30 days',
-      },
+      '1d': { interval: '20 minutes', timeframe: '1 day' },
+      '7d': { interval: '1 hour', timeframe: '7 days' },
+      '30d': { interval: '4 hours', timeframe: '30 days' },
     };
     // The `intervalType` type is a compile-time hint only — the HTTP layer can
     // still pass any string. Fall back to '7d' rather than destructuring
     // `undefined` (which would throw a 500) for an unrecognised value.
-    const { interval, unit, size, timeframe } =
-      types[intervalType] ?? types['7d'];
+    const { interval, timeframe } = types[intervalType] ?? types['7d'];
+
+    // Price the series consistently in one direction: ratio1 (reserve1 /
+    // reserve0) = token0 priced in token1, decimal-normalized.
+    const ratio1Scale = priceScaleOf(
+      pair.token0?.decimals,
+      pair.token1?.decimals,
+    );
+    // Applied in SQL: a dust trade that ends a bucket, or the latest 4 trades,
+    // would otherwise hide the real trades before it.
+    const rawBound = new BigNumber(MAX_SANE_PRICE).dividedBy(ratio1Scale);
 
     const queryRunner = this.dataSource.createQueryRunner();
 
     try {
-      // Create dynamic truncation based on the interval unit and size
-      const truncationQuery =
-        size > 1
-          ? `DATE_TRUNC('${unit}', created_at) + INTERVAL '${size} ${unit}' * FLOOR(EXTRACT('${unit}' FROM created_at) / ${size})`
-          : `DATE_TRUNC('${unit}', created_at)`; // For single units like '1 day'
-
       // The LAST (most recent) ratio in each bucket is the bucket's price. The
       // old code used MAX(ratio1) — the bucket's *highest* ratio, mislabeled as
       // `last_price`, which also let a single dust-state transaction (exploded
       // ratio) define the whole bucket. DISTINCT ON + ORDER BY created_at DESC
       // picks the genuine last value per bucket instead.
-      const data = await queryRunner.query(
+      let rows = await queryRunner.query(
         `
           SELECT DISTINCT ON (truncated_time)
             truncated_time,
             last_ratio1
           FROM (
             SELECT
-              ${truncationQuery} AS truncated_time,
+              date_bin('${interval}', created_at, TIMESTAMP '2000-01-01') AS truncated_time,
               CAST(NULLIF(ratio1, 'NaN') AS decimal) AS last_ratio1,
               created_at
             FROM pair_transactions
             WHERE pair_address = $1
               AND created_at >= NOW() - INTERVAL '${timeframe}'
               AND ratio1 != 'NaN'
+              AND ABS(CAST(ratio1 AS decimal)) < CAST($2 AS decimal)
           ) sub
           ORDER BY truncated_time DESC, created_at DESC
         `,
-        [pair.address],
+        [pair.address, rawBound.toFixed()],
       );
 
-      // Price the series consistently in one direction: ratio1 (reserve1 /
-      // reserve0) = token0 priced in token1, decimal-normalized. Returns null for
-      // a dust-state artifact (beyond the chartable range) so it is dropped
-      // rather than spiking the preview.
-      const dec0 = Number(pair.token0?.decimals ?? 18);
-      const dec1 = Number(pair.token1?.decimals ?? 18);
-      const ratio1Scale = priceScaleOf(dec0, dec1);
+      // Returns null for a dust-state artifact (beyond the chartable range) so
+      // it is dropped rather than spiking the preview.
       const toPrice = (rawRatio1: unknown): string | null => {
         if (rawRatio1 == null) {
           return null;
@@ -608,10 +592,9 @@ export class PairHistoryService {
         return isSanePrice(price) ? price.toString() : null;
       };
 
-      let result;
-      if (data.length <= 1) {
-        // If no transactions found for interval, get latest 4 transactions
-        const latestTransactions = await queryRunner.query(
+      if (rows.length <= 1) {
+        // Too few trades in the timeframe to draw a line: show the latest 4.
+        rows = await queryRunner.query(
           `
             SELECT
               created_at as truncated_time,
@@ -619,35 +602,23 @@ export class PairHistoryService {
             FROM pair_transactions
             WHERE pair_address = $1
               AND ratio1 != 'NaN'
+              AND ABS(CAST(ratio1 AS decimal)) < CAST($2 AS decimal)
             ORDER BY created_at DESC
             LIMIT 4
           `,
-          [pair.address],
+          [pair.address, rawBound.toFixed()],
         );
-
-        result = latestTransactions
-          .map((item) => ({
-            last_price: toPrice(item.last_ratio1),
-            end_time: item.truncated_time,
-          }))
-          .filter((item) => item.last_price !== null);
-      } else {
-        result = data
-          .map((item) => ({
-            last_price: toPrice(item.last_ratio1),
-            end_time: item.truncated_time,
-          }))
-          .filter((item) => item.last_price !== null);
       }
 
-      // prevent duplicate with same end_time
-      result = result.filter(
-        (item, index) =>
-          index ==
-          result.findIndex((t) =>
-            moment(t.end_time).isSame(moment(item.end_time)),
-          ),
-      );
+      const result: ITransactionPreviewPrice[] = [];
+      const seenTimes = new Set<number>();
+      for (const row of rows) {
+        const price = toPrice(row.last_ratio1);
+        const time = moment(row.truncated_time).valueOf();
+        if (price === null || seenTimes.has(time)) continue;
+        seenTimes.add(time);
+        result.push({ last_price: price, end_time: row.truncated_time });
+      }
 
       return {
         result,

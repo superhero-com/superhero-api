@@ -31,7 +31,7 @@ import {
   resolvePathDepth,
   resolveSkipOnePage,
 } from './journey-paths';
-import { DEFAULT_JOURNEY_FUNNEL_ID } from './journey.constants';
+import { DEFAULT_JOURNEY_FUNNEL_ID, JOURNEY_LIMITS } from './journey.constants';
 
 /**
  * Public, anonymous ingest for the web app's journey events.
@@ -89,7 +89,31 @@ function checkFunnel(id?: string) {
 @ApiTags('Analytics')
 @UseGuards(AffiliationAnalyticsGuard)
 export class JourneyDashboardController {
-  constructor(private readonly queries: JourneyQueryService) {}
+  constructor(
+    private readonly queries: JourneyQueryService,
+    private readonly buffer: JourneyIngestBuffer,
+  ) {}
+
+  /**
+   * The last hour: active sessions (a count), events per minute, top pages
+   * and the latest events (name, route pattern, age). No journey ids.
+   */
+  @Get('live')
+  @ApiOperation({ operationId: 'getJourneyLive' })
+  async live() {
+    return this.queries.getLive(this.buffer.pending());
+  }
+
+  @Get('insights')
+  @ApiQuery({ name: 'start_date', type: 'string', required: false })
+  @ApiQuery({ name: 'end_date', type: 'string', required: false })
+  @ApiOperation({ operationId: 'getJourneyInsights' })
+  async insights(
+    @Query('start_date') startDate?: string,
+    @Query('end_date') endDate?: string,
+  ) {
+    return this.queries.getInsights(resolveJourneyRange(startDate, endDate));
+  }
 
   @Get('funnel')
   @ApiQuery({ name: 'funnel', type: 'string', required: false })
@@ -147,6 +171,7 @@ export class JourneyDashboardController {
       title: 'User journey',
       active: 'user-journey',
       funnels: JSON.stringify(listJourneyFunnels()),
+      defaultDays: JOURNEY_LIMITS.DEFAULT_RANGE_DAYS,
     };
   }
 }
