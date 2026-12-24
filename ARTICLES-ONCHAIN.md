@@ -92,17 +92,19 @@ The feed indexer now keeps `ipfs:superhero:articles:<cid>` and `article-edit:<n>
 - The writer signs and pays a normal post fee. The Shorts contract only accepts operator-signed `publish` calls for video records, and a new Articles contract would need a mainnet deploy, a new indexer and sponsorship.
 - Later audio or music items fit the same way: a new `ipfs:superhero:<kind>:<cid>` media entry on a post.
 
-## Storage on develop today (open)
+## Storage
 
 The API pins and reads documents in one of two ways; with neither, `config.enabled` is `false`, `POST /documents` answers `503` and `GET /:id` answers `503` (lists still work). The API boots either way; no new required env var.
 
-1. **Media host (default, no new secret).** Over the signed Shorts service connection already configured on develop (`SHORTS_SERVICE_URL`/`SECRET`/`ENVIRONMENT`), `POST /internal/media/articles/v1` with `version: 1`, `network`, `storageContract`, `operation`:
+1. **Media host (default, no new secret; used on develop).** Over the signed Shorts service connection (`SHORTS_SERVICE_URL`/`SECRET`/`ENVIRONMENT`), `POST /internal/media/articles/v1` with `version: 1`, `network`, `storageContract`, `operation`. Every reply carries `version: 1` too:
    - `health` → `{ready:true}`
-   - `pin` `{cid, owner, files:[{name:"article.md",bytes,data:<base64>},{name:"manifest.json",bytes,data:<base64>}]}`: add with the Shorts import options, check the root equals `cid`, pin, record the owner → `{cid, verified:true}`
+   - `pin` `{owner, files:[{name:"article.md",bytes,sha256,data:<base64>},{name:"manifest.json",bytes,sha256,data:<base64>}]}`: add with the Shorts import options, pin, record the owner → `{cid, verified:true}`
    - `read` `{cid}` → `{files:[{name,data:<base64>}…]}` (both files, ≤ 128 KiB total)
 
-   The media host does not have this route yet (it only takes image and video jobs), so this needs a change in the private media host before articles publish on develop.
+   An environment can use it once its media host has this route and the API has these variables and a storage contract (`PROFILE_MEDIA_STORAGE_CONTRACT`, or `PROFILE_MEDIA_CONTRACT` when that is empty).
 
-2. **Direct Kubo RPC (`ARTICLES_IPFS_API` + `ARTICLES_IPFS_TOKEN`).** The API adds and pins the two files itself. Works as soon as both are set, but it is a new secret, and the deploy workflow deliberately keeps IPFS credentials off the API host, so it is a fallback, not the default.
+2. **Direct Kubo RPC (`ARTICLES_IPFS_API` + `ARTICLES_IPFS_TOKEN`).** The API adds and pins the two files itself. It needs its own secret, and the deploy workflow deliberately keeps IPFS credentials off the API host, so it is a fallback, not the default.
 
 Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match.
+
+Publishing also needs profile images to be on, because writers sign in and upload their images through them: `PROFILE_MEDIA_ENABLED=true`, `PROFILE_MEDIA_CONTRACT` and `PROFILE_MEDIA_PROVIDER_KEY` (see [profile media](src/profile-media/README.md)). Without them `POST /documents` answers `503`. `config.enabled` shows whether an environment can publish.
