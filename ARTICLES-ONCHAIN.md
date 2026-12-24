@@ -53,7 +53,9 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
 
 Edit: repeat 2–5 with `supersedes` set to the article id. The new post carries `article-edit:<article id>`; readers show the newest version by the same writer. An `article-edit` from another wallet is ignored, since anyone can post one straight to the contract. `POST /documents` answers `400` when `supersedes` is another wallet's article or is itself an edit, and `409` when it is not indexed yet: retry shortly.
 
-Feeds (`/api/feed`, `/api/posts`, `/api/posts/popular`) leave edit posts out, so comments and tips stay on the first version. `/api/posts/:id` and `/api/posts?search=` still return them.
+Feeds (`/api/feed`, `/api/posts`, `/api/posts/popular`) leave edit posts out, so comments and tips stay on the first version. Searches (`/api/posts?search=`, `/api/search`) look through every version and return the first one, never a post marked as an edit, even one from another wallet. `/api/posts?topic=` and `?topics=` go by the newest version's hashtags. `/api/posts/:id` still opens an edit.
+
+Every post that carries an article has `article`: the newest version's `id` (always the first post), `reference`, `title`, `excerpt`, `cover`, `published_at`, `updated_at` and `edited`. It is `null` on a post that names a document but is no version of an article, such as an edit from another wallet. `content` and `media` stay what the writer signed in that post; `trend_mentions` covers both `content` and the newest version.
 
 Delete/hide: the post and the document are permanent. Moderation hides the post in the index (`posts.is_hidden`), which hides the article.
 
@@ -68,10 +70,10 @@ Delete/hide: the post and the document are permanent. Moderation hides the post 
   `title`/`excerpt` come from the post text, `cover` from the post media; an edit replaces them.
 
 - `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown, hidden or inconsistent documents (including a different network, owner, title, cover or edit target) and `503` if IPFS is unavailable.
-- `GET /api/articles/:id/summary` returns only the list fields, from the posts index. Use it where waiting for IPFS is not acceptable, such as feed cards and link previews.
+- `GET /api/articles/:id/summary` returns only the list fields, from the posts index. Use it where waiting for IPFS is not acceptable, such as link previews.
 - `GET /api/articles/config` returns `{"enabled":bool,"network":"…","references":{"article":"ipfs:superhero:articles:","image":"ipfs:superhero:images:"},"maxBodyBytes":100000,"maxImages":20}`. When `enabled` is false, keep drafts local and do not publish.
 
-The feed indexer now keeps `ipfs:superhero:articles:<cid>` and `article-edit:<n>_v3` media entries on posts, so the feed can draw an article card from `media`.
+The feed indexer now keeps `ipfs:superhero:articles:<cid>` and `article-edit:<n>_v3` media entries on posts, so the API can add `article` to the post and a feed can draw its card from that.
 
 ## Reels vs articles on IPFS
 

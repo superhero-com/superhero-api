@@ -19,7 +19,12 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { paginate } from 'nestjs-typeorm-paginate';
 import { Repository } from 'typeorm';
-import { notArticleEdit } from '@/articles/article-reference';
+import {
+  anyVersion,
+  newestVersionIn,
+  notArticleEdit,
+} from '@/articles/article-reference';
+import { attachArticles, shownText } from '@/articles/article-versions';
 import { Post } from '../entities/post.entity';
 import { PopularRankingService } from '../services/popular-ranking.service';
 import { PopularPostsQueryDto, PostDto } from '../dto';
@@ -79,10 +84,17 @@ export class PostsController {
     const mentionedSymbols = new Set<string>();
 
     for (const item of items) {
-      if (!item?.id || !item?.content) {
+      if (!item?.id) {
         continue;
       }
-      const mentions = extractTrendMentions(item.content);
+      // A client may show the post's own text or its article's newest one.
+      const mentions = [
+        ...new Set(
+          [item.content, shownText(item)].flatMap((text) =>
+            extractTrendMentions(text),
+          ),
+        ),
+      ];
       if (mentions.length === 0) {
         continue;
       }
@@ -213,7 +225,8 @@ export class PostsController {
     name: 'search',
     type: 'string',
     required: false,
-    description: 'Search term to filter posts by content or topics',
+    description:
+      'Search term to filter posts by content or topics. Every version of an article is searched; the article is returned once, as its original post.',
   })
   @ApiQuery({
     name: 'account_address',
@@ -226,14 +239,14 @@ export class PostsController {
     type: 'string',
     required: false,
     description:
-      'Filter posts by topic names (comma-separated, partial matching)',
+      'Filter posts by topic names (comma-separated, partial matching). An edited article matches on the topics of its newest version.',
   })
   @ApiQuery({
     name: 'language',
     enum: POST_LANGUAGE_FILTERS,
     required: false,
     description:
-      'Return only posts detected as this script/language. Posts with no detected language are excluded.',
+      'Return only posts detected as this script/language. Posts with no detected language are excluded. With `search`, the version that matched must be in it.',
   })
   @ApiQuery({
     name: 'followed_by',
@@ -246,7 +259,7 @@ export class PostsController {
     type: 'string',
     required: false,
     description:
-      'Return only posts tagged with exactly this topic (case-insensitive, no leading #)',
+      'Return only posts tagged with exactly this topic (case-insensitive, no leading #). An edited article matches on the topics of its newest version.',
   })
   @ApiOperation({
     operationId: 'listAll',
@@ -301,27 +314,35 @@ export class PostsController {
       .split(',')
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
-    // Only matching on a topic name needs the join. It multiplies posts by
-    // their topics, and collapsing those again means aggregating every post
-    // instead of reading one page off the created_at index.
-    const matchesTopics = Boolean(search) || topicNames.length > 0;
     const exactTopic = topic ? normalizeTopicName(topic) : undefined;
 
-    const buildFilteredQuery = () => {
-      const query = this.postRepository.createQueryBuilder('post');
-      if (matchesTopics) {
-        query.leftJoin('post.topics', 'topic');
-      }
-      query.where('post.is_hidden = false');
+    // Lists of ids rather than a join, which would multiply posts by their
+    // topics and need every match grouped before the first page.
+    const taggedWith = (name: string) =>
+      `SELECT pt.post_id FROM post_topics pt
+      JOIN topics t ON t.id = pt.topic_id WHERE t.name ${name}`;
 
+    const buildFilteredQuery = () => {
+      const query = this.postRepository
+        .createQueryBuilder('post')
+        .where('post.is_hidden = false')
+        .andWhere(notArticleEdit('post.media'));
+
+      const inLanguage = (version: string) =>
+        language ? `${version}.language = :language` : 'true';
       if (search) {
+        // Every version is searched, so words added in an edit can be found.
         query.andWhere(
-          '(post.content ILIKE :searchTerm OR topic.name ILIKE :searchTerm)',
-          { searchTerm: `%${search}%` },
+          anyVersion(
+            (version) => `${inLanguage(version)} AND (
+              ${version}.content ILIKE :searchTerm
+              OR ${version}.id IN (${taggedWith('ILIKE :searchTerm')})
+            )`,
+          ),
+          { searchTerm: `%${search}%`, language },
         );
-      } else {
-        // A search keeps them, so words added in an edit can be found.
-        query.andWhere(notArticleEdit('post.media'));
+      } else if (language) {
+        query.andWhere(inLanguage('post'), { language });
       }
 
       if (account_address) {
@@ -337,35 +358,17 @@ export class PostsController {
         );
       }
 
-      if (language) {
-        query.andWhere('post.language = :language', { language });
-      }
-
       if (topicNames.length > 0) {
-        const topicConditions = topicNames
-          .map((_, index) => `topic.name ILIKE :topicSearch${index}`)
-          .join(' OR ');
-
-        const topicParams = {};
-        topicNames.forEach((topicName, index) => {
-          topicParams[`topicSearch${index}`] = `%${topicName}%`;
-        });
-
-        query.andWhere(`(${topicConditions})`, topicParams);
+        query.andWhere(
+          newestVersionIn(taggedWith('ILIKE ANY(:topicPatterns)')),
+          { topicPatterns: topicNames.map((name) => `%${name}%`) },
+        );
       }
 
-      // A semi-join yields each post once, so this filter needs none of the
-      // join's GROUP BY / COUNT(DISTINCT).
       if (exactTopic) {
-        query.andWhere(
-          `post.id IN (
-            SELECT exact_pt.post_id
-            FROM post_topics exact_pt
-            INNER JOIN topics exact_topic ON exact_topic.id = exact_pt.topic_id
-            WHERE exact_topic.name = :exactTopic
-          )`,
-          { exactTopic },
-        );
+        query.andWhere(newestVersionIn(taggedWith('= :exactTopic')), {
+          exactTopic,
+        });
       }
 
       return query;
@@ -378,11 +381,8 @@ export class PostsController {
 
     const pageQuery = buildFilteredQuery()
       .select('post.id', 'id')
-      .addSelect(`post.${orderColumn}`, 'order_value');
-    if (matchesTopics) {
-      pageQuery.groupBy('post.id');
-    }
-    pageQuery.orderBy('order_value', orderDirection);
+      .addSelect(`post.${orderColumn}`, 'order_value')
+      .orderBy('order_value', orderDirection);
     // Posts from one micro block share created_at, and the topic feed pages
     // through them, so without a tie-breaker one can fall between two pages.
     if (exactTopic) {
@@ -412,7 +412,7 @@ export class PostsController {
 
     // Get total count for pagination metadata
     const totalCount = await buildFilteredQuery()
-      .select(matchesTopics ? 'COUNT(DISTINCT post.id)' : 'COUNT(*)', 'count')
+      .select('COUNT(*)', 'count')
       .getRawOne<{ count: string }>();
     const totalItems = parseInt(totalCount?.count || '0', 10);
 
@@ -428,6 +428,7 @@ export class PostsController {
       return aIndex - bIndex;
     });
 
+    await attachArticles(this.postRepository.manager, items);
     await this.attachTrendMentionsPerformance(items);
     await this.attachProfileSenderInfo(items);
 
@@ -517,6 +518,7 @@ export class PostsController {
         return this.mapRegularPostItem(item as any);
       });
 
+      await attachArticles(this.postRepository.manager, transformedItems);
       await this.attachTrendMentionsPerformance(
         transformedItems as unknown as Array<{ id: string; content: string }>,
       );
@@ -568,6 +570,7 @@ export class PostsController {
       const items = hydratedFallbackPosts.map((item) =>
         this.mapRegularPostItem(item as any),
       );
+      await attachArticles(this.postRepository.manager, items);
       await this.attachTrendMentionsPerformance(
         items as unknown as Array<{ id: string; content: string }>,
       );
@@ -609,6 +612,7 @@ export class PostsController {
     if (!post) {
       throw new NotFoundException(`Post with ID ${id} not found`);
     }
+    await attachArticles(this.postRepository.manager, [post]);
     await this.attachTrendMentionsPerformance([post]);
     await this.attachProfileSenderInfo([post]);
     // fire-and-forget: do not block response
@@ -657,6 +661,8 @@ export class PostsController {
       .where('post.post_id = :parentPostId', { parentPostId: id })
       .orderBy('post.created_at', orderDirection);
 
-    return paginate(query, { page, limit });
+    const comments = await paginate(query, { page, limit });
+    await attachArticles(this.postRepository.manager, comments.items);
+    return comments;
   }
 }

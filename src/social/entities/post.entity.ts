@@ -9,6 +9,7 @@ import {
   ManyToOne,
   PrimaryColumn,
 } from 'typeorm';
+import { isMarkedEdit } from '@/articles/article-reference';
 import { Topic } from './topic.entity';
 
 @Entity({
@@ -23,6 +24,10 @@ import { Topic } from './topic.entity';
 @Index('IDX_POSTS_LANGUAGE_CREATED_AT', ['language', 'created_at'])
 // Lets `GET /api/posts/:id` (`id = :id OR slug = :id`) avoid a full scan.
 @Index('IDX_POSTS_SLUG', ['slug'])
+// Searches and topic feeds look up the few article edits among all posts.
+@Index('IDX_POSTS_ARTICLE_EDITS', ['sender_address'], {
+  where: isMarkedEdit('media'),
+})
 export class Post {
   @PrimaryColumn()
   id: string;

@@ -5,31 +5,29 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import type { PostArticleDto } from '@/social/dto/post-article.dto';
 import {
-  ARTICLE_EDIT_PREFIX,
   ARTICLE_ID_PATTERN,
-  ARTICLE_REFERENCE_PREFIX,
   articleMedia,
-  articleReference,
+  isArticlePost,
   notArticleEdit,
+  parseArticleReference,
 } from './article-reference';
+import {
+  ArticlePost,
+  editedArticles,
+  newestEdits,
+  newestVersion,
+} from './article-versions';
 import { ArticleStorage } from './article-storage.service';
 import { readDocument, type ArticleManifest } from './article-manifest';
 import { ARTICLE_LIST_DEFAULT_LIMIT } from './articles.constants';
 
-export interface ArticleView {
-  id: string;
+export interface ArticleView extends PostArticleDto {
   post_id: string;
   cid: string;
-  reference: string;
-  title: string;
-  excerpt: string;
-  cover: string | null;
   author_address: string;
   author_name: string | null;
-  published_at: string;
-  updated_at: string;
-  edited: boolean;
 }
 
 export interface ArticleDetail extends ArticleView {
@@ -39,24 +37,14 @@ export interface ArticleDetail extends ArticleView {
   manifest: ArticleManifest;
 }
 
-interface Row {
-  id: string;
-  sender_address: string;
-  content: string;
-  media: unknown;
-  created_at: Date;
+interface Row extends ArticlePost {
   /** `created_at` as Postgres prints it, for an exact cursor. */
   at: string;
 }
 
 const notFound = () => new NotFoundException('Article not found');
-// Only the existing chain index: top-level, visible Tipping posts.
 const SELECT = `SELECT p.id, p.sender_address, p.content, p.media, p.created_at,
-  p.created_at::text AS at FROM posts p
-  WHERE p.is_hidden = false AND p.post_id IS NULL AND p.id ~ '^[0-9]{1,20}_v3$'`;
-// Matched as text: reading a JSON element that holds \u0000 or half a surrogate
-// pair throws, so one such post would fail the whole list.
-const HAS_REFERENCE = `p.media::text ~ '"${ARTICLE_REFERENCE_PREFIX}bafy[a-z2-7]{55}"'`;
+  p.created_at::text AS at FROM posts p WHERE ${isArticlePost('p')}`;
 
 const encodeCursor = (row: Row) =>
   Buffer.from(`${row.at}|${row.id}`).toString('base64url');
@@ -80,17 +68,6 @@ function decodeCursor(cursor: string) {
   return { at, id };
 }
 
-/** The post text is `<title>\n\n<excerpt>`. */
-export function splitPostContent(content: string) {
-  const at = content.indexOf('\n\n');
-  return at < 0
-    ? { title: content.trim(), excerpt: '' }
-    : {
-        title: content.slice(0, at).trim(),
-        excerpt: content.slice(at + 2).trim(),
-      };
-}
-
 /**
  * Articles read from the chain index (`posts`) and IPFS. Nothing here is
  * stored: a post carrying `ipfs:superhero:articles:<cid>` is an article, and a
@@ -111,7 +88,7 @@ export class ArticlesReader {
   async list(params: { author?: string; limit?: number; cursor?: string }) {
     const limit = params.limit ?? ARTICLE_LIST_DEFAULT_LIMIT;
     const params_: unknown[] = [];
-    const where = [HAS_REFERENCE, notArticleEdit('p.media')];
+    const where = [notArticleEdit('p.media')];
     if (params.author) {
       params_.push(params.author);
       where.push(`p.sender_address = $${params_.length}`);
@@ -130,7 +107,7 @@ export class ArticlesReader {
       params_,
     );
     const page = rows.slice(0, limit);
-    const latest = await this.latestEdits(page);
+    const latest = await newestEdits(this.db, page);
     const names = await this.names(page.map((row) => row.sender_address));
     return {
       items: page
@@ -144,19 +121,14 @@ export class ArticlesReader {
   /** From the index alone, for callers that cannot wait for IPFS. */
   async summary(id: string): Promise<ArticleView> {
     if (!ARTICLE_ID_PATTERN.test(id)) throw notFound();
-    let root = await this.post(id);
-    if (!root) throw notFound();
+    const post = await this.post(id);
+    if (!post) throw notFound();
     // An edit post's own id opens the article it edits.
-    const { cid, edits } = articleMedia(root.media);
-    if (!cid) throw notFound();
-    if (edits) {
-      const original = await this.post(edits);
-      if (!original || !this.canEdit(original, root)) throw notFound();
-      root = original;
-    }
-    const originalMedia = articleMedia(root.media);
-    if (!originalMedia.cid || originalMedia.edits) throw notFound();
-    const latest = (await this.latestEdits([root])).get(root.id);
+    const root = articleMedia(post.media).edits
+      ? (await editedArticles(this.db, [id])).get(id)
+      : post;
+    if (!root) throw notFound();
+    const latest = (await newestEdits(this.db, [root])).get(root.id);
     const names = await this.names([root.sender_address]);
     const view = this.view(root, latest, names);
     if (!view) throw notFound();
@@ -214,60 +186,21 @@ export class ArticlesReader {
     return rows[0];
   }
 
-  private canEdit(root: Row, edit: Row) {
-    // V3 post numbers are sequential, including for posts in the same block.
-    return (
-      root.sender_address === edit.sender_address &&
-      BigInt(edit.id.slice(0, -3)) > BigInt(root.id.slice(0, -3))
-    );
-  }
-
-  /** Newest edit by the same writer for each article. */
-  private async latestEdits(roots: Row[]) {
-    const latest = new Map<string, Row>();
-    if (!roots.length) return latest;
-    const edits: Row[] = await this.db.query(
-      `${SELECT} AND ${HAS_REFERENCE}
-      AND p.sender_address = ANY($1::text[])
-      AND p.media::text LIKE ANY($2::text[])
-      ORDER BY length(p.id), p.id`,
-      [
-        [...new Set(roots.map((row) => row.sender_address))],
-        roots.map((row) => `%"${ARTICLE_EDIT_PREFIX}${row.id}"%`),
-      ],
-    );
-    const originals = new Map(roots.map((row) => [row.id, row]));
-    for (const edit of edits) {
-      const target = articleMedia(edit.media).edits;
-      const root = target && originals.get(target);
-      if (root && this.canEdit(root, edit)) latest.set(root.id, edit);
-    }
-    return latest;
-  }
-
   private view(
-    root: Row,
-    latest: Row | undefined,
+    root: ArticlePost,
+    latest: ArticlePost | undefined,
     names: Map<string, string>,
   ): ArticleView | null {
-    const current = latest ?? root;
-    const { cid, cover } = articleMedia(current.media);
-    if (!cid) return null;
-    const { title, excerpt } = splitPostContent(current.content);
-    return {
-      id: root.id,
-      post_id: root.id,
-      cid,
-      reference: articleReference(cid),
-      title,
-      excerpt,
-      cover,
-      author_address: root.sender_address,
-      author_name: names.get(root.sender_address) ?? null,
-      published_at: new Date(root.created_at).toISOString(),
-      updated_at: new Date(current.created_at).toISOString(),
-      edited: !!latest,
-    };
+    const version = newestVersion(root, latest);
+    return (
+      version && {
+        ...version,
+        post_id: root.id,
+        cid: parseArticleReference(version.reference)!,
+        author_address: root.sender_address,
+        author_name: names.get(root.sender_address) ?? null,
+      }
+    );
   }
 
   /** Documents are immutable, so a verified one is kept in memory. */
