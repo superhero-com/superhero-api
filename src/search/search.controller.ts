@@ -18,6 +18,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { anyVersion, notArticleEdit } from '@/articles/article-reference';
+import { attachArticles } from '@/articles/article-versions';
 import { Token } from '@/tokens/entities/token.entity';
 import { attachTokenRanks } from '@/tokens/utils/token-rank.util';
 import { Post } from '@/social/entities/post.entity';
@@ -133,8 +134,8 @@ export class SearchController {
     return tokens;
   }
 
-  private searchPosts(term: string, limit: number): Promise<Post[]> {
-    return this.postsRepository
+  private async searchPosts(term: string, limit: number): Promise<Post[]> {
+    const posts = await this.postsRepository
       .createQueryBuilder('post')
       .where('post.is_hidden = false')
       .andWhere(notArticleEdit('post.media'))
@@ -145,5 +146,7 @@ export class SearchController {
       .orderBy('post.created_at', 'DESC')
       .limit(limit)
       .getMany();
+    await attachArticles(this.postsRepository.manager, posts);
+    return posts;
   }
 }

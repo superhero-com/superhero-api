@@ -24,6 +24,7 @@ import {
   newestVersionIn,
   notArticleEdit,
 } from '@/articles/article-reference';
+import { attachArticles, shownText } from '@/articles/article-versions';
 import { Post } from '../entities/post.entity';
 import { PopularRankingService } from '../services/popular-ranking.service';
 import { PopularPostsQueryDto, PostDto } from '../dto';
@@ -83,10 +84,17 @@ export class PostsController {
     const mentionedSymbols = new Set<string>();
 
     for (const item of items) {
-      if (!item?.id || !item?.content) {
+      if (!item?.id) {
         continue;
       }
-      const mentions = extractTrendMentions(item.content);
+      // A client may show the post's own text or its article's newest one.
+      const mentions = [
+        ...new Set(
+          [item.content, shownText(item)].flatMap((text) =>
+            extractTrendMentions(text),
+          ),
+        ),
+      ];
       if (mentions.length === 0) {
         continue;
       }
@@ -420,6 +428,7 @@ export class PostsController {
       return aIndex - bIndex;
     });
 
+    await attachArticles(this.postRepository.manager, items);
     await this.attachTrendMentionsPerformance(items);
     await this.attachProfileSenderInfo(items);
 
@@ -509,6 +518,7 @@ export class PostsController {
         return this.mapRegularPostItem(item as any);
       });
 
+      await attachArticles(this.postRepository.manager, transformedItems);
       await this.attachTrendMentionsPerformance(
         transformedItems as unknown as Array<{ id: string; content: string }>,
       );
@@ -560,6 +570,7 @@ export class PostsController {
       const items = hydratedFallbackPosts.map((item) =>
         this.mapRegularPostItem(item as any),
       );
+      await attachArticles(this.postRepository.manager, items);
       await this.attachTrendMentionsPerformance(
         items as unknown as Array<{ id: string; content: string }>,
       );
@@ -601,6 +612,7 @@ export class PostsController {
     if (!post) {
       throw new NotFoundException(`Post with ID ${id} not found`);
     }
+    await attachArticles(this.postRepository.manager, [post]);
     await this.attachTrendMentionsPerformance([post]);
     await this.attachProfileSenderInfo([post]);
     // fire-and-forget: do not block response
@@ -649,6 +661,8 @@ export class PostsController {
       .where('post.post_id = :parentPostId', { parentPostId: id })
       .orderBy('post.created_at', orderDirection);
 
-    return paginate(query, { page, limit });
+    const comments = await paginate(query, { page, limit });
+    await attachArticles(this.postRepository.manager, comments.items);
+    return comments;
   }
 }

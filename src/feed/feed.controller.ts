@@ -17,6 +17,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, Repository } from 'typeorm';
 import { notArticleEdit } from '@/articles/article-reference';
+import { attachArticles } from '@/articles/article-versions';
 import { Post } from '@/social/entities/post.entity';
 import { Token } from '@/tokens/entities/token.entity';
 import { attachTokenRanks } from '@/tokens/utils/token-rank.util';
@@ -115,6 +116,7 @@ export class FeedController {
         limit,
         offset,
       );
+    await attachArticles(this.postsRepository.manager, items as Post[]);
 
     const feedItems: FeedItem[] = items.map((item) => ({
       type: 'post',
@@ -196,7 +198,7 @@ export class FeedController {
     return { items, next_cursor: nextCursor };
   }
 
-  private fetchPosts(
+  private async fetchPosts(
     before: Date | null,
     limit: number,
     excludeIds: string[],
@@ -208,7 +210,9 @@ export class FeedController {
       .orderBy('post.created_at', 'DESC')
       .limit(limit);
     applyCursorFilter(query, 'post.created_at', 'post.id', before, excludeIds);
-    return query.getMany();
+    const posts = await query.getMany();
+    await attachArticles(this.postsRepository.manager, posts);
+    return posts;
   }
 
   private async fetchTokenCreations(

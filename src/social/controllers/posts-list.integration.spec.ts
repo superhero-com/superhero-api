@@ -36,6 +36,8 @@ const noTokens = { createQueryBuilder: () => tokenQuery };
 d('GET /posts list (integration)', () => {
   let db: IsolatedDb;
   let app: INestApplication;
+  // Without a ranking the popular list falls back to the newest posts.
+  const ranking: { getPopularPostsPage?: () => Promise<object> } = {};
 
   const get = (path: string) =>
     request(app.getHttpServer()).get(path).expect(200);
@@ -96,7 +98,7 @@ d('GET /posts list (integration)', () => {
           useValue: db.dataSource.getRepository(Post),
         },
         { provide: getRepositoryToken(Token), useValue: noTokens },
-        { provide: PopularRankingService, useValue: {} },
+        { provide: PopularRankingService, useValue: ranking },
         { provide: ReadsService, useValue: { recordRead: jest.fn() } },
         {
           provide: CommunityFactoryService,
@@ -224,6 +226,7 @@ d('GET /posts list (integration)', () => {
 
   describe('an edited article', () => {
     const reference = `ipfs:superhero:articles:bafy${'a'.repeat(55)}`;
+    const cover = `ipfs:superhero:images:bafy${'b'.repeat(55)}`;
 
     beforeAll(async () => {
       const [draft, dropped, added] = await db.dataSource
@@ -232,12 +235,12 @@ d('GET /posts list (integration)', () => {
       await db.dataSource.getRepository(Post).save([
         post('70_v3', 41, [draft, dropped], {
           media: [reference],
-          content: 'First words',
+          content: 'First words on #SILVER',
           language: 'en',
         }),
         post('71_v3', 42, [draft, added], {
-          media: [reference, 'article-edit:70_v3'],
-          content: 'Second words',
+          media: [reference, cover, 'article-edit:70_v3'],
+          content: 'Second words\n\nabout #GOLD',
           language: 'zh',
         }),
         post('72_v3', 43, [], { post_id: '71_v3', content: 'On the edit' }),
@@ -315,6 +318,26 @@ d('GET /posts list (integration)', () => {
       expect(body.meta.fallback).toBe(true);
     });
 
+    it('carries its newest version when the popular ranking works', async () => {
+      ranking.getPopularPostsPage = async () => ({
+        items: await db.dataSource.getRepository(Post).findBy({ id: '70_v3' }),
+        totalItems: 1,
+      });
+      try {
+        const { body } = await get('/posts/popular');
+
+        expect(body.meta).not.toHaveProperty('fallback');
+        expect(body.items).toEqual([
+          expect.objectContaining({
+            id: '70_v3',
+            article: expect.objectContaining({ title: 'Second words' }),
+          }),
+        ]);
+      } finally {
+        delete ranking.getPopularPostsPage;
+      }
+    });
+
     it.each([
       ['the words of its first version', 'search=first'],
       ['the words of its newest version', 'search=second'],
@@ -328,10 +351,14 @@ d('GET /posts list (integration)', () => {
     });
 
     it.each([
-      ['another writer', { sender_address: bob }],
-      ['a post without a document', { media: ['article-edit:70_v3'] }],
-      ['a reply', { post_id: 'oldest' }],
-    ])('ignores an edit marker from %s', async (_, extra) => {
+      ['another writer', { sender_address: bob }, null],
+      [
+        'a post without a document',
+        { media: ['article-edit:70_v3'] },
+        undefined,
+      ],
+      ['a reply', { post_id: 'oldest' }, null],
+    ])('ignores an edit marker from %s', async (_, extra, article) => {
       const posts = db.dataSource.getRepository(Post);
       await posts.save(
         post('73_v3', 44, [], {
@@ -342,15 +369,48 @@ d('GET /posts list (integration)', () => {
       );
       try {
         expect(ids(await list('search=forged'))).toEqual([]);
+        expect((await get('/posts/70_v3')).body.article.title).toBe(
+          'Second words',
+        );
         // It still opens by its own id.
-        expect((await get('/posts/73_v3')).body.content).toBe('Forged');
+        expect((await get('/posts/73_v3')).body.article).toBe(article);
       } finally {
         await posts.delete('73_v3');
       }
     });
 
+    it.each([
+      ['the list', '/posts?topic=draft', ['SILVER', 'GOLD']],
+      ['a search', '/posts?search=second', ['SILVER', 'GOLD']],
+      ['the popular list', '/posts/popular', ['SILVER', 'GOLD']],
+      ['its own page', '/posts/70_v3', ['SILVER', 'GOLD']],
+      ['the page of its edit', '/posts/71_v3', ['GOLD']],
+    ])('carries its newest version in %s', async (_, path, mentions) => {
+      const { body } = await get(path);
+      const item = body.items ? body.items[0] : body;
+
+      expect(item.article).toEqual({
+        id: '70_v3',
+        reference,
+        title: 'Second words',
+        excerpt: 'about #GOLD',
+        cover,
+        published_at: '2026-01-01T00:41:00.000Z',
+        updated_at: '2026-01-01T00:42:00.000Z',
+        edited: true,
+      });
+      expect(
+        item.trend_mentions.map((mention: { name: string }) => mention.name),
+      ).toEqual(mentions);
+    });
+
+    it('leaves other posts without one', async () => {
+      const { body } = await get('/posts/newest');
+      expect(body).not.toHaveProperty('article');
+    });
+
     it('still opens at the edit, with its comments', async () => {
-      expect((await get('/posts/71_v3')).body.content).toBe('Second words');
+      expect((await get('/posts/71_v3')).body.content).toMatch(/^Second words/);
       expect(ids(await get('/posts/71_v3/comments'))).toEqual(['72_v3']);
     });
   });
@@ -408,6 +468,24 @@ d('GET /posts list (integration)', () => {
     });
 
     it.each([
+      ['the newest of several edits, by number', '8_v3', 'Eight three', true],
+      ['itself when it was never edited', '20_v3', 'Never edited', false],
+      ['itself when its edit is hidden', '40_v3', 'Kept', false],
+      ['itself despite a URL that holds a marker', '50_v3', 'Crafted', false],
+    ])('shows %s', async (_, id, title, edited) => {
+      const { body } = await get(`/posts/${id}`);
+
+      expect(body.article).toMatchObject({ id, title, edited });
+    });
+
+    it.each([
+      ['an edit of a hidden article', '31_v3'],
+      ['an article without a post number', 'abcd1234_v3'],
+    ])('shows no article for %s', async (_, id) => {
+      expect((await get(`/posts/${id}`)).body.article).toBeNull();
+    });
+
+    it.each([
       ['search=two', ['8_v3']],
       ['search=three', ['8_v3']],
       ['search=nine', ['8_v3']],
@@ -423,6 +501,23 @@ d('GET /posts list (integration)', () => {
 
       expect(ids(response)).toEqual(expected);
       expect(response.body.meta.totalItems).toBe(expected.length);
+    });
+
+    it('sends article with comments too', async () => {
+      const posts = db.dataSource.getRepository(Post);
+      await posts.save([
+        post('60_v3', 60, [], { post_id: '20_v3', media }),
+        post('61_v3', 61, [], { post_id: '20_v3' }),
+      ]);
+      try {
+        const { items } = (await get('/posts/20_v3/comments')).body;
+
+        // A reply cannot be an article, whatever it carries.
+        expect(items[0]).toMatchObject({ id: '60_v3', article: null });
+        expect(items[1]).not.toHaveProperty('article');
+      } finally {
+        await posts.delete(['60_v3', '61_v3']);
+      }
     });
   });
 

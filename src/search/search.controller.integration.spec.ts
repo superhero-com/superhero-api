@@ -92,7 +92,10 @@ d('GET /search posts (integration)', () => {
     ['title', ['4_v3']],
     ['second', ['4_v3', '3_v3']],
   ])('finds an edited article once by "%s"', async (term, expected) => {
-    expect((await search(term)).map((post) => post.id)).toEqual(expected);
+    const posts = await search(term);
+
+    expect(posts.map((post) => post.id)).toEqual(expected);
+    expect(posts[0]).toMatchObject({ article: { title: 'Second title' } });
   });
 
   it.each([

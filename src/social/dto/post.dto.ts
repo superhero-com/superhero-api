@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { PostArticleDto } from './post-article.dto';
 import { PostTrendMentionDto } from './post-trend-mention.dto';
 import { PostSenderDto } from './post-sender.dto';
 import { POST_LANGUAGES } from '../utils/post-language.util';
@@ -55,7 +56,8 @@ export class PostDto {
   content: string;
 
   @ApiProperty({
-    description: 'Trend mentions extracted from #trendName in content',
+    description:
+      'Trend mentions extracted from #trendName in `content` and in the newest version of the article',
     type: () => [PostTrendMentionDto],
     required: false,
   })
@@ -67,6 +69,15 @@ export class PostDto {
     example: ['https://example.com/image.jpg', 'https://example.com/video.mp4'],
   })
   media: string[];
+
+  @ApiProperty({
+    description:
+      'Newest version of the article this post carries; its writer is `sender_address`. `null` when the post names an article document but is no version of one, absent on other posts.',
+    type: () => PostArticleDto,
+    nullable: true,
+    required: false,
+  })
+  article?: PostArticleDto | null;
 
   @ApiProperty({
     description:
