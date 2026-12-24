@@ -26,6 +26,8 @@ export const ARTICLE_READS_MAX = 4;
  * document that hangs rarely holds a connection, a short outage is over at once.
  */
 export const ARTICLE_READ_RETRY_FACTOR = 3;
+/** Documents pinned at once, over the same connections. A pin may hang for 100 seconds. */
+export const ARTICLE_PINS_MAX = 2;
 
 /** Documents one wallet may pin per hour and per UTC day. */
 export const ARTICLE_DOCUMENTS_PER_HOUR = 30;

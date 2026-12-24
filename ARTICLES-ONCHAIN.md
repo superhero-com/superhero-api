@@ -47,7 +47,7 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
    }
    ```
 
-   `media` holds only the entries that apply (cover and `article-edit:` are optional). `503` means the media host is unavailable and `429` that a limit is reached (see [Storage](#storage)): keep the draft and retry later.
+   `media` holds only the entries that apply (cover and `article-edit:` are optional). `503` means the media host is unavailable or too many articles are being published, and `429` that a limit is reached (see [Storage](#storage)): keep the draft and retry later.
 
 5. Send the post from the writer's wallet: Tipping v3 `post_without_tip(content, media)` with exactly the returned `content` and `media`. The post id it returns is the article id (`/articles/<n>_v3`).
 
@@ -105,7 +105,7 @@ The API pins and reads documents in one of two ways; with neither, `config.enabl
 
 2. **Direct Kubo RPC (`ARTICLES_IPFS_API` + `ARTICLES_IPFS_TOKEN`).** The API adds and pins the two files itself. It needs its own secret, and the deploy workflow deliberately keeps IPFS credentials off the API host, so it is a fallback, not the default.
 
-Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match. It reads at most 4 documents at once, because reads share the media host's connections with image and video uploads.
+Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match. It also reads at most 4 documents and pins at most 2 at once. The limits are set for the media host, where both share 8 connections with image and video uploads.
 
 Publishing also needs profile images to be on, because writers sign in and upload their images through them: `PROFILE_MEDIA_ENABLED=true`, `PROFILE_MEDIA_CONTRACT` and `PROFILE_MEDIA_PROVIDER_KEY` (see [profile media](src/profile-media/README.md)). Without them `POST /documents` answers `503`. `config.enabled` shows whether an environment can publish.
 

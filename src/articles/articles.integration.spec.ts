@@ -563,6 +563,53 @@ d('articles on chain and IPFS (integration)', () => {
     });
   });
 
+  it('pins two documents at once and refuses the others without counting them', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const pins = jest.spyOn(storage, 'pin').mockImplementation(async () => {
+      await answered;
+      throw new ServiceUnavailableException('Pin failed');
+    });
+    const replies: { status: number; message: string }[] = [];
+    const send = (token: string) =>
+      api()
+        .post('/api/articles/documents')
+        .set('Authorization', token)
+        .send({ title: 'T', body: 'x' });
+    const sent = Promise.all(
+      [alice, bob, alice, bob, alice].map(async (token) => {
+        const { status, body } = await send(token);
+        replies.push({ status, message: body.message });
+      }),
+    );
+    try {
+      const deadline = Date.now() + 2_000;
+      while (
+        (replies.length < 3 || pins.mock.calls.length < 2) &&
+        Date.now() < deadline
+      )
+        await new Promise((resolve) => setTimeout(resolve, 5));
+
+      expect(replies).toEqual(
+        Array(3).fill({
+          status: 503,
+          message: expect.stringMatching(/too many articles/i),
+        }),
+      );
+      expect(pins).toHaveBeenCalledTimes(2);
+      const [{ highest }] = await ds.query(
+        'SELECT max(count) AS highest FROM profile_media_rates',
+      );
+      expect(highest).toBe(2);
+    } finally {
+      answer();
+      await sent;
+      pins.mockRestore();
+    }
+    // Failed pins make room again.
+    await send(alice).expect(200);
+  });
+
   describe('reading from IPFS', () => {
     const read = (id: string) =>
       api()
