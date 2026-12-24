@@ -19,7 +19,7 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
 {"version":1,"kind":"superhero-article","network":"ae_mainnet","owner":"ak_…","title":"…","language":"en"|null,"cover":"ipfs:superhero:images:<cid>"|null,"images":["<cid>",…],"body":{"name":"article.md","bytes":1234,"sha256":"<hex>"},"supersedes":"<n>_v3"|null}
 ```
 
-`images` lists every image CID the Markdown and the cover use, so one article CID commits the text and its images together. The CID is computed like Shorts packages (`wrap-with-directory`, CIDv1, raw leaves, 256 KiB chunks), so the API recomputes it from the bytes on every read and rejects a mismatch.
+`images` lists every image CID the Markdown and the cover use, so one article CID commits the text and its images together. The CID is computed like Shorts packages (`wrap-with-directory`, CIDv1, raw leaves, 256 KiB chunks), so the API recomputes it from the bytes on every read and rejects a mismatch. It ignores any other field in the manifest.
 
 ## Writing (client)
 

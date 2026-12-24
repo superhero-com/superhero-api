@@ -36,6 +36,8 @@ describe('article documents', () => {
     { network: 'ae_mainnet' },
     { body: { name: 'other', bytes: 5, sha256: sha256(Buffer.from('Café')) } },
     { language: ['en'] },
+    { owner: ['ak_writer'] },
+    { supersedes: ['1_v3'] },
     { images: null },
     { images: ['unused'] },
     { cover: 'ipfs:superhero:images:bafy' + 'a'.repeat(55) },
@@ -43,6 +45,17 @@ describe('article documents', () => {
     expect(() => readDocument(files(overrides), network)).toThrow(
       NotFoundException,
     );
+  });
+
+  it('keeps only the fields of the format', () => {
+    const plain = readDocument(files({}), network).manifest;
+    const padded = readDocument(
+      files({ extra: [[]], body: { ...plain.body, extra: [[]] } }),
+      network,
+    );
+
+    expect(padded.manifest).toEqual(plain);
+    expect(plain).toEqual(JSON.parse(String(files({})['manifest.json'])));
   });
 
   it('rejects invalid UTF-8 even with a matching checksum', () => {

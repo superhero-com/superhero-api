@@ -200,7 +200,7 @@ d('articles on chain and IPFS (integration)', () => {
   });
 
   it('pins the document with its images and reads it back from chain + IPFS', async () => {
-    const body = `First paragraph of the story.\n\n![inline](${imageRef('b')}-preview)\n\nMore text.`;
+    const body = `First paragraph of the story.\n\n![inline](${imageRef('b')}-preview)\n\nMore text from a café.`;
     const { doc, id } = await publish(alice, ALICE, {
       title: '  My   first article ',
       body,
