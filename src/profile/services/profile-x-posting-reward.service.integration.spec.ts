@@ -1118,6 +1118,36 @@ d('ProfileXPostingRewardService (integration)', () => {
       expect(isPaid(await status())).toBe(true);
     });
 
+    it('that a crash cut short is not sent again, but every visit warns about it', async () => {
+      // Nothing can be saved after the claim, as when the process dies there.
+      const restore = await refuseWrites(
+        ds,
+        table,
+        'UPDATE',
+        `OLD.tx_hash LIKE '%in_progress%'`,
+      );
+      spend = async () => {
+        throw new Error('the process died');
+      };
+      await visit();
+      await restore();
+      spend = succeed;
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+
+      for (const visits of [1, 2]) {
+        wait(HOUR);
+        await visit();
+        const warnings = warn.mock.calls.filter(([message]) =>
+          /payout.* stuck in-progress/.test(message),
+        );
+        expect(warnings).toHaveLength(visits);
+        expect(warnings[0][0]).toContain(ANN);
+      }
+      expect(spends).toBe(1);
+      expect(sent).toEqual([]);
+      expect(isPaid(await status())).toBe(false);
+    });
+
     it('is sent once when the page is opened again meanwhile', async () => {
       let started: () => void;
       let finish: () => void;
