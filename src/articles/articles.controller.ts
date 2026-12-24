@@ -19,6 +19,7 @@ import {
   ApiOperation,
   ApiServiceUnavailableResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
 } from '@nestjs/swagger';
 import { RateLimitGuard } from '@/api-core/guards/rate-limit.guard';
 import { ProfileMediaAuth } from '@/profile-media/profile-media-auth.service';
@@ -86,6 +87,9 @@ export class ArticlesController {
   })
   @ApiConflictResponse({
     description: 'The `supersedes` article is not indexed yet; try again',
+  })
+  @ApiTooManyRequestsResponse({
+    description: 'The hourly or daily limit of documents is reached',
   })
   @ApiServiceUnavailableResponse({ description: 'IPFS storage unavailable' })
   async document(

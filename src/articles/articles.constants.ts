@@ -27,8 +27,11 @@ export const ARTICLE_READS_MAX = 4;
  */
 export const ARTICLE_READ_RETRY_FACTOR = 3;
 
-/** Documents one wallet may pin per hour. */
+/** Documents one wallet may pin per hour and per UTC day. */
 export const ARTICLE_DOCUMENTS_PER_HOUR = 30;
+export const ARTICLE_DOCUMENTS_PER_DAY = 40;
+/** Documents are never unpinned, so this bounds storage to 100 MB a UTC day. */
+export const ARTICLE_DOCUMENTS_PER_DAY_TOTAL = 1000;
 
 /** The on-chain post text: the title, then the excerpt. */
 export const articlePostContent = (title: string, excerpt: string) =>

@@ -234,7 +234,7 @@ test('post images stop at their own daily limit while avatars still upload', { s
   try {
     const first = await create('post', token).expect(201);
     const refused = await create('post', otherToken).expect(429);
-    assert.match(refused.body.message, /Too many image requests/);
+    assert.match(refused.body.message, /Too many requests/);
     const avatar = await create('avatar', otherToken).expect(201);
     await post(`/uploads/${first.body.id}/cancel`, {}).expect(201);
     await post(`/uploads/${avatar.body.id}/cancel`, {}, otherToken).expect(201);

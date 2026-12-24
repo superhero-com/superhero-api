@@ -5,7 +5,11 @@
  * against real profile image catalog rows.
  */
 import 'dotenv/config';
-import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { MemoryAccount } from '@aeternity/aepp-sdk';
@@ -79,6 +83,7 @@ d('articles on chain and IPFS (integration)', () => {
         // Minimal copies of the chain index and catalog tables these routes read.
         `CREATE TABLE posts (id varchar PRIMARY KEY, post_id varchar, sender_address varchar NOT NULL, content varchar NOT NULL, media json NOT NULL DEFAULT '[]', is_hidden boolean NOT NULL DEFAULT false, created_at timestamp NOT NULL DEFAULT now())`,
         `CREATE TABLE profile_cache (address varchar PRIMARY KEY, fullname varchar, username varchar, chain_name varchar, public_name varchar)`,
+        `CREATE TABLE profile_media_rates (scope text NOT NULL, key text NOT NULL, bucket bigint NOT NULL, count integer NOT NULL, expires_at timestamptz NOT NULL, PRIMARY KEY(scope,key,bucket))`,
         `CREATE TABLE profile_media_assets (scope text NOT NULL, cid varchar(100) NOT NULL, address varchar(100) NOT NULL, role text NOT NULL, ready boolean NOT NULL DEFAULT false, last_linked_at timestamptz, cleanup_requested_at timestamptz, deleted_at timestamptz, PRIMARY KEY(scope,cid))`,
       ],
     });
@@ -93,6 +98,12 @@ d('articles on chain and IPFS (integration)', () => {
       [SCOPE, img('a'), img('b'), ALICE, img('c'), BOB, img('d')],
     );
 
+    const media = { enabled: true, network: 'ae_uat', scope: SCOPE } as any;
+    const auth = new ProfileMediaAuth(ds as any, media);
+    auth.authenticate = async (header) => {
+      if (!header || !sessions[header]) throw new UnauthorizedException();
+      return sessions[header];
+    };
     const moduleRef = await Test.createTestingModule({
       controllers: [ArticlesController],
       providers: [
@@ -101,23 +112,8 @@ d('articles on chain and IPFS (integration)', () => {
         { provide: DataSource, useValue: ds },
         { provide: ArticleStorage, useValue: storage },
         { provide: ProfileMediaDatabase, useValue: ds },
-        {
-          provide: PROFILE_MEDIA_CONFIG,
-          useValue: { enabled: true, network: 'ae_uat', scope: SCOPE },
-        },
-        {
-          provide: ProfileMediaAuth,
-          useValue: {
-            authenticate: async (header?: string) => {
-              if (!header || !sessions[header])
-                throw new (
-                  await import('@nestjs/common')
-                ).UnauthorizedException();
-              return sessions[header];
-            },
-            rate: async () => undefined,
-          },
-        },
+        { provide: PROFILE_MEDIA_CONFIG, useValue: media },
+        { provide: ProfileMediaAuth, useValue: auth },
       ],
     })
       .overrideGuard(RateLimitGuard)
@@ -139,6 +135,8 @@ d('articles on chain and IPFS (integration)', () => {
     );
     await app.init();
   }, 60_000);
+
+  beforeEach(() => ds.query('DELETE FROM profile_media_rates'));
 
   afterAll(async () => {
     await app?.close();
@@ -518,6 +516,51 @@ d('articles on chain and IPFS (integration)', () => {
     } finally {
       await ds.query('DELETE FROM posts WHERE id = $1', [other]);
     }
+  });
+
+  describe('the limits on documents', () => {
+    const send = (token: string, fields: Record<string, unknown> = {}) =>
+      api()
+        .post('/api/articles/documents')
+        .set('Authorization', token)
+        .send({ title: 'T', body: 'x', ...fields });
+    const anHourPasses = () =>
+      ds.query(
+        `DELETE FROM profile_media_rates WHERE expires_at < now() + interval '2 hours'`,
+      );
+
+    it('let one wallet pin 30 an hour and 40 a day', async () => {
+      for (let n = 0; n < 30; n++) await send(alice).expect(200);
+      await send(alice).expect(429);
+      await anHourPasses();
+      for (let n = 0; n < 10; n++) await send(alice).expect(200);
+      const pins = jest.spyOn(storage, 'pin');
+
+      const refused = await send(alice).expect(429);
+
+      expect(refused.body.message).toBe('Too many requests. Try again later.');
+      expect(pins).not.toHaveBeenCalled();
+      pins.mockRestore();
+      // Had a refused document counted for all wallets, that count would be over 40.
+      const [{ highest }] = await ds.query(
+        'SELECT max(count) AS highest FROM profile_media_rates',
+      );
+      expect(highest).toBe(40);
+      await send(bob).expect(200);
+    });
+
+    it('let all wallets together pin 1000 a day, not counting refused ones', async () => {
+      for (const token of [alice, alice, bob]) await send(token).expect(200);
+      // Only the shared count is at 3 now.
+      await ds.query(
+        'UPDATE profile_media_rates SET count = 999 WHERE count = 3',
+      );
+
+      await send(bob, { cover: imageRef('a') }).expect(400);
+      await send(bob).expect(200);
+
+      for (const token of [alice, bob]) await send(token).expect(429);
+    });
   });
 
   describe('reading from IPFS', () => {
