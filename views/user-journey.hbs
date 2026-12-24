@@ -853,15 +853,22 @@
         ]));
       });
     }
-    function loadInsights(q, mine) {
+    var insightSeq = 0;
+    // Range the findings show or are loading. Their queries are heavy, so a refresh keeps them for 15 minutes.
+    var insightRange = null, insightAt = 0;
+    function loadInsights(q) {
+      var mine = ++insightSeq;
+      insightRange = q;
+      insightAt = Date.now();
       var list = document.getElementById('uj-fixes');
       list.setAttribute('aria-busy', 'true');
       getJson('/api/analytics/journey/insights?' + q).then(function (report) {
-        if (mine !== seq) return;
+        if (mine !== insightSeq) return;
         list.removeAttribute('aria-busy');
         renderInsights(report);
       }).catch(function (err) {
-        if (mine !== seq) return;
+        if (mine !== insightSeq) return;
+        insightRange = null;
         list.removeAttribute('aria-busy');
         list.textContent = '';
         list.appendChild(el('li', { class: 'uj-status error', text: err && err.message ? err.message : 'Could not load findings.' }));
@@ -947,13 +954,14 @@
       });
     }
     setInterval(tickUpdated, 1000);
-    // Detail sections refresh every 60 s while the range ends today.
+    // Detail sections refresh every 60 s while the range ends today, the findings every 15 minutes.
     var lastFull = Date.now();
     setInterval(function () {
       if (document.hidden || Date.now() - lastFull < 60000) return;
       if (range().end !== day(new Date())) return;
-      lastFull = Date.now();
-      load(true);
+      graphRange = null;
+      if (Date.now() - insightAt >= 15 * 60000) insightRange = null;
+      load();
     }, 5000);
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { clearTimeout(liveTimer); tickUpdated(); } else { pollLive(); }
@@ -961,15 +969,15 @@
     pollLive();
 
     var seq = 0;
-    // A range pick refetches the graph even for the same range; a funnel switch doesn't need it.
+    // A range pick refetches the graph and the findings even for the same range; a funnel switch doesn't need them.
     function load(rangeChosen) {
-      if (rangeChosen) graphRange = null;
+      if (rangeChosen) graphRange = insightRange = null;
       lastFull = Date.now();
       var mine = ++seq;
       var r = range();
       var q = 'start_date=' + encodeURIComponent(r.start) + '&end_date=' + encodeURIComponent(r.end);
       setStatus('Loading\u2026');
-      if (rangeChosen) loadInsights(q, mine);
+      if (insightRange !== q) loadInsights(q);
       Promise.all([
         getJson('/api/analytics/journey/funnel?funnel=' + encodeURIComponent(state.funnel) + '&' + q),
         getJson('/api/analytics/journey/pages?' + q),

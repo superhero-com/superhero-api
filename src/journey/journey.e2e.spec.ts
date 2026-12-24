@@ -1114,6 +1114,32 @@ describeWithDb('journey analytics (real DB + HTTP)', () => {
       );
     });
 
+    it('counts each view that opens another site, a new tab or both once', async () => {
+      const rows: [string, string, string, string][] = [];
+      for (let i = 0; i < 40; i++) {
+        // 15 views open only another site, 10 both, 5 only a new tab, 10 neither.
+        const events = ['page_view', 'page_engaged'];
+        if (i < 25) events.push('outbound_click');
+        if (i >= 15 && i < 30) events.push('new_tab_open');
+        events.forEach((event, second) =>
+          rows.push([
+            id(i),
+            event,
+            '/post/:slug',
+            new Date(Date.UTC(2026, 11, 1, 10, i, second)).toISOString(),
+          ]),
+        );
+      }
+      await insert(rows);
+
+      const { findings } = await queries.getInsights(
+        resolveJourneyRange('2026-12-01', '2026-12-15'),
+      );
+      expect(findings.find((f) => f.kind === 'leak')?.sentence).toBe(
+        'Post page: 30 of 40 views (75%) send people out: 25 to another site, 15 to a new tab.',
+      );
+    });
+
     it('says not enough data on a thin range', async () => {
       await insert([[A, 'page_view', '/', '2026-12-10T10:00:00Z']]);
       const report = await queries.getInsights(

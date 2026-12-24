@@ -15,6 +15,8 @@ import { articleEditMarker, articleReference } from './article-reference';
 import { ArticleStorage, sha256 } from './article-storage.service';
 import {
   ARTICLE_BODY_MAX_BYTES,
+  ARTICLE_DOCUMENTS_PER_DAY,
+  ARTICLE_DOCUMENTS_PER_DAY_TOTAL,
   ARTICLE_DOCUMENTS_PER_HOUR,
   articlePostContent,
 } from './articles.constants';
@@ -62,7 +64,18 @@ export class ArticleDocuments {
       ARTICLE_DOCUMENTS_PER_HOUR,
       3600,
     );
+    await this.auth.rate(
+      `article-documents:daily:${owner}`,
+      ARTICLE_DOCUMENTS_PER_DAY,
+      86400,
+    );
     if (cids.length) await this.checkImages(owner, cids);
+    // Last, so that a refused request uses up nothing the others share.
+    await this.auth.rate(
+      'article-documents:global',
+      ARTICLE_DOCUMENTS_PER_DAY_TOTAL,
+      86400,
+    );
 
     const markdown = Buffer.from(body, 'utf8');
     const manifest = buildManifest({

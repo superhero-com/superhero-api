@@ -331,5 +331,16 @@ d('PairHistoryService (integration)', () => {
         [at(0).toDate(), '500'],
       ]);
     });
+
+    it('looks past dust for the latest 4 prices when the period has none', async () => {
+      const start = twoDaysAgo();
+      const at = (hour: number) => start.clone().hour(hour);
+      for (const hour of [1, 2, 3, 4, 5]) await trade(at(hour), `${hour}00`);
+      for (const hour of [6, 7, 8, 9]) await trade(at(hour), '100000000000000');
+
+      expect(await preview('1d')).toEqual(
+        [5, 4, 3, 2].map((hour) => [at(hour).toDate(), `${hour}00`]),
+      );
+    });
   });
 });

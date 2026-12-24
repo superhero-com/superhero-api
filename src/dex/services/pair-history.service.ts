@@ -547,8 +547,8 @@ export class PairHistoryService {
       pair.token0?.decimals,
       pair.token1?.decimals,
     );
-    // Applied in SQL: a dust trade that ends a bucket would otherwise hide the
-    // real trades before it.
+    // Applied in SQL: a dust trade that ends a bucket, or the latest 4 trades,
+    // would otherwise hide the real trades before it.
     const rawBound = new BigNumber(MAX_SANE_PRICE).dividedBy(ratio1Scale);
 
     const queryRunner = this.dataSource.createQueryRunner();
@@ -602,10 +602,11 @@ export class PairHistoryService {
             FROM pair_transactions
             WHERE pair_address = $1
               AND ratio1 != 'NaN'
+              AND ABS(CAST(ratio1 AS decimal)) < CAST($2 AS decimal)
             ORDER BY created_at DESC
             LIMIT 4
           `,
-          [pair.address],
+          [pair.address, rawBound.toFixed()],
         );
       }
 

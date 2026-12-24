@@ -64,8 +64,21 @@ describe('article references', () => {
     ]);
   });
 
-  it('scans a full-size body of unclosed images in linear time', () => {
-    const body = '![a]('.repeat(20_000);
+  it('finds an image source between spaces and line breaks', () => {
+    const { cids, invalid } = markdownImages(
+      `![a]( \n ${image('a')} \n "title" \n )![b](  <${image('b')}>  )![c](  https://x.example/c.png  )`,
+    );
+    expect(cids).toEqual([cid('a'), cid('b')]);
+    expect(invalid).toEqual(['https://x.example/c.png']);
+  });
+
+  it.each([
+    ['unclosed images', '![a]('.repeat(20_000)],
+    ['spaces before a broken source', `![](${' '.repeat(99_000)}x`],
+    ['line breaks before a broken source', `![](${'\n'.repeat(99_000)}x`],
+    ['spaces after a source', `![](x${' '.repeat(99_000)}x`],
+    ['spaces after a title', `![](x "t"${' '.repeat(99_000)}x`],
+  ])('scans a full-size body of %s in linear time', (_name, body) => {
     const started = performance.now();
     markdownImages(body);
     expect(performance.now() - started).toBeLessThan(1000);

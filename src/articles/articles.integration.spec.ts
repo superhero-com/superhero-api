@@ -5,7 +5,11 @@
  * against real profile image catalog rows.
  */
 import 'dotenv/config';
-import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { MemoryAccount } from '@aeternity/aepp-sdk';
@@ -79,6 +83,7 @@ d('articles on chain and IPFS (integration)', () => {
         // Minimal copies of the chain index and catalog tables these routes read.
         `CREATE TABLE posts (id varchar PRIMARY KEY, post_id varchar, sender_address varchar NOT NULL, content varchar NOT NULL, media json NOT NULL DEFAULT '[]', is_hidden boolean NOT NULL DEFAULT false, created_at timestamp NOT NULL DEFAULT now())`,
         `CREATE TABLE profile_cache (address varchar PRIMARY KEY, fullname varchar, username varchar, chain_name varchar, public_name varchar)`,
+        `CREATE TABLE profile_media_rates (scope text NOT NULL, key text NOT NULL, bucket bigint NOT NULL, count integer NOT NULL, expires_at timestamptz NOT NULL, PRIMARY KEY(scope,key,bucket))`,
         `CREATE TABLE profile_media_assets (scope text NOT NULL, cid varchar(100) NOT NULL, address varchar(100) NOT NULL, role text NOT NULL, ready boolean NOT NULL DEFAULT false, last_linked_at timestamptz, cleanup_requested_at timestamptz, deleted_at timestamptz, PRIMARY KEY(scope,cid))`,
       ],
     });
@@ -93,6 +98,12 @@ d('articles on chain and IPFS (integration)', () => {
       [SCOPE, img('a'), img('b'), ALICE, img('c'), BOB, img('d')],
     );
 
+    const media = { enabled: true, network: 'ae_uat', scope: SCOPE } as any;
+    const auth = new ProfileMediaAuth(ds as any, media);
+    auth.authenticate = async (header) => {
+      if (!header || !sessions[header]) throw new UnauthorizedException();
+      return sessions[header];
+    };
     const moduleRef = await Test.createTestingModule({
       controllers: [ArticlesController],
       providers: [
@@ -101,23 +112,8 @@ d('articles on chain and IPFS (integration)', () => {
         { provide: DataSource, useValue: ds },
         { provide: ArticleStorage, useValue: storage },
         { provide: ProfileMediaDatabase, useValue: ds },
-        {
-          provide: PROFILE_MEDIA_CONFIG,
-          useValue: { enabled: true, network: 'ae_uat', scope: SCOPE },
-        },
-        {
-          provide: ProfileMediaAuth,
-          useValue: {
-            authenticate: async (header?: string) => {
-              if (!header || !sessions[header])
-                throw new (
-                  await import('@nestjs/common')
-                ).UnauthorizedException();
-              return sessions[header];
-            },
-            rate: async () => undefined,
-          },
-        },
+        { provide: PROFILE_MEDIA_CONFIG, useValue: media },
+        { provide: ProfileMediaAuth, useValue: auth },
       ],
     })
       .overrideGuard(RateLimitGuard)
@@ -139,6 +135,8 @@ d('articles on chain and IPFS (integration)', () => {
     );
     await app.init();
   }, 60_000);
+
+  beforeEach(() => ds.query('DELETE FROM profile_media_rates'));
 
   afterAll(async () => {
     await app?.close();
@@ -518,5 +516,151 @@ d('articles on chain and IPFS (integration)', () => {
     } finally {
       await ds.query('DELETE FROM posts WHERE id = $1', [other]);
     }
+  });
+
+  describe('the limits on documents', () => {
+    const send = (token: string, fields: Record<string, unknown> = {}) =>
+      api()
+        .post('/api/articles/documents')
+        .set('Authorization', token)
+        .send({ title: 'T', body: 'x', ...fields });
+    const anHourPasses = () =>
+      ds.query(
+        `DELETE FROM profile_media_rates WHERE expires_at < now() + interval '2 hours'`,
+      );
+
+    it('let one wallet pin 30 an hour and 40 a day', async () => {
+      for (let n = 0; n < 30; n++) await send(alice).expect(200);
+      await send(alice).expect(429);
+      await anHourPasses();
+      for (let n = 0; n < 10; n++) await send(alice).expect(200);
+      const pins = jest.spyOn(storage, 'pin');
+
+      const refused = await send(alice).expect(429);
+
+      expect(refused.body.message).toBe('Too many requests. Try again later.');
+      expect(pins).not.toHaveBeenCalled();
+      pins.mockRestore();
+      // Had a refused document counted for all wallets, that count would be over 40.
+      const [{ highest }] = await ds.query(
+        'SELECT max(count) AS highest FROM profile_media_rates',
+      );
+      expect(highest).toBe(40);
+      await send(bob).expect(200);
+    });
+
+    it('let all wallets together pin 1000 a day, not counting refused ones', async () => {
+      for (const token of [alice, alice, bob]) await send(token).expect(200);
+      // Only the shared count is at 3 now.
+      await ds.query(
+        'UPDATE profile_media_rates SET count = 999 WHERE count = 3',
+      );
+
+      await send(bob, { cover: imageRef('a') }).expect(400);
+      await send(bob).expect(200);
+
+      for (const token of [alice, bob]) await send(token).expect(429);
+    });
+  });
+
+  describe('reading from IPFS', () => {
+    const read = (id: string) =>
+      api()
+        .get(`/api/articles/${id}`)
+        .then(({ status }) => status);
+    const publishMany = async (count: number) => {
+      const ids: string[] = [];
+      for (let n = 0; n < count; n++) {
+        const title = `Read ${postNumber}`;
+        ids.push((await publish(alice, ALICE, { title, body: title })).id);
+      }
+      return ids;
+    };
+    let reads: jest.SpyInstance;
+    let answer: () => void;
+
+    beforeEach(() => {
+      reads = jest.spyOn(storage, 'read');
+    });
+    afterEach(() => {
+      // Reads a failed test left open would keep the app from closing.
+      answer?.();
+      jest.restoreAllMocks();
+    });
+
+    it('loads four articles at once and refuses the next until one is done', async () => {
+      const [opened, next, ...slow] = await publishMany(6);
+      expect(await read(opened)).toBe(200);
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      reads.mockClear().mockImplementation(async (cid: string) => {
+        await answered;
+        return MemoryStorage.prototype.read.call(storage, cid);
+      });
+
+      const loading = slow.map(read);
+      const deadline = Date.now() + 2_000;
+      while (reads.mock.calls.length < slow.length && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(reads).toHaveBeenCalledTimes(slow.length);
+      const joined = read(slow[0]);
+      expect(await read(next)).toBe(503);
+      expect(await read(opened)).toBe(200);
+      answer();
+
+      expect(await Promise.all([...loading, joined])).toEqual(
+        Array(5).fill(200),
+      );
+      expect(await read(next)).toBe(200);
+      expect(reads).toHaveBeenCalledTimes(5);
+    });
+
+    it('asks for a document that hung for 20 seconds again after a minute', async () => {
+      const [other, ...hung] = await publishMany(5);
+      let now = Date.now();
+      jest.spyOn(Date, 'now').mockImplementation(() => now);
+      reads.mockImplementation(async () => {
+        now += 20_000;
+        throw new ServiceUnavailableException();
+      });
+      for (const id of hung) expect(await read(id)).toBe(503);
+      reads.mockRestore();
+      reads = jest.spyOn(storage, 'read');
+
+      // Failed reads leave room for others.
+      expect(await read(other)).toBe(200);
+      now += 59_999;
+      expect(await read(hung[3])).toBe(503);
+      expect(reads).toHaveBeenCalledTimes(1);
+      now += 1;
+      expect(await read(hung[3])).toBe(200);
+    });
+
+    it('asks for a document that failed at once again at once', async () => {
+      const [failing] = await publishMany(1);
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+      reads.mockRejectedValueOnce(new ServiceUnavailableException());
+
+      expect(await read(failing)).toBe(503);
+      expect(await read(failing)).toBe(200);
+    });
+
+    it('keeps a good article in memory while 200 others fail', async () => {
+      const [good] = await publishMany(1);
+      expect(await read(good)).toBe(200);
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+      reads.mockRejectedValue(new ServiceUnavailableException());
+
+      for (let n = 0; n < 200; n++) {
+        const cid = await documentCid([
+          { name: 'article.md', data: Buffer.from(`Dead ${n}`) },
+        ]);
+        const reference = `ipfs:superhero:articles:${cid}`;
+        expect(await read(await chainPost(ALICE, 'Dead', [reference]))).toBe(
+          503,
+        );
+      }
+
+      expect(await read(good)).toBe(200);
+    }, 30_000);
   });
 });

@@ -26,6 +26,7 @@ function page(
     idleViews: 0,
     outboundViews: 0,
     newTabViews: 0,
+    leakViews: 0,
     exitSplit: { bounced: 0, engaged: 0, external: 0, newTab: 0, unknown: 0 },
     ...partial,
   };
@@ -60,6 +61,7 @@ describe('buildInsights', () => {
           knownViews: 29,
           idleViews: 29,
           outboundViews: 20,
+          leakViews: 20,
         }),
       ],
     };
@@ -98,6 +100,7 @@ describe('buildInsights', () => {
           idleViews: 490,
           outboundViews: 30,
           newTabViews: 19,
+          leakViews: 49,
         }),
       ],
     };
@@ -119,6 +122,7 @@ describe('buildInsights', () => {
         idleViews: 700 - i * 100,
         outboundViews: 100 - i * 10,
         newTabViews: 0,
+        leakViews: 100 - i * 10,
         exitSplit: {
           bounced: 600 - i * 100,
           engaged: 0,
@@ -246,6 +250,29 @@ describe('buildInsights', () => {
     expect(finding.action).toBe('Check which outside links pull people away.');
   });
 
+  it('counts a view that leaves both ways once, in this period and the one before', () => {
+    const leaving = (leakViews: number): InsightInput => ({
+      funnels: [],
+      pages: [
+        page('/post/:slug', {
+          knownViews: 100,
+          outboundViews: 30,
+          newTabViews: 20,
+          leakViews,
+        }),
+      ],
+    });
+    const [finding] = buildInsights(leaving(40), leaving(30), 7).findings;
+    expect(finding).toMatchObject({
+      kind: 'leak',
+      affected: 40,
+      pct: 40,
+      sentence:
+        'Post page: 40 of 100 views (40%) send people out: 30 to another site, 20 to a new tab.',
+      change: { previousPct: 30, deltaPts: 10 },
+    });
+  });
+
   it('compares each finding with the previous period of equal length', () => {
     const current: InsightInput = {
       funnels: [],
@@ -320,6 +347,7 @@ describe('insight helpers', () => {
         idle_views: 3,
         outbound_views: 1,
         new_tab_views: 0,
+        leak_views: 1,
         exits_bounced: 1,
         exits_engaged: 1,
       }),
@@ -330,6 +358,7 @@ describe('insight helpers', () => {
         knownViews: 4,
         idleViews: 3,
         outboundViews: 1,
+        leakViews: 1,
         exitSplit: {
           bounced: 1,
           engaged: 1,

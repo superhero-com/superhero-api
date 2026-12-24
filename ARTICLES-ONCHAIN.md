@@ -47,7 +47,7 @@ An article is an IPFS document plus a Tipping post that carries its reference. T
    }
    ```
 
-   `media` holds only the entries that apply (cover and `article-edit:` are optional). `503` means the media host is unavailable: keep the draft and retry later.
+   `media` holds only the entries that apply (cover and `article-edit:` are optional). `503` means the media host is unavailable and `429` that a limit is reached (see [Storage](#storage)): keep the draft and retry later.
 
 5. Send the post from the writer's wallet: Tipping v3 `post_without_tip(content, media)` with exactly the returned `content` and `media`. The post id it returns is the article id (`/articles/<n>_v3`).
 
@@ -69,7 +69,7 @@ Delete/hide: the post and the document are permanent. Moderation hides the post 
 
   `title`/`excerpt` come from the post text, `cover` from the post media; an edit replaces them.
 
-- `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown, hidden or inconsistent documents (including a different network, owner, title, cover or edit target) and `503` if IPFS is unavailable.
+- `GET /api/articles/:id` returns the list fields plus `body`, `language`, `images` and `manifest`, read from IPFS through the media host and verified against the CID. `:id` may be the article id or any of its edit post ids. `404` for unknown, hidden or inconsistent documents (including a different network, owner, title, cover or edit target) and `503` if IPFS is unavailable or too many articles are loading. After a failed read the API waits 3 times as long as the read took before it asks IPFS for that document again, so a read that failed at once can be retried at once and one that hung for 20 seconds after a minute.
 - `GET /api/articles/:id/summary` returns only the list fields, from the posts index. Use it where waiting for IPFS is not acceptable, such as link previews.
 - `GET /api/articles/config` returns `{"enabled":bool,"network":"…","references":{"article":"ipfs:superhero:articles:","image":"ipfs:superhero:images:"},"maxBodyBytes":100000,"maxImages":20}`. When `enabled` is false, keep drafts local and do not publish.
 
@@ -92,17 +92,21 @@ The feed indexer now keeps `ipfs:superhero:articles:<cid>` and `article-edit:<n>
 - The writer signs and pays a normal post fee. The Shorts contract only accepts operator-signed `publish` calls for video records, and a new Articles contract would need a mainnet deploy, a new indexer and sponsorship.
 - Later audio or music items fit the same way: a new `ipfs:superhero:<kind>:<cid>` media entry on a post.
 
-## Storage on develop today (open)
+## Storage
 
 The API pins and reads documents in one of two ways; with neither, `config.enabled` is `false`, `POST /documents` answers `503` and `GET /:id` answers `503` (lists still work). The API boots either way; no new required env var.
 
-1. **Media host (default, no new secret).** Over the signed Shorts service connection already configured on develop (`SHORTS_SERVICE_URL`/`SECRET`/`ENVIRONMENT`), `POST /internal/media/articles/v1` with `version: 1`, `network`, `storageContract`, `operation`:
+1. **Media host (default, no new secret; used on develop).** Over the signed Shorts service connection (`SHORTS_SERVICE_URL`/`SECRET`/`ENVIRONMENT`), `POST /internal/media/articles/v1` with `version: 1`, `network`, `storageContract`, `operation`. Every reply carries `version: 1` too:
    - `health` → `{ready:true}`
-   - `pin` `{cid, owner, files:[{name:"article.md",bytes,data:<base64>},{name:"manifest.json",bytes,data:<base64>}]}`: add with the Shorts import options, check the root equals `cid`, pin, record the owner → `{cid, verified:true}`
+   - `pin` `{owner, files:[{name:"article.md",bytes,sha256,data:<base64>},{name:"manifest.json",bytes,sha256,data:<base64>}]}`: add with the Shorts import options, pin, record the owner → `{cid, verified:true}`
    - `read` `{cid}` → `{files:[{name,data:<base64>}…]}` (both files, ≤ 128 KiB total)
 
-   The media host does not have this route yet (it only takes image and video jobs), so this needs a change in the private media host before articles publish on develop.
+   An environment can use it once its media host has this route and the API has these variables and a storage contract (`PROFILE_MEDIA_STORAGE_CONTRACT`, or `PROFILE_MEDIA_CONTRACT` when that is empty).
 
-2. **Direct Kubo RPC (`ARTICLES_IPFS_API` + `ARTICLES_IPFS_TOKEN`).** The API adds and pins the two files itself. Works as soon as both are set, but it is a new secret, and the deploy workflow deliberately keeps IPFS credentials off the API host, so it is a fallback, not the default.
+2. **Direct Kubo RPC (`ARTICLES_IPFS_API` + `ARTICLES_IPFS_TOKEN`).** The API adds and pins the two files itself. It needs its own secret, and the deploy workflow deliberately keeps IPFS credentials off the API host, so it is a fallback, not the default.
 
-Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match.
+Either way the API recomputes the CID from the bytes and refuses a pin reply or a read that does not match. It reads at most 4 documents at once, because reads share the media host's connections with image and video uploads.
+
+Publishing also needs profile images to be on, because writers sign in and upload their images through them: `PROFILE_MEDIA_ENABLED=true`, `PROFILE_MEDIA_CONTRACT` and `PROFILE_MEDIA_PROVIDER_KEY` (see [profile media](src/profile-media/README.md)). Without them `POST /documents` answers `503`. `config.enabled` shows whether an environment can publish.
+
+Documents are never unpinned, so new ones are limited: 30 an hour and 40 a UTC day per wallet, 1,000 a UTC day for all wallets together.

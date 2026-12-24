@@ -35,7 +35,7 @@ export class ProfileMediaAuth {
     if (!rows.length)
       throw new HttpException(
         {
-          message: 'Too many image requests. Try again later.',
+          message: 'Too many requests. Try again later.',
           retryAfter: seconds,
         },
         429,

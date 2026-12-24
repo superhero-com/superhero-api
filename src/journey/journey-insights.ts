@@ -24,6 +24,8 @@ export type InsightPageRow = {
   outboundViews: number;
   /** Known views with an app page opened in a new tab. */
   newTabViews: number;
+  /** Known views with either; one that did both counts once. */
+  leakViews: number;
   exitSplit: {
     bounced: number;
     engaged: number;
@@ -360,15 +362,14 @@ function pageCandidates(
           previousPct: null,
         });
       }
-      const leaks = row.outboundViews + row.newTabViews;
-      const leakPct = rate(leaks, row.knownViews);
+      const leakPct = rate(row.leakViews, row.knownViews);
       if (leakPct >= INSIGHT_FLOORS.leakPct) {
         leak.push({
           kind: 'leak',
           page: row.page,
           subject: pageLabel(row.page),
           topic: name,
-          sentence: `${name}: ${nf.format(leaks)} of ${nf.format(row.knownViews)} views (${leakPct}%) ${
+          sentence: `${name}: ${nf.format(row.leakViews)} of ${nf.format(row.knownViews)} views (${leakPct}%) ${
             !row.newTabViews
               ? 'leave for another site.'
               : !row.outboundViews
@@ -379,7 +380,7 @@ function pageCandidates(
             row.outboundViews >= row.newTabViews
               ? 'Keep the action in the app, or open outside links in a new tab.'
               : 'Check which links open in a new tab; make the main one stay.',
-          affected: leaks,
+          affected: row.leakViews,
           base: row.knownViews,
           pct: leakPct,
           previousPct: null,
@@ -404,7 +405,7 @@ function previousPagePct(
   if (row.knownViews < minSample) return null;
   return kind === 'idle'
     ? rate(row.idleViews, row.knownViews)
-    : rate(row.outboundViews + row.newTabViews, row.knownViews);
+    : rate(row.leakViews, row.knownViews);
 }
 
 const byAffected = (a: Candidate, b: Candidate) =>
@@ -532,6 +533,7 @@ export const INSIGHT_PAGES_SQL = `
     COUNT(*) FILTER (WHERE known AND NOT acted)::int AS idle_views,
     COUNT(*) FILTER (WHERE known AND external)::int AS outbound_views,
     COUNT(*) FILTER (WHERE known AND new_tab)::int AS new_tab_views,
+    COUNT(*) FILTER (WHERE known AND (external OR new_tab))::int AS leak_views,
     COUNT(*) FILTER (WHERE exit AND NOT known)::int AS exits_unknown,
     COUNT(*) FILTER (WHERE exit AND known AND external)::int AS exits_external,
     COUNT(*) FILTER (WHERE exit AND known AND NOT external AND new_tab)::int AS exits_new_tab,
@@ -555,6 +557,7 @@ export function toInsightPageRow(row: Record<string, unknown>): InsightPageRow {
     idleViews: n('idle_views'),
     outboundViews: n('outbound_views'),
     newTabViews: n('new_tab_views'),
+    leakViews: n('leak_views'),
     exitSplit: {
       bounced: n('exits_bounced'),
       engaged: n('exits_engaged'),
