@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
+import { ImageNotCleared } from './image-screening';
 import { ProfileMediaAuth } from './profile-media-auth.service';
 import { ProfileMediaAssets } from './profile-media-assets.service';
 import { ProfileMediaDatabase } from './profile-media-database.service';
@@ -11,6 +12,7 @@ import { ProfileMediaUploads } from './profile-media-uploads.service';
 export class ProfileMediaCoordinator implements OnModuleDestroy {
   private current?: Promise<void>;
   private stopping = false;
+  private screening?: Promise<void>;
   constructor(
     private readonly db: ProfileMediaDatabase,
     private readonly auth: ProfileMediaAuth,
@@ -29,6 +31,26 @@ export class ProfileMediaCoordinator implements OnModuleDestroy {
       });
     await this.current;
   }
+  @Cron('*/5 * * * * *')
+  async screenExisting() {
+    if (
+      this.stopping ||
+      this.screening ||
+      this.current ||
+      !this.uploads.config.enabled
+    )
+      return;
+    this.screening = this.assets
+      .screenNext()
+      .catch(() => {
+        Logger.warn('Image screening deferred', ProfileMediaCoordinator.name);
+      })
+      .finally(() => {
+        this.screening = undefined;
+      });
+    await this.screening;
+  }
+
   async process() {
     const scope = this.uploads.config.scope;
     const [pending] = await this.db.query(
@@ -73,9 +95,11 @@ export class ProfileMediaCoordinator implements OnModuleDestroy {
             job.id,
             lease,
             invalid || job.attempts >= 3 ? 'failed' : 'queued',
-            invalid
-              ? 'Choose a valid still JPEG, PNG or WebP image up to 24 megapixels.'
-              : 'Image processing is unavailable. Please try again later.',
+            error instanceof ImageNotCleared
+              ? error.message
+              : invalid
+                ? 'Choose a valid still JPEG, PNG or WebP image up to 24 megapixels.'
+                : 'Image processing is unavailable. Please try again later.',
           ],
         );
       }
@@ -85,6 +109,6 @@ export class ProfileMediaCoordinator implements OnModuleDestroy {
   }
   async onModuleDestroy() {
     this.stopping = true;
-    await this.current;
+    await Promise.all([this.current, this.screening]);
   }
 }

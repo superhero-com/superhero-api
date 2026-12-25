@@ -241,10 +241,9 @@ export class ShortsController {
       days,
     );
   }
-  @Get('shared/:id') shared(
-    @Param('id') id: string,
-    @Query('address') address = '',
-  ) {
+  @Get('shared/:id')
+  @Header('Cache-Control', 'no-store')
+  shared(@Param('id') id: string, @Query('address') address = '') {
     return this.shorts.shared(id, address);
   }
   @Get('performance')

@@ -13,6 +13,11 @@ import {
   imageCid,
   MediaRole,
 } from './profile-media.config';
+import {
+  IMAGE_POLICY,
+  ImageNotCleared,
+  screeningStatus,
+} from './image-screening';
 
 interface ImageFile {
   name: string;
@@ -65,7 +70,8 @@ export class ProfileMediaRemote {
   }
   private async probe() {
     try {
-      return (await this.request('health', {}, 5000)).ready === true;
+      const health = await this.request('health', {}, 5000);
+      return health.ready === true && health.imagePolicy === IMAGE_POLICY;
     } catch {
       return false;
     }
@@ -80,11 +86,12 @@ export class ProfileMediaRemote {
         return part.object;
       },
     );
-    const { cid, files, ticket } = await this.request(
+    const { cid, files, ticket, screening } = await this.request(
       'prepare',
       { job: { id, address, role, bytes, sha256, parts } },
       110000,
     );
+    if (screeningStatus(screening) !== 'no_flags') throw new ImageNotCleared();
     if (
       !imageCid(cid) ||
       !digest(ticket) ||
@@ -111,8 +118,21 @@ export class ProfileMediaRemote {
     const result = await this.request('pin', { cid, ticket }, 100000);
     if (result.cid !== cid || result.verified !== true) throw invalid();
   }
+  async screen(cid: string, files: ImageFile[]) {
+    const image = files.find((file) => file.name === 'image.webp');
+    const thumb = files.find((file) => file.name === 'thumb.webp');
+    if (!image || !thumb) throw invalid();
+    const result = await this.request('screen', { cid, image, thumb }, 95000);
+    if (result.cid !== cid) throw invalid();
+    return screeningStatus(result.screening);
+  }
+
   async location(cid: string, file: ImageFile) {
-    const { ticket, keyId } = await this.request('delivery', { cid, file });
+    const { ticket, keyId } = await this.request('delivery', {
+      cid,
+      file,
+      clearedPolicy: IMAGE_POLICY,
+    });
     if (
       !digest(ticket) ||
       typeof keyId !== 'string' ||

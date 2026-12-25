@@ -1,6 +1,7 @@
 const {
   ProfileMedia,
   PostImages,
+  ProfileAndPostMediaScreening,
   ProfileMediaCleanup: CleanupMigration,
 } = require('../shorts/testing/schema-migrations.cjs');
 const { test, before, after } = require('node:test');
@@ -31,7 +32,8 @@ before(async () => {
   const runner = db.createQueryRunner(); await runner.connect();
   await new ProfileMedia().up(runner);
   await new CleanupMigration().up(runner);
-  await new PostImages().up(runner); await runner.release();
+  await new PostImages().up(runner);
+  await new ProfileAndPostMediaScreening().up(runner); await runner.release();
 });
 after(async () => { if (db) { await db.query(`DROP SCHEMA ${schema} CASCADE`); await db.destroy(); } });
 const row = async c => (await db.query('SELECT * FROM profile_media_assets WHERE scope=$1 AND cid=$2', [config.scope, c]))[0];
@@ -93,8 +95,8 @@ test('a claim committed while retention waits for the asset lock prevents deleti
 
 test('a cached profile read cannot erase a replacement marker', { skip: !url }, async () => {
   const address = AccountMemory.generate().address, c = cid('q');
-  await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,last_linked_at,replaced_at)
-    VALUES($1,$2,$3,'avatar','[]',100,true,now(),now())`, [config.scope,c,address]);
+  await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,last_linked_at,replaced_at,screen_policy,screen_status)
+    VALUES($1,$2,$3,'avatar','[]',100,true,now(),now(),'still-image-v1','no_flags')`, [config.scope,c,address]);
   const service = new ProfileMediaService(db, {}, { links: async () => ({avatar:c}) }, config);
   assert.equal((await service.images(address)).avatar_cid,c);
   assert.ok((await row(c)).replaced_at, 'only an uncached retention check may clear the marker');
@@ -109,6 +111,7 @@ test('reading a profile records the first link of an image and writes nothing af
   const read = () => new ProfileMediaService(counted, {}, { links: async () => ({avatar:c}) }, config).images(address);
 
   const first = await read();
+  assert.equal(first.avatar_cid,null,'linked but unscreened images stay hidden');
   const { last_linked_at } = await row(c);
   assert.ok(last_linked_at);
   assert.deepEqual(await read(), first);
@@ -173,8 +176,8 @@ test('unused post drafts expire, retained images survive and a partially valid b
   const scope={...config,scope:'post-cleanup',publicUrl:'https://images.example/profile-images'};
   const posts=new PostMediaService(db,scope);
   for (const letter of ['a','b','c','d']) {
-    await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,created_at)
-      VALUES($1,$2,'ak_owner','post','[]',100,true,now()-interval '2 days')`,[scope.scope,cid(letter)]);
+    await db.query(`INSERT INTO profile_media_assets(scope,cid,address,role,files,bytes,ready,created_at,screen_policy,screen_status)
+      VALUES($1,$2,'ak_owner','post','[]',100,true,now()-interval '2 days','still-image-v1','no_flags')`,[scope.scope,cid(letter)]);
   }
   await assert.rejects(posts.retain('ak_owner',[cid('a'),cid('z')]));
   assert.equal((await db.query('SELECT last_linked_at FROM profile_media_assets WHERE scope=$1 AND cid=$2',[scope.scope,cid('a')]))[0].last_linked_at,null);

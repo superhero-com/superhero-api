@@ -69,7 +69,16 @@ export class InvitationsController {
     }
     const query = this.invitationRepository.createQueryBuilder('invitation');
     if (orderBy) {
-      query.orderBy(`invitation.${orderBy}`, orderDirection);
+      query
+        .orderBy(
+          // Stored as text, which would put 9 above 100.
+          orderBy === 'amount'
+            ? `COALESCE(NULLIF(invitation.amount, ''), '0')::numeric`
+            : `invitation.${orderBy}`,
+          orderDirection,
+        )
+        // One transaction creates many with the same amount and time.
+        .addOrderBy('invitation.id', orderDirection);
     }
     if (inviter) {
       query.andWhere('invitation.sender_address = :inviter', { inviter });

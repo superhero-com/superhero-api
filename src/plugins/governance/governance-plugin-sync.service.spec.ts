@@ -1,4 +1,4 @@
-import { fetchJson } from '@/utils/common';
+import { fetchJson, serializeBigInts } from '@/utils/common';
 import { GovernancePluginSyncService } from './governance-plugin-sync.service';
 import { GovernancePollRegistry } from './services/governance-poll-registry.service';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
@@ -181,6 +181,30 @@ function buildMiddlewareVoteTx(
     },
   };
 }
+
+describe('GovernancePluginSyncService.decodeLogs', () => {
+  // Testnet has registries of others, with the same functions and events.
+  it.each(['add_poll', 'delegate', 'revoke_delegation'])(
+    'reads a stored %s only on the configured registry',
+    async (fn) => {
+      const { service } = buildService();
+      const events = [{ name: 'Event', args: [] }];
+      jest
+        .spyOn(service as any, 'getContract')
+        .mockResolvedValue({ $decodeEvents: () => events });
+      const call = (contract_id: string) =>
+        service.decodeLogs({
+          function: fn,
+          contract_id,
+          raw: { log: [] },
+        } as Tx);
+      jest.mocked(serializeBigInts).mockImplementation((value) => value);
+
+      expect(await call('ct_customRegistry')).toBe(events);
+      expect(await call('ct_otherRegistry')).toBeNull();
+    },
+  );
+});
 
 describe('GovernancePluginSyncService.decodeData(add_poll)', () => {
   beforeEach(() => {

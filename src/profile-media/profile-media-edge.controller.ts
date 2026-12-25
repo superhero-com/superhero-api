@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Param,
   Res,
   ServiceUnavailableException,
@@ -27,13 +28,20 @@ export class ProfileMediaEdgeController {
       throw new ServiceUnavailableException('Image worker unavailable');
     return { ready: true };
   }
+  @Get('images/:cid/status')
+  @Header('Cache-Control', 'no-store')
+  visibility(@Param('cid') cid: string) {
+    return this.assets.visibility(cid);
+  }
+
   @Get('images/:cid/:file')
   async image(
     @Param('cid') cid: string,
     @Param('file') file: string,
     @Res() response: Response,
   ) {
+    response.set('Cache-Control', 'no-store');
     const location = await this.assets.image(cid, file);
-    response.set('Cache-Control', 'no-store').redirect(302, location);
+    response.redirect(302, location);
   }
 }

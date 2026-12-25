@@ -8,15 +8,15 @@ export class DailyTradeVolumeQueryDto {
     required: false,
   })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   start_date?: string;
 
   @ApiProperty({
-    description: 'End date for the query (YYYY-MM-DD)',
+    description: 'Last day of the query (YYYY-MM-DD), included whole',
     required: false,
   })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   end_date?: string;
 
   @ApiProperty({
@@ -63,15 +63,15 @@ export class DailyUniqueActiveUsersQueryDto {
     required: false,
   })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   start_date?: string;
 
   @ApiProperty({
-    description: 'End date for the query (YYYY-MM-DD)',
+    description: 'Last day of the query (YYYY-MM-DD), included whole',
     required: false,
   })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   end_date?: string;
 
   @ApiProperty({

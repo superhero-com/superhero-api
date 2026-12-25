@@ -1,6 +1,7 @@
 const {
   ProfileMedia,
   PostImages,
+  ProfileAndPostMediaScreening,
   ProfileMediaCleanup,
 } = require('../shorts/testing/schema-migrations.cjs');
 const { before, after, test } = require('node:test');
@@ -56,7 +57,7 @@ const storage = new ProfileMediaRemote(config,{
     assert.equal(target,'/internal/media/profile-images/v1');
     assert.equal(body.storageContract,config.contract);
     const ticket='b'.repeat(64);
-    if(body.operation==='health')return {version:1,ready:true};
+    if(body.operation==='health')return {version:1,ready:true,imagePolicy:'still-image-v1'};
     if(body.operation==='prepare'){
       const {job}=body;
       assert.ok(job.parts.every(p=>!p.iv && !p.checksum && p.key.includes('profile-'+job.id)));
@@ -65,7 +66,7 @@ const storage = new ProfileMediaRemote(config,{
         throw new (require('@nestjs/common').BadRequestException)();
       const cid='bafy'+profileImageHash(job.address+job.role+job.sha256).slice(0,55).replace(/[0189]/g,'a');
       const files=['image.webp','thumb.webp','manifest.json'].map(name=>({name,bytes:100,sha256:profileImageHash(name)}));
-      return {version:1,cid,files,ticket};
+      return {version:1,cid,files,ticket,screening:{policy:'still-image-v1',status:'no_flags'}};
     }
     if(body.operation==='discard')return {version:1,discarded:true};
     if(body.operation==='pin'){
@@ -76,6 +77,7 @@ const storage = new ProfileMediaRemote(config,{
       return {version:1,cid:body.cid,verified:true};
     }
     assert.equal(body.operation,'delivery');
+    assert.equal(body.clearedPolicy,'still-image-v1');
     assert.ok(assets.get(body.cid));
     assert.ok(['image.webp','thumb.webp'].includes(body.file.name));
     return {version:1,keyId:'development',ticket};
@@ -102,7 +104,9 @@ before(async () => {
   const runner = source.createQueryRunner(); await runner.connect();
   await new ProfileMedia().up(runner);
   await new ProfileMediaCleanup().up(runner);
-  await new PostImages().up(runner); await runner.release();
+  await new PostImages().up(runner);
+  await new ProfileAndPostMediaScreening().up(runner);
+  await runner.release();
   class TestDatabaseModule {}
   Global()(TestDatabaseModule);
   Module({ providers: [{ provide: DataSource, useValue: source }], exports: [DataSource] })(TestDatabaseModule);
@@ -366,4 +370,65 @@ test('missing provider registration disables the image module without crashing t
  const service=new ProfileMediaService({}, {}, {ensureProviders:async()=>{throw new Error('unregistered');}},config);
  await service.onApplicationBootstrap();
  assert.equal(config.enabled,false);
+});
+
+test('existing full images and previews stay private until their current check completes', {skip:!url}, async () => {
+  const {ProfileMediaAssets} = require('./profile-media-assets.service');
+  const catalog = app.get(ProfileMediaAssets);
+  const [old] = await db.query("SELECT * FROM profile_media_assets WHERE role='post' AND ready LIMIT 1");
+  const base = '/profile-images/images/' + old.cid;
+  const original = storage.transport.request;
+  let verdict;
+  storage.transport.request = async (route, body) => {
+    if (body.operation !== 'screen') return original(route, body);
+    assert.equal(body.cid, old.cid);
+    assert.equal(body.image.name, 'image.webp');
+    assert.equal(body.thumb.name, 'thumb.webp');
+    if (!verdict) throw new Error('offline');
+    return {version: 1, cid: old.cid, screening: {policy: 'still-image-v1', status: verdict}};
+  };
+  const screen = storage.transport.request;
+  const pending = () => db.query("UPDATE profile_media_assets SET screen_policy='old',screen_status='no_flags',screen_after=NULL WHERE cid=$1",[old.cid]);
+  try {
+    await pending();
+    await images().get(base + '/status').expect(200, {visibility:'pending'});
+    await assert.rejects(catalog.screenNext(), /offline/);
+    // Expiry allows a retry, but the superseded result cannot clear a newer lease.
+    await pending();
+    storage.transport.request = async (_route, body) => {
+      await db.query('UPDATE profile_media_assets SET screen_lease=NULL WHERE cid=$1',[body.cid]);
+      return {version:1, cid:body.cid,screening:{policy:'still-image-v1',status:'no_flags'}};
+    };
+    await catalog.screenNext();
+    await images().get(base + '/status').expect(200, {visibility:'pending'});
+    storage.transport.request = screen;
+    for (const status of ['review', 'blocked', 'no_flags']) {
+      await images().get(base + '/image.webp').expect('Cache-Control', 'no-store').expect(404);
+      await images().get(base + '/thumb.webp').expect(404);
+      await post('/attachments',{cids:[old.cid]}).expect(400);
+      await pending();
+      verdict = status;
+      await worker.screenExisting();
+      await images().get(base+'/status').expect(200, {visibility: status === 'no_flags' ? 'visible' : 'hidden'});
+    }
+    await images().get(base + '/image.webp').expect(302);
+    await images().get(base + '/thumb.webp').expect(302);
+  } finally { storage.transport.request = original; }
+});
+
+test('uncleared uploads fail once before catalog insertion and do not expose a CID', {skip:!url}, async () => {
+  await db.query('DELETE FROM profile_media_rates WHERE scope=$1', [config.scope]);
+  const original = storage.transport.request;
+  const id = await upload(png, 'post');
+  try {
+    storage.transport.request = async (route,body) => {
+      assert.equal(body.operation,'prepare');
+      return {version:1,screening:{policy:'still-image-v1',status:'review'}};
+    };
+    await worker.process();
+    const row = (await status(id)).body;
+    assert.equal(row.status,'failed');
+    assert.match(row.error,/content check/);
+    assert.ok(!row.cid);
+  } finally { storage.transport.request = original; }
 });

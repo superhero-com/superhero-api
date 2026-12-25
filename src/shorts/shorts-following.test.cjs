@@ -134,7 +134,9 @@ test('PostgreSQL Following selects the global catalog through existing graph pro
     assert.deepEqual(after.items.map(s => s.id), ['clip-0000']); assert.notEqual(after.revision, before.revision);
     await edge(viewer, 'ak_one', 'follow', true);
   });
-  await t.test('current public policy still excludes pending, withdrawn, rejected and scanner-error content', async () => {
+  await t.test('current public policy still excludes hidden, pending, withdrawn, rejected and scanner-error content', async () => {
+    await writer.change(scope, 'clip-0039', s => { s.adminHidden = true; });
+    assert.ok(!(await following.page(scope, hash, viewer)).ids.includes('clip-0039'));
     await writer.change(scope, 'clip-0043', s => { s.publication = undefined; });
     await writer.change(scope, 'clip-0042', s => { s.publication = 'withdrawn'; });
     await writer.change(scope, 'clip-0041', s => { s.moderation = 'rejected'; });
