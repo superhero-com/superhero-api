@@ -24,7 +24,12 @@ export class AnalyticTokensController {
   }
 
   @ApiQuery({ name: 'start_date', type: 'string', required: false })
-  @ApiQuery({ name: 'end_date', type: 'string', required: false })
+  @ApiQuery({
+    name: 'end_date',
+    type: 'string',
+    required: false,
+    description: 'Last day (YYYY-MM-DD), included whole',
+  })
   @ApiOperation({
     operationId: 'listDailyCreatedTokensCount',
     description: 'Returns the count of tokens created per day',
@@ -43,7 +48,7 @@ export class AnalyticTokensController {
     const defaultEndDate = moment().add(1, 'days').endOf('day');
 
     const startDate = start_date ? moment(start_date) : defaultStartDate;
-    const endDate = end_date ? moment(end_date) : defaultEndDate;
+    const endDate = end_date ? moment(end_date).endOf('day') : defaultEndDate;
 
     if (!startDate.isValid() || !endDate.isValid()) {
       throw new BadRequestException('start_date/end_date must be valid dates');

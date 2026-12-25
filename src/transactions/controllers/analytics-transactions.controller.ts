@@ -77,7 +77,9 @@ export class AnalyticsTransactionsController {
     const startDate = query.start_date
       ? moment(query.start_date)
       : defaultStartDate;
-    const endDate = query.end_date ? moment(query.end_date) : defaultEndDate;
+    const endDate = query.end_date
+      ? moment(query.end_date).endOf('day')
+      : defaultEndDate;
 
     // Build the main query
     const queryBuilder = this.transactionsRepository
@@ -139,7 +141,9 @@ export class AnalyticsTransactionsController {
     const startDate = query.start_date
       ? moment(query.start_date)
       : defaultStartDate;
-    const endDate = query.end_date ? moment(query.end_date) : defaultEndDate;
+    const endDate = query.end_date
+      ? moment(query.end_date).endOf('day')
+      : defaultEndDate;
 
     // Build the query to count unique users per day
     const queryBuilder = this.transactionsRepository

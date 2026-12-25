@@ -12,7 +12,7 @@ export class DailyTradeVolumeQueryDto {
   start_date?: string;
 
   @ApiProperty({
-    description: 'End date for the query (YYYY-MM-DD)',
+    description: 'Last day of the query (YYYY-MM-DD), included whole',
     required: false,
   })
   @IsOptional()
@@ -67,7 +67,7 @@ export class DailyUniqueActiveUsersQueryDto {
   start_date?: string;
 
   @ApiProperty({
-    description: 'End date for the query (YYYY-MM-DD)',
+    description: 'Last day of the query (YYYY-MM-DD), included whole',
     required: false,
   })
   @IsOptional()

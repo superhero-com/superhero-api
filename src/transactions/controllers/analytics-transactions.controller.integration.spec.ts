@@ -125,13 +125,16 @@ d('Trade analytics API (integration)', () => {
       ]);
     });
 
-    it('covers the requested range', async () => {
+    it('covers the requested range, its last day included', async () => {
       expect(
-        await volumes('start_date=2026-03-02&end_date=2026-03-04'),
+        await volumes('start_date=2026-03-02&end_date=2026-03-03'),
       ).toEqual([
         ['2026-03-03', 3.5, 3],
         ['2026-03-02', 1000, 1],
       ]);
+      expect(
+        await volumes('start_date=2026-03-02&end_date=2026-03-02'),
+      ).toEqual([['2026-03-02', 1000, 1]]);
       expect(
         await volumes('start_date=2026-03-04&end_date=2026-03-09'),
       ).toEqual([]);
@@ -179,9 +182,12 @@ d('Trade analytics API (integration)', () => {
       ]);
     });
 
-    it('covers the requested range', async () => {
-      expect(await users('start_date=2026-03-02&end_date=2026-03-04')).toEqual([
+    it('covers the requested range, its last day included', async () => {
+      expect(await users('start_date=2026-03-02&end_date=2026-03-03')).toEqual([
         ['2026-03-03', 2],
+        ['2026-03-02', 1],
+      ]);
+      expect(await users('start_date=2026-03-02&end_date=2026-03-02')).toEqual([
         ['2026-03-02', 1],
       ]);
       await http('daily-unique-active-users?end_date=soon').expect(400);
