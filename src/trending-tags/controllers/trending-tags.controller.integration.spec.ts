@@ -175,6 +175,48 @@ d('Trending tags API (integration)', () => {
       ]);
     });
 
+    it('stores a score as sent', async () => {
+      await send([
+        { tag: 'dog', score: '0.4' },
+        { tag: 'moon', score: '0.45' },
+        { tag: 'big', score: '95.5' },
+      ]);
+
+      expect((await list()).items).toMatchObject([
+        { tag: 'BIG', score: 95.5 },
+        { tag: 'MOON', score: 0.45 },
+        { tag: 'DOG', score: 0.4 },
+      ]);
+    });
+
+    it('skips a score that is not a number', async () => {
+      const { results } = await send([
+        { tag: 'dog', score: '95.5oops' },
+        { tag: 'cat', score: 'Infinity' },
+        { tag: 'fox', score: ' ' },
+        { tag: 'moon', score: '7' },
+      ]);
+
+      expect(results).toMatchObject({
+        created: 1,
+        errors: [
+          'Tag "dog" has an invalid score "95.5oops"',
+          'Tag "cat" has an invalid score "Infinity"',
+          'Tag "fox" has an invalid score " "',
+        ],
+      });
+      expect(await tags()).toEqual(['MOON']);
+    });
+
+    it('keeps the tags when none of the new ones can be stored', async () => {
+      await send([
+        { tag: 'dog', score: 'high' },
+        { tag: '!!!', score: '9' },
+      ]);
+
+      expect(await tags()).toHaveLength(3);
+    });
+
     it('keeps the tags when none are sent', async () => {
       await send([]);
 

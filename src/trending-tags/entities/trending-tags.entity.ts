@@ -22,7 +22,7 @@ export class TrendingTag {
   })
   description: string;
 
-  @Column()
+  @Column({ type: 'double precision' })
   score: number;
 
   // platform (x, facebook, github)
