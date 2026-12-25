@@ -117,7 +117,8 @@ export class FixTokensService {
     try {
       let affected = 0;
       do {
-        const rows = await this.tokensRepository.query(
+        // TypeORM answers an UPDATE with [rows, count].
+        [, affected] = await this.tokensRepository.query(
           `
             WITH batch AS (
               SELECT t.sale_address,
@@ -133,11 +134,9 @@ export class FixTokensService {
             SET collection = batch.collection
             FROM batch
             WHERE t.sale_address = batch.sale_address
-            RETURNING t.sale_address
           `,
           [batchSize],
         );
-        affected = Array.isArray(rows) ? rows.length : 0;
         totalUpdated += affected;
       } while (affected === batchSize && totalUpdated < maxRowsPerRun);
 

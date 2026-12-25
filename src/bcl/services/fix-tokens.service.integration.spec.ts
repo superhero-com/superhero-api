@@ -290,6 +290,26 @@ d('FixTokensService (integration)', () => {
       expect(query).toHaveBeenCalledTimes(1);
     });
 
+    it('fills up to 10,000 tokens a run', async () => {
+      await db.dataSource.query(
+        `INSERT INTO token (sale_address, name, symbol, create_tx_hash)
+         SELECT 'ct_' || i, i, i, 'th_' || i FROM generate_series(1, 10001) i`,
+      );
+      await db.dataSource.query(
+        `INSERT INTO txs (hash, block_hash, block_height, micro_index, micro_time,
+                          signatures, type, function, raw)
+         SELECT 'th_' || i, 'kh_1', 1, i, i, '[]', 'ContractCallTx',
+                'create_community', '{"arguments": [{"value": "WORDS"}]}'
+         FROM generate_series(1, 10001) i`,
+      );
+      // Without statistics the planner can pick a join that takes seconds.
+      await db.dataSource.query('ANALYZE token, txs');
+
+      await service.fixTokensWithNoCollection();
+
+      expect(await tokens().countBy({ collection: 'WORDS' })).toBe(10_000);
+    }, 30_000);
+
     it('runs again after the tokens could not be read', async () => {
       await store({ sale_address: 'ct_sale', create_tx_hash: 'th_sale' });
       await storeTxs(['th_sale', 'create_community', [{ value: 'WORDS' }]]);
