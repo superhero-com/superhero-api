@@ -18,7 +18,8 @@ import {
 export class GovernancePlugin extends BasePlugin {
   protected readonly logger = new Logger(GovernancePlugin.name);
   readonly name = 'governance';
-  readonly version = 2;
+  // 3: rows stored before 2026-09-15 hold no events, none were recognised.
+  readonly version = 3;
 
   constructor(
     @InjectRepository(Tx)
@@ -106,6 +107,16 @@ export class GovernancePlugin extends BasePlugin {
 
   protected getSyncService(): GovernancePluginSyncService {
     return this.governancePluginSyncService;
+  }
+
+  /**
+   * The first sweep finds the polls. The votes of a poll that was unknown when
+   * they passed by are fetched after it, and decoded by the second.
+   */
+  async updateTransactions(batchSize = 100): Promise<void> {
+    await super.updateTransactions(batchSize);
+    await this.governancePluginSyncService.fetchMissingVotes();
+    await super.updateTransactions(batchSize);
   }
 
   /** Selects on `data`: this plugin implements `decodeData` too. */

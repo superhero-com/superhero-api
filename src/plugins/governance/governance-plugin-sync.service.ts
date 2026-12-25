@@ -10,6 +10,7 @@ import {
 } from '@/utils/common';
 import { ITransaction } from '@/utils/types';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
+import { AciContractCallEncoder } from '@aeternity/aepp-calldata';
 import { AE_AMOUNT_FORMATS, Encoded } from '@aeternity/aepp-sdk';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -29,6 +30,31 @@ const GOVERNANCE_VOTE_FUNCTIONS = new Set<string>([
   GOVERNANCE_CONTRACT.FUNCTIONS.vote,
   GOVERNANCE_CONTRACT.FUNCTIONS.revoke_vote,
 ]);
+
+const pollEncoder = new AciContractCallEncoder(GovernancePollACI);
+
+/**
+ * The middleware returns no decoded arguments for contracts of older compilers,
+ * which is every poll before June 2021. The result has the shape it uses otherwise.
+ */
+function decodePollInitArgs(callData: string): Array<{ value: unknown }> {
+  const [metadata, voteOptions, closeHeight] = pollEncoder.decodeCall(
+    'Poll',
+    'init',
+    callData as Encoded.ContractBytearray,
+  ).args as [
+    { title: string; description: string; link: string },
+    Map<bigint, string>,
+    bigint | undefined,
+  ];
+  return [
+    { value: [metadata.title, metadata.description, metadata.link, [0]] },
+    {
+      value: [...voteOptions].map(([key, val]) => ({ key: Number(key), val })),
+    },
+    { value: closeHeight === undefined ? [0] : [1, Number(closeHeight)] },
+  ];
+}
 
 @Injectable()
 export class GovernancePluginSyncService extends BasePluginSyncService {
@@ -138,11 +164,31 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
     const newlyRegistered = this.pollRegistry.register(persistedPollAddress);
 
     // Only backfill on the first successful registration in this session.
-    // Polls seeded from the DB at startup return false here (they already
-    // have all historical votes in `txs`), and repeat re-processings of the
-    // same add_poll (auto-update / reorg) don't re-scan MDW.
+    // Polls seeded from the DB at startup return false here (the sweep of every
+    // boot fetches what they miss), and repeat re-processings of the same
+    // add_poll (reorg) don't re-scan MDW.
     if (newlyRegistered) {
       await this.backfillPollVotes(persistedPollAddress, tx.hash);
+    }
+  }
+
+  /**
+   * Asks for the votes of every stored poll, not only of new ones: nothing else
+   * notices that an outage or a restart cut an earlier fetch short.
+   */
+  async fetchMissingVotes(): Promise<void> {
+    const addPolls = await this.txRepository.find({
+      where: { function: GOVERNANCE_CONTRACT.FUNCTIONS.add_poll },
+      select: { hash: true, data: true },
+    });
+    const polls = new Map<string, string>();
+    for (const tx of addPolls) {
+      const pollAddress = tx.data?.[this.pluginName]?.data?.poll_address;
+      if (pollAddress) polls.set(pollAddress, tx.hash);
+    }
+    for (const [pollAddress, addPollTxHash] of polls) {
+      this.pollRegistry.register(pollAddress);
+      await this.backfillPollVotes(pollAddress, addPollTxHash);
     }
   }
 
@@ -165,6 +211,10 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
         this.logger.warn(
           `Skipping log decode for tx ${tx.hash}: no governance registry contract configured`,
         );
+        return null;
+      }
+      // Until 2026-04-21 calls to other contracts were stored as well.
+      if (tx.contract_id !== registryAddress) {
         return null;
       }
 
@@ -285,7 +335,9 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
         return null;
       }
 
-      const contractCreateTxArgs = createTx.raw?.args;
+      const contractCreateTxArgs =
+        createTx.raw?.args ||
+        (createTx.raw?.callData && decodePollInitArgs(createTx.raw.callData));
       if (!contractCreateTxArgs || !Array.isArray(contractCreateTxArgs)) {
         this.logger.warn(
           `Invalid contract create tx args for poll address ${pollAddress} in transaction ${tx.hash}`,
@@ -323,14 +375,17 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
 
     if (tx.function == GOVERNANCE_CONTRACT.FUNCTIONS.vote) {
       const decodedLogs = pluginLogs.data[0];
-      let balance = '0';
+      // Kept when a vote is decoded again: a failed read would reset it to '0'.
+      let balance = tx.data?.[this.pluginName]?.data?.voter_balance ?? '0';
       const voter = decodedLogs.args[1];
-      try {
-        balance = await this.aeSdkService.sdk.getBalance(voter, {
-          height: tx.block_height,
-          format: AE_AMOUNT_FORMATS.AE,
-        });
-      } catch (error) {}
+      if (balance === '0') {
+        try {
+          balance = await this.aeSdkService.sdk.getBalance(voter, {
+            height: tx.block_height,
+            format: AE_AMOUNT_FORMATS.AE,
+          });
+        } catch (error) {}
+      }
       return {
         poll_address: decodedLogs.contract.address,
         poll: decodedLogs.args[0],
@@ -481,7 +536,8 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
    *   * Budgeted: we walk at most VOTE_BACKFILL_PAGE_SAFETY pages to avoid
    *     pathological loops if a poll has an unexpectedly huge vote history.
    *   * Best-effort: any error is logged and swallowed. The poll is still
-   *     registered, and future votes for it will be accepted at ingest.
+   *     registered, and future votes for it will be accepted at ingest. The
+   *     next boot fetches the rest.
    */
   private async backfillPollVotes(
     pollAddress: string,

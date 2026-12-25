@@ -75,22 +75,24 @@ async function main() {
     keepAlive: true,
   });
 
+  let keepAliveTimer = null;
+  // Without a listener, losing this connection would end the process in the
+  // middle of the migration.
+  client.on('error', (error) => {
+    clearInterval(keepAliveTimer);
+    console.error(
+      '[migrate-with-lock] lost the connection for the advisory lock, so a running migration is no longer protected from a concurrent one',
+      error,
+    );
+  });
   await client.connect();
 
-  let keepAliveTimer = null;
   try {
-    // Blocks until no other replica running this script holds the lock. The
-    // session is "active" (waiting on the lock) here, not idle, so the reaper
-    // concerns below only apply once we own the lock and the migration starts.
-    await client.query('SELECT pg_advisory_lock($1, $2)', [
-      LOCK_KEY_1,
-      LOCK_KEY_2,
-    ]);
-
     // Belt-and-suspenders alongside the pings: turn off the server's
     // idle-session reaper for this one session. Ignored where the GUC does not
     // exist (Postgres < 14) or cannot be set — the pings remain the primary
-    // defense.
+    // defense. Before the lock: a connection lost here then fails the lock
+    // query, instead of leaving a migration to run without the lock.
     try {
       await client.query('SET idle_session_timeout = 0');
     } catch (error) {
@@ -99,6 +101,14 @@ async function main() {
         error,
       );
     }
+
+    // Blocks until no other replica running this script holds the lock. The
+    // session is "active" (waiting on the lock) here, not idle, so the reaper
+    // concerns below only apply once we own the lock and the migration starts.
+    await client.query('SELECT pg_advisory_lock($1, $2)', [
+      LOCK_KEY_1,
+      LOCK_KEY_2,
+    ]);
 
     // Keep the lock-holding session from ever being idle. A failed ping means
     // the connection (and thus the advisory lock) may have been lost — log it
