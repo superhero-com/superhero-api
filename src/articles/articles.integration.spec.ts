@@ -84,7 +84,7 @@ d('articles on chain and IPFS (integration)', () => {
         `CREATE TABLE posts (id varchar PRIMARY KEY, post_id varchar, sender_address varchar NOT NULL, content varchar NOT NULL, media json NOT NULL DEFAULT '[]', is_hidden boolean NOT NULL DEFAULT false, created_at timestamp NOT NULL DEFAULT now())`,
         `CREATE TABLE profile_cache (address varchar PRIMARY KEY, fullname varchar, username varchar, chain_name varchar, public_name varchar)`,
         `CREATE TABLE profile_media_rates (scope text NOT NULL, key text NOT NULL, bucket bigint NOT NULL, count integer NOT NULL, expires_at timestamptz NOT NULL, PRIMARY KEY(scope,key,bucket))`,
-        `CREATE TABLE profile_media_assets (scope text NOT NULL, cid varchar(100) NOT NULL, address varchar(100) NOT NULL, role text NOT NULL, ready boolean NOT NULL DEFAULT false, last_linked_at timestamptz, cleanup_requested_at timestamptz, deleted_at timestamptz, PRIMARY KEY(scope,cid))`,
+        `CREATE TABLE profile_media_assets (scope text NOT NULL, cid varchar(100) NOT NULL, address varchar(100) NOT NULL, role text NOT NULL, screen_status text DEFAULT 'no_flags', screen_policy text DEFAULT 'still-image-v1', ready boolean NOT NULL DEFAULT false, last_linked_at timestamptz, cleanup_requested_at timestamptz, deleted_at timestamptz, PRIMARY KEY(scope,cid))`,
       ],
     });
     ds = db.dataSource;
@@ -246,6 +246,32 @@ d('articles on chain and IPFS (integration)', () => {
       images: [img('a'), img('b')],
       edited: false,
     });
+  });
+
+  it('does not let old cover or inline references bypass the content check', async () => {
+    for (const status of [null, 'review', 'blocked']) {
+      await ds.query(
+        'UPDATE profile_media_assets SET screen_status=$1 WHERE cid=$2',
+        [status, img('a')],
+      );
+      try {
+        for (const input of [
+          { body: 'body', cover: imageRef('a') },
+          { body: `![old](${imageRef('a')})` },
+        ]) {
+          await api()
+            .post('/api/articles/documents')
+            .set('Authorization', alice)
+            .send({ title: 'T', ...input })
+            .expect(400);
+        }
+      } finally {
+        await ds.query(
+          "UPDATE profile_media_assets SET screen_status='no_flags' WHERE cid=$1",
+          [img('a')],
+        );
+      }
+    }
   });
 
   it('rejects images that are not Superhero uploads of this wallet', async () => {
