@@ -147,7 +147,7 @@ export class ArticleDocuments {
     const rows = await (transaction ?? this.db).query(
       `SELECT cid FROM profile_media_assets WHERE scope=$1 AND address=$2
         AND role='post' AND cid=ANY($3::text[]) AND ready
-        AND screen_policy=$4 AND screen_status='no_flags'
+        AND screen_policy=$4 AND screen_status IN ('no_flags','review','blocked')
         AND cleanup_requested_at IS NULL AND deleted_at IS NULL
         ORDER BY cid ${transaction ? 'FOR UPDATE' : ''}`,
       [this.media.scope, owner, cids, IMAGE_POLICY],

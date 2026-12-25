@@ -22,10 +22,23 @@ test('validated clean evidence automatically approves its exact original and rec
   assert.ok(r.automaticApproval.at > 0); assert.equal(r.reviewHistory, undefined, 'does not impersonate an operator');
   const snapshot = structuredClone(r); assert.equal(applyAutomaticApproval(r), false); assert.deepEqual(r, snapshot);
 });
-test('flagged, incomplete, mismatched and explicitly restricted videos cannot be automatically approved', async t => {
+test('a complete flagged scan approves restricted delivery and preserves its evidence', () => {
+  const { officialContentPolicy, creatorContent } = require('./shorts-eligibility');
+  for (const status of ['review','blocked']) {
+    const r = record();
+    r.safety = visualEvidence(r, status);
+    assert.equal(applyAutomaticApproval(r), true);
+    assert.equal(r.safety.status, status);
+    assert.equal(r.automaticApproval.policy, 'nsfw-viewer-v1');
+    assert.equal(creatorContent(r).nsfw, true);
+    assert.equal(officialContentPolicy(r).publish, true);
+    assert.equal(officialContentPolicy({...r,adminHidden:true}).serve, false);
+    r.safety.evidenceHash = 'b'.repeat(64);
+    assert.equal(officialContentPolicy(r).serve, false);
+  }
+});
+test('incomplete, mismatched and explicitly restricted videos cannot be automatically approved', async t => {
   const cases = {
-    flagged: r => { r.safety = visualEvidence(r, 'review'); },
-    blocked: r => { r.safety = visualEvidence(r, 'blocked'); },
     failed: r => { r.safety.status = 'error'; },
     missing: r => { delete r.safety; },
     incomplete: r => { r.safety.frames = r.safety.frames.slice(0, 2); r.safety.frameCount = 2; },

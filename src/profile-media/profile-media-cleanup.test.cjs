@@ -133,7 +133,7 @@ test('journal survives partial deletion; cleanup retries, stops serving old byte
       assert.deepEqual(journal.cleanup_blocks, [cid('k'),c]); assert.equal(journal.ready, false);
       if (++removals === 1) throw new Error('Lost reply after deleting a block');
     },
-    prepare: async () => ({ cid: c, files }), pin: async () => { pins++; return { cid: c, files }; },
+    prepare: async () => ({ cid: c, files, status: 'no_flags' }), pin: async () => { pins++; return { cid: c, files }; },
     read: async () => Buffer.from('img'),
   };
   const processor = new ProfileMediaAssets(db,storage,scope);

@@ -27,7 +27,7 @@ test(`${boundary} receipts preserve claims and completion under retries and comp
   });
   await owner.transaction(async manager => {
     for (const name of ['ShortsMetadata', 'ShortsWorkers', 'ShortsWorkerAuthority', 'ShortsProcessingCapacity',
-      'ShortsWorkerBackpressure', 'ShortsOriginalContent', 'ShortsWorkerHttp', 'ShortsApiCoordinator']) await new migrations[name]().up(manager);
+      'ShortsWorkerBackpressure', 'ShortsOriginalContent', 'ShortsWorkerHttp', 'ShortsApiCoordinator', 'ShortsViewerIngestion']) await new migrations[name]().up(manager);
   });
   const scope = { network: 'ae_uat', contract: require('./shorts-release.fixture.cjs').releaseFixture().release.contract }, sourceHash = 'a'.repeat(64);
   const metadata = new ShortsMetadataService(owner); await metadata.initialize(scope, sourceHash);
@@ -62,7 +62,11 @@ test(`${boundary} receipts preserve claims and completion under retries and comp
   await assert.rejects(call({ ...request, data: { ...request.data, leaseMs: 1000 } }), { code: 'SH409' });
   const job = { ...first, fence: String(first.fence), leaseToken: first.lease_token };
   const complete = operation('complete', { id: job.id, fence: job.fence, leaseToken: job.leaseToken, record: workerRecord(job) });
+  complete.data.record.safety = require('./testing/visual-evidence.cjs').visualEvidence(complete.data.record, 'blocked');
   const finished = await call(complete);
+  assert.equal(finished.record.safety.status, 'blocked');
+  assert.equal(finished.record.moderation, 'pending');
+  assert.equal(require('./shorts-automatic-review').applyAutomaticApproval(structuredClone(finished.record)), true);
   assert.deepEqual(await call(complete), finished);
   assert.equal((await rpc('operation-status', { operationId: complete.operationId, data: { ...scope, sourceHash } })).completed, true);
   await assert.rejects(call(request), { code: 'SH409' });

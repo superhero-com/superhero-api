@@ -152,9 +152,22 @@ test('approved content is playable, but revocation and a pending rescan immediat
   f.short.moderation = 'approved';
   f.short.safety = { status: 'review', evidenceHash: 'current' };
   f.short.visualReviewHash = 'current';
-  assert.equal((await f.service.shared(f.short.id)).status, 'active');
+  await assert.rejects(f.service.shared(f.short.id), { status: 404 });
+  assert.equal((await f.service.shared(f.short.id, '', true)).status, 'active');
   f.short.moderation = 'rejected';
   await assert.rejects(f.service.playbackDescriptor(f.short.id), { status: 404 });
+});
+
+test('a flagged original can be published without unlocking it for anonymous viewers', async () => {
+  const f = fixture({ moderation: 'pending', duration: 2 });
+  f.short.safety = require('./testing/visual-evidence.cjs').visualEvidence(f.short, 'blocked');
+  await f.service.publish('creator', f.short.id);
+  assert.deepEqual(f.effects, ['pin', 'publish', 'enqueue']);
+  assert.equal(f.short.safety.status, 'blocked');
+  await assert.rejects(f.service.shared(f.short.id), { status: 404 });
+  assert.equal((await f.service.shared(f.short.id, '', true)).nsfw, true);
+  f.short.moderation = 'rejected';
+  await assert.rejects(f.service.shared(f.short.id, '', true), { status: 404 });
 });
 
 test('safety is rechecked after asynchronous storage or chain work', async () => {

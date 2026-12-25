@@ -196,7 +196,7 @@ test('API sends references only and redirects to Shorts after wallet confirmatio
   assert.equal(batch.body[0].avatarurl, `${config.publicUrl}/images/${cid}/image.webp`);
   const image = await images().get(`/profile-images/images/${cid}/image.webp`).expect(302);
   assert.equal(image.headers.location, 'https://shorts.example/profile-images/development/'+'b'.repeat(64));
-  assert.equal(image.headers['cache-control'],'no-store');
+  assert.equal(image.headers['cache-control'],'private, no-store');
   await api().get('/profile-images/health').expect(200,{ready:true});
   await images().get(`/profile-images/images/${cid}/manifest.json`).expect(404);
   await api().post(`${path}/reports`).expect(404);
@@ -403,10 +403,10 @@ test('existing full images and previews stay private until their current check c
     await images().get(base + '/status').expect(200, {visibility:'pending'});
     storage.transport.request = screen;
     for (const status of ['review', 'blocked', 'no_flags']) {
-      await images().get(base + '/image.webp').expect('Cache-Control', 'no-store').expect(404);
+      await images().get(base + '/image.webp').expect('Cache-Control', 'private, no-store').expect(404);
       await images().get(base + '/thumb.webp').expect(404);
-      await post('/attachments',{cids:[old.cid]}).expect(400);
       await pending();
+      await post('/attachments',{cids:[old.cid]}).expect(400);
       verdict = status;
       await worker.screenExisting();
       await images().get(base+'/status').expect(200, {visibility: status === 'no_flags' ? 'visible' : 'hidden'});
@@ -416,19 +416,68 @@ test('existing full images and previews stay private until their current check c
   } finally { storage.transport.request = original; }
 });
 
-test('uncleared uploads fail once before catalog insertion and do not expose a CID', {skip:!url}, async () => {
+test('flagged uploads can be attached but only a signed opt-in can read them', {skip:!url}, async () => {
   await db.query('DELETE FROM profile_media_rates WHERE scope=$1', [config.scope]);
-  const original = storage.transport.request;
+  const original = storage.transport.request, get = global.fetch;
   const id = await upload(png, 'post');
   try {
     storage.transport.request = async (route,body) => {
-      assert.equal(body.operation,'prepare');
-      return {version:1,screening:{policy:'still-image-v1',status:'review'}};
+      if (body.operation === 'delivery') {
+        assert.equal(body.viewerPolicy,'still-image-v1');
+        return {version:1,keyId:'test',ticket:'b'.repeat(64)};
+      }
+      const result = await original(route,body);
+      if (body.operation === 'prepare') {
+        result.screening.status = 'blocked';
+        for (const file of result.files) file.bytes = file.name.length;
+      }
+      return result;
     };
     await worker.process();
     const row = (await status(id)).body;
-    assert.equal(row.status,'failed');
-    assert.match(row.error,/content check/);
-    assert.ok(!row.cid);
-  } finally { storage.transport.request = original; }
+    assert.equal(row.status,'ready');
+    await post('/attachments',{cids:[row.cid]}).expect(201);
+    const base = '/profile-images/images/' + row.cid;
+    await images().get(base+'/status').expect(200, {visibility:'hidden'});
+    const {body} = await post('/auth/challenge',{address:alice.address,purpose:'nsfw'}).expect(201);
+    assert.match(body.message, /Show flagged images and Shorts/);
+    const proof = {id:body.id,signature:Buffer.from(await alice.signMessage(body.message)).toString('hex')};
+    await post('/auth/verify',proof).expect(401);
+    const {body:viewer} = await post('/auth/verify',{...proof,purpose:'nsfw'}).expect(201);
+    await post('/auth/verify',{...proof,purpose:'nsfw'}).expect(401);
+    await post('/attachments',{cids:[row.cid]},viewer.token).expect(401);
+    // A linked profile stays intact. Only the reference returned to each viewer changes.
+    const profile = async session => {
+      const req = api().get(path+'/batch').query({addresses:alice.address});
+      if (session) req.set('Authorization','Bearer '+session);
+      return (await req.expect('Cache-Control','private, no-store').expect(200)).body[0];
+    };
+    const before = await profile();
+    assert.ok(before.avatar_cid && before.cover_cid);
+    await db.query("UPDATE profile_media_assets SET screen_status='review' WHERE scope=$1 AND cid=ANY($2::text[])",
+      [config.scope,[before.avatar_cid,before.cover_cid]]);
+    for (const session of [undefined, token]) {
+      const hidden = await profile(session);
+      assert.equal(hidden.avatar_cid,null);
+      assert.equal(hidden.cover_cid,null);
+    }
+    assert.deepEqual(await profile(viewer.token),before);
+    await db.query("UPDATE profile_media_assets SET screen_policy='outdated' WHERE scope=$1 AND cid=$2",
+      [config.scope,before.avatar_cid]);
+    assert.equal((await profile(viewer.token)).avatar_cid,null);
+    await images().get('/profile-images/images/'+before.avatar_cid+'/thumb.webp')
+      .set('Authorization','Bearer '+viewer.token).expect(404);
+    for (const name of ['image.webp','thumb.webp']) {
+      global.fetch = async () => new Response(name,{headers:{'content-length':String(name.length)}});
+      await images().get(base+'/'+name).expect(404);
+      await images().get(base+'/'+name).set('Authorization','Bearer '+token).expect(404);
+      const res = await images().get(base+'/'+name).set('Authorization','Bearer '+viewer.token)
+        .expect('Cache-Control','private, no-store').expect(200);
+      assert.equal(res.headers.location,undefined);
+      assert.equal(res.body.toString(),name);
+    }
+    await post('/auth/viewer/logout',{},viewer.token).expect(201);
+    assert.equal((await profile(viewer.token)).cover_cid,null);
+    await images().get(base+'/image.webp').set('Authorization','Bearer '+viewer.token).expect(404);
+  } finally { storage.transport.request = original; global.fetch = get; }
 });

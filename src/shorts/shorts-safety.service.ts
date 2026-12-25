@@ -26,15 +26,32 @@ export interface VisualSafety {
   thresholds?: { review: number; block: number };
   humanReviewRequired: true;
 }
+export function flagged(short: { safety?: { status: string } }) {
+  return (
+    short.safety?.status === 'blocked' || short.safety?.status === 'review'
+  );
+}
+
 export function visualAllows(short: {
   safety?: VisualSafety;
   visualReviewHash?: string;
+  automaticApproval?: {
+    policy: string;
+    evidenceHash: string;
+    sourceSha256: string;
+  };
+  original?: { sha256: string };
 }) {
   return (
     short.safety?.status === 'no_flags' ||
-    (short.safety?.status === 'review' &&
-      !!short.safety.evidenceHash &&
-      short.visualReviewHash === short.safety.evidenceHash)
+    (flagged(short) &&
+      !!short.safety?.evidenceHash &&
+      ((short.safety.status === 'review' &&
+        short.visualReviewHash === short.safety.evidenceHash) ||
+        (short.automaticApproval?.policy === 'nsfw-viewer-v1' &&
+          short.automaticApproval.evidenceHash === short.safety.evidenceHash &&
+          short.safety.sourceSha256 === short.original?.sha256 &&
+          short.automaticApproval.sourceSha256 === short.original?.sha256)))
   );
 }
 

@@ -18,13 +18,16 @@ import {
 import { ImageRole, MediaRole } from './profile-media.config';
 
 export class ImageChallengeDto {
-  @ApiProperty({ enum: ['post'], required: false })
+  @ApiProperty({ enum: ['post', 'nsfw'], required: false })
   @IsOptional()
-  @IsIn(['post'])
-  purpose?: 'post';
+  @IsIn(['post', 'nsfw'])
+  purpose?: 'post' | 'nsfw';
   @ApiProperty() @IsString() @MaxLength(100) address: string;
 }
 export class ImageVerifyDto {
+  @IsOptional()
+  @IsIn(['nsfw'])
+  purpose?: 'nsfw';
   @ApiProperty() @Matches(/^[a-f0-9]{48}$/) id: string;
   @ApiProperty() @IsString() @MaxLength(256) signature: string;
 }

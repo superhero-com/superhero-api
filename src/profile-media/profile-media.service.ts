@@ -18,7 +18,7 @@ import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
 import { decode } from '@aeternity/aepp-sdk';
 import { verifyAeAddressSignature } from '../profile/services/profile-signature.util';
-import { imageCleared } from './image-screening';
+import { imageCleared, imageScreened } from './image-screening';
 import { ProfileMediaDatabase } from './profile-media-database.service';
 import { ProfileMediaChain } from './profile-media-chain.service';
 import {
@@ -106,7 +106,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
           !asset.ready ||
           asset.cleanup_requested_at ||
           asset.deleted_at ||
-          !imageCleared(asset)
+          !imageScreened(asset)
         )
           throw new BadRequestException(
             'Choose an available image uploaded by this wallet',
@@ -180,7 +180,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
           !asset.ready ||
           asset.cleanup_requested_at ||
           asset.deleted_at ||
-          !imageCleared(asset)
+          !imageScreened(asset)
         )
           throw new GoneException('This image is unavailable');
       }
@@ -351,7 +351,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
       cover_cid: null,
     };
   }
-  async images(address: string): Promise<ProfileImages> {
+  async images(address: string, viewing = false): Promise<ProfileImages> {
     const result = this.empty(address);
     if (!this.config.enabled) return result;
     if (!imageAddress(address))
@@ -381,7 +381,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
           [this.config.scope, asset.cid],
         );
       if (
-        !imageCleared(asset) ||
+        !(viewing ? imageScreened(asset) : imageCleared(asset)) ||
         asset.cleanup_requested_at ||
         asset.deleted_at
       )
@@ -403,7 +403,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     }
     return result;
   }
-  async batch(addresses: string[]) {
+  async batch(addresses: string[], viewing = false) {
     if (
       !Array.isArray(addresses) ||
       addresses.length > 50 ||
@@ -415,7 +415,9 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     for (let i = 0; i < unique.length; i += 4)
       results.push(
         ...(await Promise.all(
-          unique.slice(i, i + 4).map((address) => this.images(address)),
+          unique
+            .slice(i, i + 4)
+            .map((address) => this.images(address, viewing)),
         )),
       );
     return results;

@@ -1,17 +1,16 @@
-import {
-  BadRequestException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { ServiceUnavailableException } from '@nestjs/common';
 
 export const IMAGE_POLICY = 'still-image-v1';
 export type ImageStatus = 'no_flags' | 'review' | 'blocked';
 
-export class ImageNotCleared extends BadRequestException {
-  constructor() {
-    super(
-      'This image did not pass the content check. Please choose another image.',
-    );
-  }
+export function imageScreened(asset: {
+  screen_policy?: string;
+  screen_status?: string;
+}) {
+  return (
+    asset.screen_policy === IMAGE_POLICY &&
+    ['no_flags', 'review', 'blocked'].includes(asset.screen_status ?? '')
+  );
 }
 
 export function screeningStatus(receipt?: {

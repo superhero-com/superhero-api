@@ -1,12 +1,15 @@
 import type { ShortRecord } from './shorts.types';
-import { visualAllows } from './shorts-safety.service';
+import { flagged, visualAllows } from './shorts-safety.service';
 
 // Review status is shared by publication, discovery and official delivery.
 export function communityGuidelines(
   short: ShortRecord,
   demoAutoApprove = false,
 ) {
-  if (short.moderation === 'rejected' || short.safety?.status === 'blocked') {
+  if (
+    short.moderation === 'rejected' ||
+    (short.safety?.status === 'blocked' && !visualAllows(short))
+  ) {
     const decision = short.reviewHistory?.at(-1);
     return {
       status: 'ineligible' as const,
@@ -47,6 +50,7 @@ export function creatorContent(short: ShortRecord, demoAutoApprove = false) {
     id: short.id,
     creator: short.creator,
     title: short.title,
+    ...(flagged(short) ? { nsfw: true } : {}),
     topic: short.reviewedTopic || short.topic,
     cid: short.cid,
     bytes: short.bytes,

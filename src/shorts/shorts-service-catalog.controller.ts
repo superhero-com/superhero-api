@@ -1,3 +1,4 @@
+import { ProfileMediaAuth } from '../profile-media/profile-media-auth.service';
 import { ShortsAvailabilityService } from './shorts-availability.service';
 import { shortsStorageScope } from './shorts-runtime-scope';
 import {
@@ -6,6 +7,8 @@ import {
   ExecutionContext,
   Get,
   Header,
+  Headers,
+  NotFoundException,
   Injectable,
   Optional,
   Param,
@@ -47,11 +50,29 @@ export class ShortsServiceGuard implements CanActivate {
 @Controller('shorts/internal/catalog')
 @UseGuards(ShortsServiceGuard)
 export class ShortsServiceCatalogController {
-  constructor(private readonly shorts: ShortsService) {}
+  constructor(
+    private readonly shorts: ShortsService,
+    @Optional() private readonly viewers?: ProfileMediaAuth,
+  ) {}
+
+  @Get('playback/:id/viewer')
+  @Header('Cache-Control', 'no-store')
+  async viewer(@Headers('x-viewer-digest') digest?: string) {
+    if (!digest || !(await this.viewers?.viewerActive(digest)))
+      throw new NotFoundException();
+    return { allowed: true };
+  }
   @Get('playback/:id')
   @Header('Cache-Control', 'no-store')
-  descriptor(@Param('id') id: string) {
-    return this.shorts.playbackDescriptor(id);
+  async descriptor(
+    @Param('id') id: string,
+    @Headers('x-viewer-policy') policy?: string,
+  ) {
+    const descriptor = await this.shorts.playbackDescriptor(id);
+    if (!(await this.shorts.requiresOptIn(id))) return descriptor;
+    // Older streaming instances must never treat flagged content as public.
+    if (policy !== 'nsfw-viewer-v1') throw new NotFoundException();
+    return { ...descriptor, nsfw: true };
   }
   @Get('playback/:id/versions/:key')
   @Header('Cache-Control', 'no-store')
