@@ -162,9 +162,14 @@ d('Trade analytics API (integration)', () => {
       ).toEqual([['2026-03-10', 8, 1]]);
     });
 
-    it.each(['start_date=soon', 'end_date=soon', 'account_address=bob'])(
-      'refuses %s',
-      (query) => http(`daily-trade-volume?${query}`).expect(400),
+    it.each([
+      'start_date=soon',
+      'end_date=soon',
+      'start_date=2026-02-30',
+      'end_date=2026-02-30',
+      'account_address=bob',
+    ])('refuses %s', (query) =>
+      http(`daily-trade-volume?${query}`).expect(400),
     );
   });
 
@@ -199,6 +204,8 @@ d('Trade analytics API (integration)', () => {
         ['2026-03-02', 1],
       ]);
       await http('daily-unique-active-users?end_date=soon').expect(400);
+      await http('daily-unique-active-users?start_date=2026-02-30').expect(400);
+      await http('daily-unique-active-users?end_date=2026-02-30').expect(400);
     });
   });
 
