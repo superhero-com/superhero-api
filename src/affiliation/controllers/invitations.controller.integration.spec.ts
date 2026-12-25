@@ -50,7 +50,7 @@ d('GET /invitations (integration)', () => {
         {
           tx_hash: 'th_revoked',
           sender_address: alice,
-          amount: '30',
+          amount: '100',
           status: 'revoked',
           revoke_tx_hash: 'th_revoke',
           status_updated_at: at(6),
@@ -59,7 +59,7 @@ d('GET /invitations (integration)', () => {
         {
           tx_hash: 'th_pending',
           sender_address: bob,
-          amount: '10',
+          amount: '9.5',
           created_at: at(3),
         },
       ].map((row) => ({
@@ -129,6 +129,39 @@ d('GET /invitations (integration)', () => {
       'th_revoked',
       'th_claimed',
     ]);
+  });
+
+  it('serves each of many equal invitations once, and an empty amount as zero', async () => {
+    const invitations = db.dataSource.getRepository(Invitation);
+    const extra = Array.from({ length: 40 }, (_, i) => ({
+      tx_hash: `th_equal_${i}`,
+      block_height: 1,
+      amount: i ? '1' : '',
+      sender_address: carol,
+      receiver_address: `ak_equal_${i}`,
+      created_at: new Date(Date.UTC(2026, 0, 4)),
+    }));
+    await invitations.insert(extra);
+    // Moves half of the rows, so that the stored order is not that of the ids.
+    await db.dataSource.query(
+      `UPDATE invitations SET block_height = 2 WHERE id % 2 = 0 AND sender_address = $1`,
+      [carol],
+    );
+    try {
+      for (const field of ['amount', 'created_at']) {
+        const pages: string[] = [];
+        for (let page = 1; page <= 9; page++) {
+          pages.push(
+            ...(await hashes(`order_by=${field}&limit=5&page=${page}`)),
+          );
+        }
+        expect(new Set(pages).size).toBe(43);
+      }
+      expect((await hashes()).at(-1)).toBe('th_equal_0');
+      expect((await hashes('order_direction=ASC'))[0]).toBe('th_equal_0');
+    } finally {
+      await invitations.delete({ sender_address: carol });
+    }
   });
 
   it('narrows to the invitations of one sender', async () => {
