@@ -167,6 +167,10 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
         );
         return null;
       }
+      // Until 2026-04-21 calls to other contracts were stored as well.
+      if (tx.contract_id !== registryAddress) {
+        return null;
+      }
 
       try {
         const contract = await this.getContract(
