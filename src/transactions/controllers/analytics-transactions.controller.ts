@@ -77,7 +77,9 @@ export class AnalyticsTransactionsController {
     const startDate = query.start_date
       ? moment(query.start_date)
       : defaultStartDate;
-    const endDate = query.end_date ? moment(query.end_date) : defaultEndDate;
+    const endDate = query.end_date
+      ? moment(query.end_date).endOf('day')
+      : defaultEndDate;
 
     // Build the main query
     const queryBuilder = this.transactionsRepository
@@ -102,11 +104,12 @@ export class AnalyticsTransactionsController {
         query.token_address,
         true,
       );
-      if (token) {
-        queryBuilder.andWhere('transactions.sale_address = :sale_address', {
-          sale_address: token.sale_address,
-        });
+      if (!token) {
+        return [];
       }
+      queryBuilder.andWhere('transactions.sale_address = :sale_address', {
+        sale_address: token.sale_address,
+      });
     }
 
     // Add account filter if provided
@@ -139,7 +142,9 @@ export class AnalyticsTransactionsController {
     const startDate = query.start_date
       ? moment(query.start_date)
       : defaultStartDate;
-    const endDate = query.end_date ? moment(query.end_date) : defaultEndDate;
+    const endDate = query.end_date
+      ? moment(query.end_date).endOf('day')
+      : defaultEndDate;
 
     // Build the query to count unique users per day
     const queryBuilder = this.transactionsRepository
@@ -163,11 +168,12 @@ export class AnalyticsTransactionsController {
         query.token_address,
         true,
       );
-      if (token) {
-        queryBuilder.andWhere('transactions.sale_address = :sale_address', {
-          sale_address: token.sale_address,
-        });
+      if (!token) {
+        return [];
       }
+      queryBuilder.andWhere('transactions.sale_address = :sale_address', {
+        sale_address: token.sale_address,
+      });
     }
 
     return queryBuilder.getRawMany();

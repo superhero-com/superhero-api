@@ -2,7 +2,10 @@ import { PULL_TRENDING_TAGS_ENABLED } from '@/configs/constants';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { CreateTrendingTagsDto } from '../dto/create-trending-tags.dto';
+import {
+  CreateTrendingTagsDto,
+  TrendingTagItemDto,
+} from '../dto/create-trending-tags.dto';
 import { TrendingTag } from '../entities/trending-tags.entity';
 import { normalizeTagName } from '../utils/tag-name.util';
 
@@ -49,23 +52,32 @@ export class TrendingTagsService {
       errors: [] as string[],
     };
 
-    // if normalizedTags length, delete all trending tags
-    if (data.items.length) {
+    const valid: { item: TrendingTagItemDto; tag: string; score: number }[] =
+      [];
+    for (const item of data.items) {
+      const tag = normalizeTagName(item.tag);
+      // Number() reads a blank text as 0.
+      const score = item.score.trim() ? Number(item.score) : NaN;
+      if (!tag) {
+        results.errors.push(
+          `Tag "${item.tag}" resulted in empty normalized tag`,
+        );
+      } else if (!Number.isFinite(score)) {
+        results.errors.push(
+          `Tag "${item.tag}" has an invalid score "${item.score}"`,
+        );
+      } else {
+        valid.push({ item, tag, score });
+      }
+    }
+
+    // Nothing usable must not cost the list that is there.
+    if (valid.length) {
       await this.trendingTagRepository.clear();
     }
 
-    for (const item of data.items) {
+    for (const { item, tag: normalizedTag, score } of valid) {
       try {
-        const normalizedTag = normalizeTagName(item.tag);
-
-        // Skip if normalized tag is empty
-        if (!normalizedTag) {
-          results.errors.push(
-            `Tag "${item.tag}" resulted in empty normalized tag`,
-          );
-          continue;
-        }
-
         // Check if tag already exists
         const existingTag = await this.trendingTagRepository.findOne({
           where: { tag: normalizedTag },
@@ -73,7 +85,7 @@ export class TrendingTagsService {
 
         if (existingTag) {
           // Update existing tag
-          existingTag.score = parseFloat(item.score);
+          existingTag.score = score;
           existingTag.source = data.provider;
 
           await this.trendingTagRepository.save(existingTag);
@@ -83,7 +95,7 @@ export class TrendingTagsService {
           // Create new trending tag
           const trendingTag = this.trendingTagRepository.create({
             tag: normalizedTag,
-            score: parseFloat(item.score),
+            score,
             source: data.provider,
             description: null,
           });

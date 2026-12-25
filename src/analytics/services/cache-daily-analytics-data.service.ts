@@ -44,37 +44,45 @@ export class CacheDailyAnalyticsDataService {
       return;
     }
     this.isPullingDailyAnalyticsData = true;
-    /**
-     * decide start date:
-     * - if no analytics
-     */
-    const latestAnalytic = await this.analyticsRepository.findOne({
-      where: {},
-      order: {
-        date: 'DESC',
-      },
-    });
-
-    let startDate = latestAnalytic?.date;
-
-    if (!startDate) {
-      // find first transaction date
-      const firstTransaction = await this.transactionsRepository.findOne({
+    try {
+      /**
+       * decide start date:
+       * - if no analytics
+       */
+      const latestAnalytic = await this.analyticsRepository.findOne({
         where: {},
         order: {
-          created_at: 'ASC',
+          date: 'DESC',
         },
       });
-      startDate = firstTransaction?.created_at;
-    } else {
-      startDate = moment().subtract(7, 'day').toDate();
+
+      let startDate = latestAnalytic?.date;
+
+      if (!startDate) {
+        // find first transaction date
+        const firstTransaction = await this.transactionsRepository.findOne({
+          where: {},
+          order: {
+            created_at: 'ASC',
+          },
+        });
+        startDate = firstTransaction?.created_at;
+      } else {
+        startDate = moment().subtract(7, 'day').toDate();
+      }
+
+      const endDate = moment().add(1, 'day').toDate();
+
+      await this.pullAnalyticsDataByDateRange(startDate, endDate);
+    } catch (error: any) {
+      this.logger.error(
+        'Error pulling daily analytics data',
+        error,
+        error?.stack,
+      );
+    } finally {
+      this.isPullingDailyAnalyticsData = false;
     }
-
-    const endDate = moment().add(1, 'day').toDate();
-
-    await this.pullAnalyticsDataByDateRange(startDate, endDate);
-
-    this.isPullingDailyAnalyticsData = false;
   }
 
   async pullAnalyticsDataByDateRange(startDate: Date, endDate: Date) {

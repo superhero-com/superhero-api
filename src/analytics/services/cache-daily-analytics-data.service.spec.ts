@@ -4,6 +4,23 @@ import { CacheDailyAnalyticsDataService } from './cache-daily-analytics-data.ser
 
 const ADDRESS = 'ak_2EZDUTjrzPUikzNereYcBHMYHXaLTn9F6SJJhw6kDEiP4F4Amo';
 
+describe('CacheDailyAnalyticsDataService.pullDailyAnalyticsData', () => {
+  // It also runs unawaited at startup, where a rejection would end the process.
+  it('runs again after a failed query', async () => {
+    const findOne = jest.fn().mockRejectedValueOnce(new Error('down'));
+    const service = new CacheDailyAnalyticsDataService(
+      { findOne } as any,
+      { findOne: async () => null } as any,
+      {} as any,
+    );
+
+    await service.pullDailyAnalyticsData();
+    await service.pullDailyAnalyticsData();
+
+    expect(findOne).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('CacheDailyAnalyticsDataService.getDateRangeAnalyticsLive', () => {
   it('computes a year of active days with at most 8 queries in flight', async () => {
     const days = Array.from({ length: 366 }, (_, i) =>
