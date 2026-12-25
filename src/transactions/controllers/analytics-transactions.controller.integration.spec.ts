@@ -148,6 +148,10 @@ d('Trade analytics API (integration)', () => {
       expect(await volumes(query)).toEqual([['2026-03-03', 1.5, 2]]);
     });
 
+    it('is empty for a token that does not exist', async () => {
+      expect(await volumes('token_address=ct_unknown')).toEqual([]);
+    });
+
     it('narrows to one account, also within a token', async () => {
       expect(await volumes(`account_address=${bob}`)).toEqual([
         ['2026-03-10', 8, 1],
@@ -180,6 +184,10 @@ d('Trade analytics API (integration)', () => {
         ['2026-03-10', 2],
         ['2026-03-03', 1],
       ]);
+    });
+
+    it('is empty for a token that does not exist', async () => {
+      expect(await users('token_address=ct_unknown')).toEqual([]);
     });
 
     it('covers the requested range, its last day included', async () => {

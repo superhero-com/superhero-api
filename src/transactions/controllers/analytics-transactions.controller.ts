@@ -104,11 +104,12 @@ export class AnalyticsTransactionsController {
         query.token_address,
         true,
       );
-      if (token) {
-        queryBuilder.andWhere('transactions.sale_address = :sale_address', {
-          sale_address: token.sale_address,
-        });
+      if (!token) {
+        return [];
       }
+      queryBuilder.andWhere('transactions.sale_address = :sale_address', {
+        sale_address: token.sale_address,
+      });
     }
 
     // Add account filter if provided
@@ -167,11 +168,12 @@ export class AnalyticsTransactionsController {
         query.token_address,
         true,
       );
-      if (token) {
-        queryBuilder.andWhere('transactions.sale_address = :sale_address', {
-          sale_address: token.sale_address,
-        });
+      if (!token) {
+        return [];
       }
+      queryBuilder.andWhere('transactions.sale_address = :sale_address', {
+        sale_address: token.sale_address,
+      });
     }
 
     return queryBuilder.getRawMany();
