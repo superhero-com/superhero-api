@@ -347,7 +347,7 @@ export class ShortsMetadataService {
     const rows = await this.db.query(
       `SELECT body,revision,created_at,id FROM shorts_content
       WHERE network=$1 AND contract=$2 AND ($3::text IS NULL OR creator=$3)
-      ${options.publishedOnly ? "AND body->>'publication'='published' AND body->>'moderation'='approved'" : ''}
+      ${options.publishedOnly ? "AND body->>'publication'='published' AND body->>'moderation'='approved' AND body->'adminHidden' IS DISTINCT FROM 'true'::jsonb" : ''}
       AND ($4::bigint IS NULL OR (created_at,id)<($4,$5))
       ORDER BY created_at DESC,id DESC LIMIT $6`,
       [
