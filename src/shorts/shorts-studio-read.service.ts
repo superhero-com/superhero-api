@@ -95,7 +95,7 @@ export class ShortsStudioReadService {
       const [result] = await db.query(
         `WITH owned AS MATERIALIZED (
           SELECT id,creator,created_at,body->>'title' AS title,coalesce(body->>'reviewedTopic',body->>'topic') AS topic,
-            body->>'publication' AS publication,body->>'moderation'='rejected' OR body->'safety'->>'status'='blocked' AS restricted
+            body->>'publication' AS publication,body->>'moderation'='rejected' AS restricted
           FROM shorts_content WHERE network=$1 AND contract=$2 AND creator=$3 AND ($13::text[] IS NULL OR id=ANY($13))
         ), events AS (
           SELECT short_id,count(*) FILTER(WHERE action IN ('Liked','PaidLike')) AS likes,

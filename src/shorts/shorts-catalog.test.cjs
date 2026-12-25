@@ -46,6 +46,45 @@ function service(shorts) {
   return { api, chain, calls, records };
 }
 
+test('flagged feeds, refreshes and shared links require active wallet consent', async () => {
+  const { applyAutomaticApproval } = require('./shorts-automatic-review');
+  const { visualEvidence } = require('./testing/visual-evidence.cjs');
+  const { ShortsServiceCatalogController } = require('./shorts-service-catalog.controller');
+  const flagged = clip(1);
+  flagged.moderation = 'pending';
+  flagged.safety = visualEvidence(flagged, 'blocked');
+  assert.equal(applyAutomaticApproval(flagged), true);
+  const clean = clip(2);
+  const { api } = service([flagged, clean]);
+  const controller = new ShortsController(api);
+  let enabled = true;
+  const viewer = { canView: async header => enabled && header === 'Bearer viewer' };
+  controller.viewers = viewer;
+  const address = flagged.creator;
+  const state = { address, ids: [flagged.id, clean.id] };
+  const ids = page => page.items.map(s => s.id).sort();
+  for (const header of [undefined, 'Bearer ordinary-wallet']) {
+    assert.deepEqual(ids(await controller.feed(address, undefined, header)), [clean.id]);
+    assert.deepEqual(ids(await controller.feedState(state, header)), [clean.id]);
+    await assert.rejects(controller.shared(flagged.id, address, header), { status: 404 });
+  }
+  const token = 'Bearer viewer';
+  assert.deepEqual(ids(await controller.feed(address, undefined, token)), state.ids);
+  assert.deepEqual(ids(await controller.feedState(state, token)), state.ids);
+  assert.equal((await controller.shared(flagged.id, address, token)).nsfw, true);
+  await assert.rejects(controller.playbackDescriptor(flagged.id), { status: 404 });
+  const internal = new ShortsServiceCatalogController(api);
+  await assert.rejects(internal.descriptor(flagged.id), { status: 404 });
+  assert.equal((await internal.descriptor(flagged.id, 'nsfw-viewer-v1')).nsfw, true);
+  enabled = false;
+  assert.deepEqual(ids(await controller.feedState(state, token)), [clean.id]);
+  await assert.rejects(controller.shared(flagged.id, address, token), { status: 404 });
+  enabled = true;
+  flagged.adminHidden = true;
+  assert.deepEqual(ids(await controller.feed(address, undefined, token)), [clean.id]);
+  await assert.rejects(controller.shared(flagged.id, address, token), { status: 404 });
+});
+
 test('catalog cursors reject malformed input and bind deployment, endpoint and account', () => {
   const scope = ['ae_uat', 'ct_example', 'hash', 'studio', 'ak_creator'];
   const codec = catalogCursor(scope), position = { at: 123, id: 'clip-001' };

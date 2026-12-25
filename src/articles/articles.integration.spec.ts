@@ -248,7 +248,7 @@ d('articles on chain and IPFS (integration)', () => {
     });
   });
 
-  it('does not let old cover or inline references bypass the content check', async () => {
+  it('allows flagged cover and inline references but waits for a completed scan', async () => {
     for (const status of [null, 'review', 'blocked']) {
       await ds.query(
         'UPDATE profile_media_assets SET screen_status=$1 WHERE cid=$2',
@@ -263,7 +263,7 @@ d('articles on chain and IPFS (integration)', () => {
             .post('/api/articles/documents')
             .set('Authorization', alice)
             .send({ title: 'T', ...input })
-            .expect(400);
+            .expect(status ? 200 : 400);
         }
       } finally {
         await ds.query(

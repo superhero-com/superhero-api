@@ -1,3 +1,4 @@
+import { flagged } from './shorts-safety.service';
 import { NotFoundException } from '@nestjs/common';
 import { officialContentPolicy } from './shorts-eligibility';
 import { validateOriginalContent } from './shorts-original-content';
@@ -37,8 +38,9 @@ export function assertDeliveryEligible(
     original.safety?.sourceSha256 !== source.sha256 ||
     candidate.publication !== undefined ||
     candidate.moderation !== 'pending' ||
-    candidate.safety?.status !== 'no_flags' ||
-    candidate.safety.sourceSha256 !== source.sha256 ||
+    (candidate.safety?.status !== 'no_flags' &&
+      !(flagged(original) && flagged(candidate))) ||
+    candidate.safety?.sourceSha256 !== source.sha256 ||
     candidate.bytes !== source.bytes ||
     candidate.original.sha256 !== source.sha256 ||
     candidate.cid !== original.cid ||

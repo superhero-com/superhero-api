@@ -26,7 +26,7 @@ export interface ShortRecord {
   }[];
   safety?: import('./shorts-safety.service').VisualSafety;
   automaticApproval?: {
-    policy: 'visual-review-v1';
+    policy: 'visual-review-v1' | 'nsfw-viewer-v1';
     evidenceHash: string;
     sourceSha256: string;
     at: number;

@@ -1,7 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
-import { ImageNotCleared } from './image-screening';
 import { ProfileMediaAuth } from './profile-media-auth.service';
 import { ProfileMediaAssets } from './profile-media-assets.service';
 import { ProfileMediaDatabase } from './profile-media-database.service';
@@ -95,11 +94,9 @@ export class ProfileMediaCoordinator implements OnModuleDestroy {
             job.id,
             lease,
             invalid || job.attempts >= 3 ? 'failed' : 'queued',
-            error instanceof ImageNotCleared
-              ? error.message
-              : invalid
-                ? 'Choose a valid still JPEG, PNG or WebP image up to 24 megapixels.'
-                : 'Image processing is unavailable. Please try again later.',
+            invalid
+              ? 'Choose a valid still JPEG, PNG or WebP image up to 24 megapixels.'
+              : 'Image processing is unavailable. Please try again later.',
           ],
         );
       }

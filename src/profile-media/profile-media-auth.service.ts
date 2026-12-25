@@ -41,27 +41,44 @@ export class ProfileMediaAuth {
         429,
       );
   }
-  async challenge(address: string, purpose?: 'post', requestOrigin?: string) {
+  async challenge(
+    address: string,
+    purpose?: 'post' | 'nsfw',
+    requestOrigin?: string,
+  ) {
     if (!imageAddress(address))
       throw new BadRequestException('Invalid wallet address');
     await this.rate(`challenge:${address}`, 10, 300);
     const id = randomBytes(24).toString('hex');
     const expiresAt = Date.now() + 300000;
-    const title =
-      purpose === 'post' ? 'Superhero post images' : 'Superhero profile images';
+    const viewing = purpose === 'nsfw';
+    const title = viewing
+      ? 'Superhero NSFW viewing'
+      : purpose === 'post'
+        ? 'Superhero post images'
+        : 'Superhero profile images';
     const action =
       purpose === 'post'
         ? 'Publishing a post requires a separate signature.'
         : 'Changing your avatar or cover requires a separate signature.';
-    const message = `${title}\nOrigin: ${profileMediaOrigin(this.config, requestOrigin)}\nNetwork: ${this.config.network}\nContract: ${this.config.contract}\nAddress: ${address}\nNonce: ${id}\nExpires: ${new Date(expiresAt).toISOString()}\nAllow image uploads for 30 minutes. ${action} No tokens are transferred.`;
+    const permission = viewing
+      ? 'Show flagged images and Shorts for 30 minutes. This grants no upload or spending permission.'
+      : `Allow image uploads for 30 minutes. ${action}`;
+    const message = `${title}\nOrigin: ${profileMediaOrigin(this.config, requestOrigin)}\nNetwork: ${this.config.network}\nContract: ${this.config.contract}\nAddress: ${address}\nNonce: ${id}\nExpires: ${new Date(expiresAt).toISOString()}\n${permission} No tokens are transferred.`;
     await this.db.query(
       `INSERT INTO profile_media_auth(scope,id,address,kind,message,expires_at)
       VALUES($1,$2,$3,'challenge',$4,$5)`,
-      [this.config.scope, id, address, message, new Date(expiresAt)],
+      [
+        this.config.scope,
+        viewing ? 'nsfw:' + id : id,
+        address,
+        message,
+        new Date(expiresAt),
+      ],
     );
     return { id, message, expiresAt };
   }
-  async verify(id: string, signature: string) {
+  async verify(id: string, signature: string, purpose?: 'nsfw') {
     if (
       typeof id !== 'string' ||
       !/^[a-f0-9]{48}$/.test(id) ||
@@ -72,7 +89,7 @@ export class ProfileMediaAuth {
     const rows = await this.db.query(
       `DELETE FROM profile_media_auth WHERE scope=$1 AND id=$2
       AND kind='challenge' RETURNING *`,
-      [this.config.scope, id],
+      [this.config.scope, purpose === 'nsfw' ? 'nsfw:' + id : id],
     );
     const row = rows[0]?.[0] ?? rows[0];
     if (
@@ -86,7 +103,12 @@ export class ProfileMediaAuth {
     await this.db.query(
       `INSERT INTO profile_media_auth(scope,id,address,kind,expires_at)
       VALUES($1,$2,$3,'session',$4)`,
-      [this.config.scope, this.hash(token), row.address, new Date(expiresAt)],
+      [
+        this.config.scope,
+        purpose === 'nsfw' ? 'nsfw:' + this.hash(token) : this.hash(token),
+        row.address,
+        new Date(expiresAt),
+      ],
     );
     return {
       token,
@@ -106,11 +128,34 @@ export class ProfileMediaAuth {
       throw new UnauthorizedException('Sign in with your wallet');
     return rows[0].address;
   }
-  async logout(header: string) {
+  // Only an explicit signed viewing challenge creates this read-only session.
+  // The streaming service rechecks its digest over the signed service channel.
+  async viewerActive(digest: string) {
+    if (!this.config.enabled || !/^[a-f0-9]{64}$/.test(digest)) return false;
+    const rows = await this.db.query(
+      `SELECT 1 FROM profile_media_auth WHERE scope=$1 AND id=$2
+       AND kind='session' AND expires_at>now()`,
+      [this.config.scope, 'nsfw:' + digest],
+    );
+    return rows.length === 1;
+  }
+
+  async canView(header?: string) {
+    return (
+      typeof header === 'string' &&
+      /^Bearer [a-f0-9]{64}$/.test(header) &&
+      this.viewerActive(this.hash(header.slice(7)))
+    );
+  }
+
+  async logout(header: string, viewing = false) {
     if (/^Bearer [a-f0-9]{64}$/.test(header || ''))
       await this.db.query(
         `DELETE FROM profile_media_auth WHERE scope=$1 AND id=$2 AND kind='session'`,
-        [this.config.scope, this.hash(header.slice(7))],
+        [
+          this.config.scope,
+          (viewing ? 'nsfw:' : '') + this.hash(header.slice(7)),
+        ],
       );
   }
   async acquireUpload(): Promise<string> {

@@ -6,7 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { imageCleared, IMAGE_POLICY } from './image-screening';
+import { imageCleared, imageScreened, IMAGE_POLICY } from './image-screening';
 import { ProfileMediaDatabase } from './profile-media-database.service';
 import { ProfileMediaRemote, ImageJob } from './profile-media-remote.service';
 import {
@@ -16,7 +16,7 @@ import {
   ProfileMediaConfig,
 } from './profile-media.config';
 
-/** Reserve catalog space before Shorts pins an image. No image bytes enter the API. */
+/** Reserve catalog space before Shorts pins an image. Upload bytes stay on the worker. */
 @Injectable()
 export class ProfileMediaAssets {
   constructor(
@@ -75,9 +75,9 @@ export class ProfileMediaAssets {
       throw new ServiceUnavailableException('Image commitment mismatch');
     if (asset.ready) await this.storage.discard(prepared.cid, prepared.ticket);
     else await this.storage.pin(prepared.cid, prepared.ticket);
-    // prepare() requires a current clean receipt, even for a duplicate upload.
+    // Preserve the scanner decision, including on duplicate uploads.
     const [saved] = await this.db.query(
-      `UPDATE profile_media_assets SET ready=true, screen_policy=$3, screen_status='no_flags',
+      `UPDATE profile_media_assets SET ready=true, screen_policy=$3, screen_status=$5,
         screen_after=NULL,screen_lease=NULL WHERE scope=$1 AND cid=$2 AND files=$4::jsonb
         AND cleanup_requested_at IS NULL AND deleted_at IS NULL RETURNING cid`,
       [
@@ -85,6 +85,7 @@ export class ProfileMediaAssets {
         prepared.cid,
         IMAGE_POLICY,
         JSON.stringify(prepared.files),
+        prepared.status,
       ],
     );
     if (!saved.length)
@@ -152,12 +153,17 @@ export class ProfileMediaAssets {
     return { visibility: imageCleared(asset) ? 'visible' : 'hidden' };
   }
 
-  async image(cid: string, name: string) {
+  async image(cid: string, name: string, viewing = false) {
     const asset = await this.publicAsset(cid);
-    if (!imageCleared(asset) || !['image.webp', 'thumb.webp'].includes(name))
+    if (
+      !(viewing ? imageScreened(asset) : imageCleared(asset)) ||
+      !['image.webp', 'thumb.webp'].includes(name)
+    )
       throw new NotFoundException('Image not found');
     const file = asset.files.find((entry: any) => entry.name === name);
     if (!file) throw new NotFoundException('Image not found');
-    return this.storage.location(cid, file);
+    return imageCleared(asset)
+      ? this.storage.location(cid, file)
+      : this.storage.restrictedImage(cid, file);
   }
 }

@@ -123,8 +123,15 @@ export class ProfileMediaController {
   @Post('auth/verify')
   @UseGuards(ProfileMediaGate)
   verify(@Body() body: ImageVerifyDto) {
-    return this.auth.verify(body.id, body.signature);
+    return this.auth.verify(body.id, body.signature, body.purpose);
   }
+  @Post('auth/viewer/logout')
+  @UseGuards(ProfileMediaGate)
+  async logoutViewer(@Headers('authorization') header: string) {
+    await this.auth.logout(header, true);
+    return { loggedOut: true };
+  }
+
   @Post('auth/logout')
   @UseGuards(ProfileMediaGate, ProfileMediaSession)
   async logout(@Req() request: ImageRequest) {
@@ -249,9 +256,16 @@ export class ProfileMediaController {
   }
   @Get('batch')
   @UseGuards(ProfileMediaGate)
-  batch(@Query('addresses') addresses: string) {
+  @Header('Cache-Control', 'private, no-store')
+  async batch(
+    @Query('addresses') addresses: string,
+    @Headers('authorization') header?: string,
+  ) {
     if (typeof addresses !== 'string' || addresses.length > 5000)
       throw new BadRequestException('Request up to 50 wallet addresses');
-    return this.media.batch(addresses.split(','));
+    return this.media.batch(
+      addresses.split(','),
+      await this.auth.canView(header),
+    );
   }
 }

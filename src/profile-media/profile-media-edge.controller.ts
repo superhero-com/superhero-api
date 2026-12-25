@@ -2,12 +2,14 @@ import {
   Controller,
   Get,
   Header,
+  Headers,
   Param,
   Res,
   ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { Response } from 'express';
+import { ProfileMediaAuth } from './profile-media-auth.service';
 import { ProfileMediaAssets } from './profile-media-assets.service';
 import { ProfileMediaDatabase } from './profile-media-database.service';
 import { ProfileMediaRemote } from './profile-media-remote.service';
@@ -20,6 +22,7 @@ export class ProfileMediaEdgeController {
     private readonly assets: ProfileMediaAssets,
     private readonly db: ProfileMediaDatabase,
     private readonly remote: ProfileMediaRemote,
+    private readonly auth: ProfileMediaAuth,
   ) {}
   @Get('health')
   async health() {
@@ -39,9 +42,21 @@ export class ProfileMediaEdgeController {
     @Param('cid') cid: string,
     @Param('file') file: string,
     @Res() response: Response,
+    @Headers('authorization') header?: string,
   ) {
-    response.set('Cache-Control', 'no-store');
-    const location = await this.assets.image(cid, file);
+    response.set('Cache-Control', 'private, no-store');
+    const location = await this.assets.image(
+      cid,
+      file,
+      await this.auth.canView(header),
+    );
+    if (Buffer.isBuffer(location)) {
+      response
+        .set('X-Content-Type-Options', 'nosniff')
+        .type('image/webp')
+        .send(location);
+      return;
+    }
     response.redirect(302, location);
   }
 }
