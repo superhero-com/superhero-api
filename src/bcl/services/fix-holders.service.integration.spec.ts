@@ -123,4 +123,19 @@ d('FixHoldersService (integration)', () => {
 
     expect(adds).toBe(1);
   });
+
+  // It also runs unawaited at startup, where a rejection would end the process.
+  it('runs again after the tokens could not be read', async () => {
+    await store(['ct_sale', 1]);
+    await db.dataSource.query('ALTER TABLE token RENAME TO token_away');
+    try {
+      await service.fixBrokenHolders();
+    } finally {
+      await db.dataSource.query('ALTER TABLE token_away RENAME TO token');
+    }
+
+    await service.fixBrokenHolders();
+
+    expect(queued()).toEqual(['ct_sale']);
+  });
 });

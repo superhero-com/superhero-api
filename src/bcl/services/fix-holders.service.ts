@@ -146,9 +146,17 @@ export class FixHoldersService {
     this.fixingTokensHolders = true;
     this.logger.log('Fixing broken holders...');
 
-    await this.checkTokensWithoutHolders();
-    this.logger.log('Fixing broken holders... done');
-    this.fixingTokensHolders = false;
+    try {
+      await this.checkTokensWithoutHolders();
+      this.logger.log('Fixing broken holders... done');
+    } catch (error: any) {
+      this.logger.error(
+        `FixHoldersService.fixBrokenHolders: ${error.message}`,
+        error.stack,
+      );
+    } finally {
+      this.fixingTokensHolders = false;
+    }
   }
 
   async checkTokensWithoutHolders() {
