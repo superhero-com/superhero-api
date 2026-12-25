@@ -3,6 +3,7 @@ import { CommunityFactoryService } from '@/ae/community-factory.service';
 import { BadRequestException, Controller, Get, Query } from '@nestjs/common';
 import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
+import BigNumber from 'bignumber.js';
 import moment from 'moment';
 import { Repository } from 'typeorm';
 import { DailyTokenCountDto } from './dto/daily-token-count.dto';
@@ -102,7 +103,9 @@ export class AnalyticTokensController {
       .getRawOne();
 
     const sum = result.sum || '0';
-    const sum_data = await this.aePricingService.getPriceData(sum);
+    const sum_data = await this.aePricingService.getPriceData(
+      new BigNumber(sum),
+    );
 
     return {
       sum,

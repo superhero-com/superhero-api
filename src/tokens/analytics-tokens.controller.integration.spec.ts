@@ -4,7 +4,9 @@ import BigNumber from 'bignumber.js';
 import moment from 'moment';
 import request from 'supertest';
 import { AePricingService } from '@/ae-pricing/ae-pricing.service';
+import { CoinPrice } from '@/ae-pricing/entities/coin-price.entity';
 import { CommunityFactoryService } from '@/ae/community-factory.service';
+import { CURRENCIES } from '@/configs';
 import { stopClock } from '@/test/harness/clock';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { repositories, startHttpApp } from '@/test/harness/http';
@@ -33,17 +35,24 @@ d('Token analytics API (integration)', () => {
     );
 
   beforeAll(async () => {
-    db = await createIsolatedDatabase({ entities: [Token], migrations: [] });
+    db = await createIsolatedDatabase({
+      entities: [Token, CoinPrice],
+      migrations: [],
+    });
     await db.dataSource.synchronize();
+    const prices = db.dataSource.getRepository(CoinPrice);
+    await prices.insert({
+      rates: Object.fromEntries(
+        CURRENCIES.map(({ code }) => [code, code === 'usd' ? 0.5 : 2]),
+      ) as any,
+    });
     app = await startHttpApp({
       controllers: [AnalyticTokensController],
       providers: [
         ...repositories(db.dataSource, Token),
         {
           provide: AePricingService,
-          useValue: {
-            getPriceData: async (ae: BigNumber) => ({ ae: ae.toString() }),
-          },
+          useValue: new AePricingService({} as any, prices),
         },
         {
           provide: CommunityFactoryService,
@@ -113,7 +122,7 @@ d('Token analytics API (integration)', () => {
   });
 
   describe('GET /analytics/total-market-cap', () => {
-    it('adds up the listed tokens', async () => {
+    it('adds up the listed tokens, in every currency', async () => {
       const cap = (market_cap: string, unlisted = false) =>
         ['2026-01-01', { market_cap: new BigNumber(market_cap), unlisted }] as [
           string,
@@ -123,14 +132,18 @@ d('Token analytics API (integration)', () => {
 
       expect(await get('total-market-cap')).toEqual({
         sum: '42.5',
-        sum_data: { ae: '42.5' },
+        sum_data: {
+          ae: '42.5',
+          ...Object.fromEntries(CURRENCIES.map(({ code }) => [code, '85'])),
+          usd: '21.25',
+        },
       });
     });
 
     it('is zero without tokens', async () => {
-      expect(await get('total-market-cap')).toEqual({
+      expect(await get('total-market-cap')).toMatchObject({
         sum: '0',
-        sum_data: { ae: '0' },
+        sum_data: { ae: '0', usd: '0' },
       });
     });
   });
