@@ -53,8 +53,14 @@ export async function startFakeMiddleware(chain: MiddlewareTx[], pageSize = 2) {
     };
   };
 
+  let isDown: (url: URL) => boolean = () => false;
   const server = createServer((req, res) => {
-    const body = answer(new URL(req.url!, 'http://middleware'));
+    const url = new URL(req.url!, 'http://middleware');
+    if (isDown(url)) {
+      res.writeHead(503).end();
+      return;
+    }
+    const body = answer(url);
     res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body ?? { error: 'not found' }));
   });
@@ -62,6 +68,10 @@ export async function startFakeMiddleware(chain: MiddlewareTx[], pageSize = 2) {
 
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    /** Answers the requests that match with 503 from now on. */
+    goDown: (when: typeof isDown) => {
+      isDown = when;
+    },
     stop: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

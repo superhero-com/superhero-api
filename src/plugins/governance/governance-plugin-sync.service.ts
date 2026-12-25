@@ -164,11 +164,31 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
     const newlyRegistered = this.pollRegistry.register(persistedPollAddress);
 
     // Only backfill on the first successful registration in this session.
-    // Polls seeded from the DB at startup return false here (they already
-    // have all historical votes in `txs`), and repeat re-processings of the
-    // same add_poll (auto-update / reorg) don't re-scan MDW.
+    // Polls seeded from the DB at startup return false here (the sweep of every
+    // boot fetches what they miss), and repeat re-processings of the same
+    // add_poll (reorg) don't re-scan MDW.
     if (newlyRegistered) {
       await this.backfillPollVotes(persistedPollAddress, tx.hash);
+    }
+  }
+
+  /**
+   * Asks for the votes of every stored poll, not only of new ones: nothing else
+   * notices that an outage or a restart cut an earlier fetch short.
+   */
+  async fetchMissingVotes(): Promise<void> {
+    const addPolls = await this.txRepository.find({
+      where: { function: GOVERNANCE_CONTRACT.FUNCTIONS.add_poll },
+      select: { hash: true, data: true },
+    });
+    const polls = new Map<string, string>();
+    for (const tx of addPolls) {
+      const pollAddress = tx.data?.[this.pluginName]?.data?.poll_address;
+      if (pollAddress) polls.set(pollAddress, tx.hash);
+    }
+    for (const [pollAddress, addPollTxHash] of polls) {
+      this.pollRegistry.register(pollAddress);
+      await this.backfillPollVotes(pollAddress, addPollTxHash);
     }
   }
 
@@ -355,14 +375,17 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
 
     if (tx.function == GOVERNANCE_CONTRACT.FUNCTIONS.vote) {
       const decodedLogs = pluginLogs.data[0];
-      let balance = '0';
+      // Kept when a vote is decoded again: a failed read would reset it to '0'.
+      let balance = tx.data?.[this.pluginName]?.data?.voter_balance ?? '0';
       const voter = decodedLogs.args[1];
-      try {
-        balance = await this.aeSdkService.sdk.getBalance(voter, {
-          height: tx.block_height,
-          format: AE_AMOUNT_FORMATS.AE,
-        });
-      } catch (error) {}
+      if (balance === '0') {
+        try {
+          balance = await this.aeSdkService.sdk.getBalance(voter, {
+            height: tx.block_height,
+            format: AE_AMOUNT_FORMATS.AE,
+          });
+        } catch (error) {}
+      }
       return {
         poll_address: decodedLogs.contract.address,
         poll: decodedLogs.args[0],
@@ -513,7 +536,8 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
    *   * Budgeted: we walk at most VOTE_BACKFILL_PAGE_SAFETY pages to avoid
    *     pathological loops if a poll has an unexpectedly huge vote history.
    *   * Best-effort: any error is logged and swallowed. The poll is still
-   *     registered, and future votes for it will be accepted at ingest.
+   *     registered, and future votes for it will be accepted at ingest. The
+   *     next boot fetches the rest.
    */
   private async backfillPollVotes(
     pollAddress: string,
