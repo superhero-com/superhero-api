@@ -18,6 +18,7 @@ import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
 import { decode } from '@aeternity/aepp-sdk';
 import { verifyAeAddressSignature } from '../profile/services/profile-signature.util';
+import { imageCleared } from './image-screening';
 import { ProfileMediaDatabase } from './profile-media-database.service';
 import { ProfileMediaChain } from './profile-media-chain.service';
 import {
@@ -62,7 +63,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
       try {
         await this.chain.ensureProviders();
         await this.db.query(
-          'SELECT ready,deleted_at FROM profile_media_assets LIMIT 0',
+          'SELECT ready,deleted_at,screen_policy,screen_status FROM profile_media_assets LIMIT 0',
         );
       } catch {
         this.config.enabled = false;
@@ -102,7 +103,10 @@ export class ProfileMediaService implements OnApplicationBootstrap {
           !asset ||
           asset.address !== address ||
           asset.role !== role ||
-          !asset.ready
+          !asset.ready ||
+          asset.cleanup_requested_at ||
+          asset.deleted_at ||
+          !imageCleared(asset)
         )
           throw new BadRequestException(
             'Choose an available image uploaded by this wallet',
@@ -172,7 +176,13 @@ export class ProfileMediaService implements OnApplicationBootstrap {
         throw new BadRequestException('Wallet signature verification failed');
       if (row.cid) {
         const asset = await this.asset(row.cid);
-        if (!asset.ready) throw new GoneException('This image is unavailable');
+        if (
+          !asset.ready ||
+          asset.cleanup_requested_at ||
+          asset.deleted_at ||
+          !imageCleared(asset)
+        )
+          throw new GoneException('This image is unavailable');
       }
       const pending = await db.query(
         `SELECT id FROM profile_media_writes WHERE scope=$1 AND state IN ('signed','submitted') LIMIT 1`,
@@ -354,7 +364,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     const cids = [links.avatar, links.cover].filter(imageCid);
     if (!cids.length) return result;
     const assets = await this.db.query(
-      `SELECT cid,address,role,ready,last_linked_at FROM profile_media_assets WHERE scope=$1 AND cid=ANY($2::text[])`,
+      `SELECT cid,address,role,ready,last_linked_at,screen_policy,screen_status,cleanup_requested_at,deleted_at FROM profile_media_assets WHERE scope=$1 AND cid=ANY($2::text[])`,
       [this.config.scope, cids],
     );
     for (const asset of assets) {
@@ -370,6 +380,12 @@ export class ProfileMediaService implements OnApplicationBootstrap {
           'UPDATE profile_media_assets SET last_linked_at=now() WHERE scope=$1 AND cid=$2 AND ready AND last_linked_at IS NULL',
           [this.config.scope, asset.cid],
         );
+      if (
+        !imageCleared(asset) ||
+        asset.cleanup_requested_at ||
+        asset.deleted_at
+      )
+        continue;
       const url = `${this.config.publicUrl}/images/${asset.cid}`;
       if (asset.role === 'avatar') {
         result.avatarurl = `${url}/image.webp`;

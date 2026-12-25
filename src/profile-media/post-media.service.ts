@@ -1,5 +1,6 @@
 import { imageReference } from './image-reference';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { IMAGE_POLICY } from './image-screening';
 import { ProfileMediaDatabase } from './profile-media-database.service';
 import {
   imageCid,
@@ -33,9 +34,10 @@ export class PostMediaService {
       const rows = await db.query(
         `SELECT cid FROM profile_media_assets WHERE scope=$1 AND address=$2
         AND role='post' AND cid=ANY($3::text[]) AND ready
+        AND screen_policy=$4 AND screen_status='no_flags'
         AND cleanup_requested_at IS NULL AND deleted_at IS NULL
         ORDER BY cid FOR UPDATE`,
-        [this.config.scope, address, cids],
+        [this.config.scope, address, cids, IMAGE_POLICY],
       );
       if (rows.length !== cids.length)
         throw new BadRequestException(

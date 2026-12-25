@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ProfileMediaAuth } from '@/profile-media/profile-media-auth.service';
+import { IMAGE_POLICY } from '../profile-media/image-screening';
 import { ProfileMediaDatabase } from '@/profile-media/profile-media-database.service';
 import {
   PROFILE_MEDIA_CONFIG,
@@ -146,9 +147,10 @@ export class ArticleDocuments {
     const rows = await (transaction ?? this.db).query(
       `SELECT cid FROM profile_media_assets WHERE scope=$1 AND address=$2
         AND role='post' AND cid=ANY($3::text[]) AND ready
+        AND screen_policy=$4 AND screen_status='no_flags'
         AND cleanup_requested_at IS NULL AND deleted_at IS NULL
         ORDER BY cid ${transaction ? 'FOR UPDATE' : ''}`,
-      [this.media.scope, owner, cids],
+      [this.media.scope, owner, cids, IMAGE_POLICY],
     );
     if (rows.length !== cids.length)
       throw new BadRequestException(
