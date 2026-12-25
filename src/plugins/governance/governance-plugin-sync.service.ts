@@ -10,6 +10,7 @@ import {
 } from '@/utils/common';
 import { ITransaction } from '@/utils/types';
 import camelcaseKeysDeep from 'camelcase-keys-deep';
+import { AciContractCallEncoder } from '@aeternity/aepp-calldata';
 import { AE_AMOUNT_FORMATS, Encoded } from '@aeternity/aepp-sdk';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -29,6 +30,31 @@ const GOVERNANCE_VOTE_FUNCTIONS = new Set<string>([
   GOVERNANCE_CONTRACT.FUNCTIONS.vote,
   GOVERNANCE_CONTRACT.FUNCTIONS.revoke_vote,
 ]);
+
+const pollEncoder = new AciContractCallEncoder(GovernancePollACI);
+
+/**
+ * The middleware returns no decoded arguments for contracts of older compilers,
+ * which is every poll before June 2021. The result has the shape it uses otherwise.
+ */
+function decodePollInitArgs(callData: string): Array<{ value: unknown }> {
+  const [metadata, voteOptions, closeHeight] = pollEncoder.decodeCall(
+    'Poll',
+    'init',
+    callData as Encoded.ContractBytearray,
+  ).args as [
+    { title: string; description: string; link: string },
+    Map<bigint, string>,
+    bigint | undefined,
+  ];
+  return [
+    { value: [metadata.title, metadata.description, metadata.link, [0]] },
+    {
+      value: [...voteOptions].map(([key, val]) => ({ key: Number(key), val })),
+    },
+    { value: closeHeight === undefined ? [0] : [1, Number(closeHeight)] },
+  ];
+}
 
 @Injectable()
 export class GovernancePluginSyncService extends BasePluginSyncService {
@@ -289,7 +315,9 @@ export class GovernancePluginSyncService extends BasePluginSyncService {
         return null;
       }
 
-      const contractCreateTxArgs = createTx.raw?.args;
+      const contractCreateTxArgs =
+        createTx.raw?.args ||
+        (createTx.raw?.callData && decodePollInitArgs(createTx.raw.callData));
       if (!contractCreateTxArgs || !Array.isArray(contractCreateTxArgs)) {
         this.logger.warn(
           `Invalid contract create tx args for poll address ${pollAddress} in transaction ${tx.hash}`,
