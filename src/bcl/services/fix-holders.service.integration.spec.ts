@@ -3,7 +3,6 @@ import { Logger } from '@nestjs/common';
 import BigNumber from 'bignumber.js';
 import { createIsolatedDatabase, IsolatedDb } from '@/test/harness/db';
 import { FakeQueue } from '@/test/harness/fake-queue';
-import { TokenHolder } from '@/tokens/entities/token-holders.entity';
 import { Token } from '@/tokens/entities/token.entity';
 import { FixHoldersService } from './fix-holders.service';
 
@@ -32,7 +31,7 @@ d('FixHoldersService (integration)', () => {
   beforeAll(async () => {
     Logger.overrideLogger(false);
     db = await createIsolatedDatabase({
-      entities: [Token, TokenHolder],
+      entities: [Token],
       migrations: [],
     });
     await db.dataSource.synchronize();
@@ -49,7 +48,6 @@ d('FixHoldersService (integration)', () => {
     queue = new FakeQueue();
     service = new FixHoldersService(
       db.dataSource.getRepository(Token),
-      db.dataSource.getRepository(TokenHolder),
       queue as any,
     );
   });
