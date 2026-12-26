@@ -10,6 +10,7 @@ import {
   trustedOrigin,
 } from '../configs/deployment-origins';
 import { NETWORKS } from '../configs/network';
+import { parseAllowedOrigins } from '../configs/allowed-origins';
 import { shortsSecretValue } from '../shorts/shorts-environment';
 
 export const PROFILE_MEDIA_CONFIG = Symbol('PROFILE_MEDIA_CONFIG');
@@ -111,6 +112,18 @@ function webOrigins(network: 'ae_mainnet' | 'ae_uat') {
     .filter(Boolean)
     .map((value) => trustedOrigin(value, 'profile media'));
   return { origin, origins: [...new Set([origin, ...extra])] };
+}
+
+/** Cookie-authenticated viewer reads and writes use the same origin policy as CORS. */
+export function viewerOrigins(
+  config: ProfileMediaConfig,
+  allowed = parseAllowedOrigins(),
+) {
+  if (!config.enabled) return [];
+  return (config.origins ?? [config.origin]).filter(
+    (origin) =>
+      allowed === true || (Array.isArray(allowed) && allowed.includes(origin)),
+  );
 }
 
 /** The sign-in origin for a request: its Origin when allowed, else the default. */
