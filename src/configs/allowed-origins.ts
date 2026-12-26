@@ -4,11 +4,8 @@
  *
  * This API is intentionally **public**: it is consumed from browsers by
  * third-party dashboards, explorers, and apps we do not know about in
- * advance. Locking CORS down to a hard-coded allowlist would break all of
- * those consumers without providing a real security benefit — the app has
- * no cookie/session auth, and all admin surfaces require an explicit
- * `x-admin-api-key` / `Authorization: Bearer` header which browsers do
- * not attach cross-origin automatically.
+ * advance. Cookie-authenticated viewer routes have a separate, narrower
+ * allowlist that also respects any configured deployment restrictions.
  *
  * Behaviour:
  *  - unset / empty → `true` (allow every origin; the default)

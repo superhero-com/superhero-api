@@ -2,6 +2,7 @@ import { ProfileMediaRemote } from './profile-media-remote.service';
 import {
   BadRequestException,
   Body,
+  ForbiddenException,
   CanActivate,
   Controller,
   ExecutionContext,
@@ -16,13 +17,17 @@ import {
   Post,
   Query,
   Req,
+  Res,
   ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { shortsClientIdentity } from '../shorts/shorts-rate.config';
-import { ProfileMediaAuth } from './profile-media-auth.service';
+import {
+  ProfileMediaAuth,
+  VIEWER_SESSION_MS,
+} from './profile-media-auth.service';
 import { PostMediaService } from './post-media.service';
 import { ProfileMediaService } from './profile-media.service';
 import { ProfileMediaUploads } from './profile-media-uploads.service';
@@ -31,11 +36,13 @@ import {
   PROFILE_MEDIA_CONFIG,
   ProfileMediaConfig,
   profileMediaOrigin,
+  viewerOrigins,
 } from './profile-media.config';
 import {
   PostAttachmentsDto,
   ImageChallengeDto,
   ImageVerifyDto,
+  ViewerSettingsDto,
   ImageClaimDto,
   ImageSubmitDto,
   ImageUploadDto,
@@ -44,6 +51,23 @@ import {
 } from './profile-media.dto';
 
 type ImageRequest = Request & { imageAddress: string };
+const viewerCookie = '__Secure-superhero-viewer';
+const viewerCookieOptions = {
+  path: '/api/profile-media/auth/viewer',
+  httpOnly: true,
+  secure: true,
+  sameSite: 'strict' as const,
+};
+
+function viewerKey(req: Request) {
+  return (
+    req.headers.cookie
+      ?.split(';')
+      .map((part) => part.trim())
+      .find((part) => part.startsWith(viewerCookie + '='))
+      ?.slice(viewerCookie.length + 1) ?? ''
+  );
+}
 @Injectable()
 export class ProfileMediaGate implements CanActivate {
   private readonly client?: ReturnType<typeof shortsClientIdentity>;
@@ -121,14 +145,83 @@ export class ProfileMediaController {
     return this.auth.challenge(body.address, body.purpose, requestOrigin);
   }
   @Post('auth/verify')
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(ProfileMediaGate)
   verify(@Body() body: ImageVerifyDto) {
-    return this.auth.verify(body.id, body.signature, body.purpose);
+    if (body.purpose === 'nsfw') throw new ForbiddenException();
+    return this.auth.verify(body.id, body.signature);
   }
+  private viewerOrigin(request: Request) {
+    const origin = request.headers.origin;
+    if (!origin || !viewerOrigins(this.config).includes(origin))
+      throw new ForbiddenException();
+    return origin;
+  }
+
+  @Post('auth/viewer/verify')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(ProfileMediaGate)
+  async signInViewer(
+    @Body() body: ImageVerifyDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const origin = this.viewerOrigin(req);
+    const { viewerKey: key, address } = await this.auth.verify(
+      body.id,
+      body.signature,
+      'nsfw',
+      origin,
+    );
+    if (!key) throw new ForbiddenException();
+    const { state } = await this.auth.settings(key, origin, address);
+    res.cookie(viewerCookie, key, {
+      ...viewerCookieOptions,
+      maxAge: VIEWER_SESSION_MS,
+    });
+    return state;
+  }
+
+  @Post('auth/viewer/settings')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(ProfileMediaGate)
+  async viewerSettings(
+    @Req() req: Request,
+    @Body() body: ViewerSettingsDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const origin = this.viewerOrigin(req);
+    const key = viewerKey(req);
+    if (!key && body.showNsfw === undefined) return { signedIn: false };
+    const { renewed, state } = await this.auth.settings(
+      key,
+      origin,
+      body.address,
+      body.showNsfw,
+    );
+    // A normal refresh must not overwrite a different tab's sign-in cookie.
+    if (renewed) {
+      res.cookie(viewerCookie, key, {
+        ...viewerCookieOptions,
+        expires: new Date(state.expiresAt),
+      });
+    }
+    return state;
+  }
+
   @Post('auth/viewer/logout')
   @UseGuards(ProfileMediaGate)
-  async logoutViewer(@Headers('authorization') header: string) {
+  async logoutViewer(
+    @Headers('authorization') header: string,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const key = viewerKey(req);
+    const origin = this.viewerOrigin(req);
+    const matching =
+      key && header === 'Bearer ' + this.auth.viewerToken(key, origin);
     await this.auth.logout(header, true);
+    if (matching) res.clearCookie(viewerCookie, viewerCookieOptions);
     return { loggedOut: true };
   }
 

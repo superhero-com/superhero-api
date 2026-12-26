@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsIn,
+  IsBoolean,
   IsOptional,
   IsArray,
   ArrayMinSize,
@@ -23,6 +24,13 @@ export class ImageChallengeDto {
   @IsIn(['post', 'nsfw'])
   purpose?: 'post' | 'nsfw';
   @ApiProperty() @IsString() @MaxLength(100) address: string;
+}
+export class ViewerSettingsDto {
+  @ApiProperty() @IsString() @MaxLength(100) address: string;
+  @ApiProperty({ required: false })
+  @ValidateIf((body) => body.showNsfw !== undefined)
+  @IsBoolean()
+  showNsfw?: boolean;
 }
 export class ImageVerifyDto {
   @IsOptional()

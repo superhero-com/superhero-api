@@ -18,6 +18,12 @@ import { resolveTrustProxyValue } from './configs/trust-proxy';
 import { registerProcessGuards } from './process-guards';
 import { registerRootNotFoundHandler } from './root-not-found';
 import { registerBodyParsers } from './body-parsers';
+import {
+  PROFILE_MEDIA_CONFIG,
+  ProfileMediaConfig,
+  viewerOrigins,
+} from './profile-media/profile-media.config';
+import type { Request } from 'express';
 
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const bootstrapLogger = new Logger('Bootstrap');
@@ -51,19 +57,25 @@ async function bootstrap() {
   // shrink 70-85% under gzip.
   app.use(compression());
 
-  // This is a public API — by default we allow every browser origin so
-  // unknown third-party consumers (explorers, dashboards, embeds) can
-  // call us. Operators can still pin to an allowlist via
-  // `ALLOWED_ORIGINS` for private deployments. Credentials are only
-  // enabled when an explicit allowlist is configured, because browsers
-  // reject `Access-Control-Allow-Credentials: true` alongside a wildcard
-  // origin. The one cookie we set (the affiliation dashboard session) is only
-  // ever sent same-origin, which does not go through CORS at all, so this
-  // setting does not affect it.
-  app.enableCors({
+  const publicCors = {
     origin: parseAllowedOrigins(),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: hasExplicitAllowlist(),
+  };
+  const media = app.get<ProfileMediaConfig>(PROFILE_MEDIA_CONFIG);
+  const viewerCorsOrigins = viewerOrigins(media, publicCors.origin);
+  app.enableCors((req: Request, done) => {
+    // Only the configured wallet origins can resume a browser session.
+    done(
+      null,
+      req.path.startsWith('/api/profile-media/auth/viewer/')
+        ? {
+            origin: viewerCorsOrigins,
+            methods: ['POST', 'OPTIONS'],
+            credentials: true,
+          }
+        : publicCors,
+    );
   });
   // Behind a reverse proxy (nginx / ELB / Cloudflare) Express otherwise reports
   // the proxy's IP as `req.ip` for every client, which collapses the per-IP
