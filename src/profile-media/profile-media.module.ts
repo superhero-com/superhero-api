@@ -1,3 +1,5 @@
+import { ArticlesModule } from '../articles/articles.module';
+import { ArticleCovers } from './article-covers.service';
 import { ProfileMediaEdgeController } from './profile-media-edge.controller';
 import { ProfileMediaAssets } from './profile-media-assets.service';
 import { ProfileMediaCleanup } from './profile-media-cleanup.service';
@@ -15,8 +17,9 @@ import {
 } from './profile-media.controller';
 
 @Module({
-  imports: [ProfileMediaCoreModule],
+  imports: [ProfileMediaCoreModule, ArticlesModule],
   providers: [
+    ArticleCovers,
     ProfileMediaAssets,
     ProfileMediaCleanup,
     ProfileMediaCoordinator,

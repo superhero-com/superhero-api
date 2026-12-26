@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { ArticleCovers } from './article-covers.service';
 import { imageCleared, imageScreened, IMAGE_POLICY } from './image-screening';
 import { ProfileMediaDatabase } from './profile-media-database.service';
 import { ProfileMediaRemote, ImageJob } from './profile-media-remote.service';
@@ -23,6 +24,7 @@ export class ProfileMediaAssets {
     private readonly db: ProfileMediaDatabase,
     private readonly storage: ProfileMediaRemote,
     @Inject(PROFILE_MEDIA_CONFIG) readonly config: ProfileMediaConfig,
+    private readonly covers: ArticleCovers,
   ) {}
   async prepare(job: ImageJob) {
     const { address, role } = job;
@@ -67,6 +69,7 @@ export class ProfileMediaAssets {
     });
     const asset = await this.asset(prepared.cid);
     if (
+      !asset ||
       asset.address !== address ||
       asset.role !== role ||
       asset.cleanup_requested_at ||
@@ -130,12 +133,17 @@ export class ProfileMediaAssets {
       'SELECT * FROM profile_media_assets WHERE scope=$1 AND cid=$2',
       [this.config.scope, cid],
     );
-    if (!rows.length) throw new NotFoundException('Image not found');
     return rows[0];
   }
 
   private async publicAsset(cid: string) {
     const asset = await this.asset(cid);
+    // A local record always wins, including a tombstone or pending scan.
+    if (!asset) {
+      const cover = await this.covers.resolve(cid);
+      if (cover) return cover;
+      throw new NotFoundException('Image not found');
+    }
     if (
       !asset.ready ||
       asset.cleanup_requested_at ||
@@ -154,11 +162,10 @@ export class ProfileMediaAssets {
   }
 
   async image(cid: string, name: string, viewing = false) {
+    if (!['image.webp', 'thumb.webp'].includes(name))
+      throw new NotFoundException('Image not found');
     const asset = await this.publicAsset(cid);
-    if (
-      !(viewing ? imageScreened(asset) : imageCleared(asset)) ||
-      !['image.webp', 'thumb.webp'].includes(name)
-    )
+    if (!(viewing ? imageScreened(asset) : imageCleared(asset)))
       throw new NotFoundException('Image not found');
     const file = asset.files.find((entry: any) => entry.name === name);
     if (!file) throw new NotFoundException('Image not found');

@@ -11,6 +11,7 @@ import {
   PROFILE_MEDIA_CONFIG,
   IMAGE_PART_BYTES,
   ProfileMediaConfig,
+  imageAddress,
   imageCid,
   MediaRole,
 } from './profile-media.config';
@@ -33,6 +34,22 @@ const digest = (s: unknown) =>
   typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const invalid = () =>
   new ServiceUnavailableException('Image worker unavailable');
+
+function validFiles(files: ImageFile[], count: 2 | 3) {
+  return (
+    Array.isArray(files) &&
+    files.length === count &&
+    files.every(
+      (file, i) =>
+        file?.name === ['image.webp', 'thumb.webp', 'manifest.json'][i] &&
+        Number.isSafeInteger(file.bytes) &&
+        file.bytes > 0 &&
+        file.bytes <= [3145728, 49152, 4096][i] &&
+        digest(file.sha256),
+    ) &&
+    files[0].bytes + files[1].bytes <= 3145728
+  );
+}
 
 /** All storage operations use the same authenticated, environment-bound Shorts connection. */
 @Injectable()
@@ -89,23 +106,25 @@ export class ProfileMediaRemote {
       110000,
     );
     const status = screeningStatus(screening);
-    if (
-      !imageCid(cid) ||
-      !digest(ticket) ||
-      !Array.isArray(files) ||
-      files.length !== 3 ||
-      files.some(
-        (file: ImageFile, i: number) =>
-          file?.name !== ['image.webp', 'thumb.webp', 'manifest.json'][i] ||
-          !Number.isSafeInteger(file.bytes) ||
-          file.bytes < 1 ||
-          file.bytes > [3145728, 49152, 4096][i] ||
-          !digest(file.sha256),
-      ) ||
-      files[0].bytes + files[1].bytes > 3145728
-    )
+    if (!imageCid(cid) || !digest(ticket) || !validFiles(files, 3))
       throw invalid();
     return { cid, files: files as ImageFile[], ticket, status };
+  }
+  async articleCover(cid: string, authors: string[]) {
+    const result = await this.request('article-cover', { cid, authors }, 95000);
+    if (
+      result.cid !== cid ||
+      !imageAddress(result.owner) ||
+      !authors.includes(result.owner) ||
+      !validFiles(result.files, 2)
+    )
+      throw invalid();
+    return {
+      address: result.owner as string,
+      files: result.files as ImageFile[],
+      screen_policy: IMAGE_POLICY,
+      screen_status: screeningStatus(result.screening),
+    };
   }
   async discard(cid: string, ticket: string) {
     // Staged bytes also expire automatically if this best-effort release is lost.

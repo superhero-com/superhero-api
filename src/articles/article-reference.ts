@@ -56,6 +56,12 @@ export const isArticlePost = (post: string) =>
   AND CAST(${post}.media AS text) ~ '${ENTRY}${ARTICLE_REFERENCE_PREFIX}bafy[a-z2-7]+"'
   AND CAST(${post}.media AS text) LIKE '%:bafy${'_'.repeat(55)}"%'`;
 
+/** Only candidates. A published article may have been edited or withdrawn. */
+export const coverCandidates = `SELECT p.id FROM posts p
+  WHERE ${isArticlePost('p')}
+    AND substring(CAST(p.media AS text) from '${ENTRY}(ipfs:superhero:images:bafy[a-z2-7]{55})"') = $1
+  ORDER BY length(p.id), p.id LIMIT 8`;
+
 // Post numbers are sequential, including for posts in the same block.
 export const postedAfter = (id: string, other: string) =>
   `(length(${id}), ${id}) > (length(${other}), ${other})`;
