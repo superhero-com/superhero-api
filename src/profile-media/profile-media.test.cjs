@@ -126,6 +126,27 @@ after(async () => { if (app) await app.close(); objects.onModuleDestroy(); if (s
 const api = () => request(app.getHttpServer());
 const images = api;
 const path = '/api/profile-media';
+test('article cover inspection rejects stale screening and mismatched file or wallet receipts', async () => {
+  const cid = 'bafy' + 'c'.repeat(55);
+  const files = ['image.webp', 'thumb.webp'].map(name => ({
+    name, bytes: 128, sha256: profileImageHash(name),
+  }));
+  const receipt = {
+    version: 1, cid, files, owner: alice.address,
+    screening: { policy: 'still-image-v1', status: 'no_flags' },
+  };
+  for (const bad of [
+    { owner: bob.address }, { cid: 'bafy' + 'd'.repeat(55) },
+    { files: files.slice().reverse() }, { files: [files[0], { ...files[1], bytes: 49153 }] },
+    { files: [{ ...files[0], sha256: '' }, files[1]] },
+    { screening: undefined }, { screening: { policy: 'old', status: 'no_flags' } },
+  ]) {
+    const remote = new ProfileMediaRemote(config, {
+      request: async () => ({ ...receipt, ...bad }),
+    });
+    await assert.rejects(remote.articleCover(cid, [alice.address]));
+  }
+});
 const post = (route, data, session = token) => api().post(`${path}${route}`).set('Authorization', `Bearer ${session}`).send(data);
 async function login(wallet) {
   const challenge = await api().post(`${path}/auth/challenge`).send({ address: wallet.address }).expect(201);

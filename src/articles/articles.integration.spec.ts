@@ -21,6 +21,9 @@ import { registerBodyParsers } from '@/body-parsers';
 import { Articles1797840000000 } from '@/migrations/1797840000000-Articles';
 import { DropArticleTables1797926400000 } from '@/migrations/1797926400000-DropArticleTables';
 import { ProfileMediaAuth } from '@/profile-media/profile-media-auth.service';
+import { ArticleCovers } from '@/profile-media/article-covers.service';
+import { ProfileMediaAssets } from '@/profile-media/profile-media-assets.service';
+import { ProfileMediaRemote } from '@/profile-media/profile-media-remote.service';
 import { ProfileMediaDatabase } from '@/profile-media/profile-media-database.service';
 import { PROFILE_MEDIA_CONFIG } from '@/profile-media/profile-media.config';
 import { ArticleDocuments } from './article-documents.service';
@@ -541,6 +544,179 @@ d('articles on chain and IPFS (integration)', () => {
       await api().get(`/api/articles/${id}`).expect(200);
     } finally {
       await ds.query('DELETE FROM posts WHERE id = $1', [other]);
+    }
+  });
+
+  it('recovers only the current author’s screened cover across catalogs without taking ownership', async () => {
+    const media = { enabled: true, network: 'ae_uat', scope: 'reader' } as any;
+    const { id } = await publish(alice, ALICE, {
+      title: 'First version',
+      body: 'No cover',
+    });
+    const { doc } = await publish(alice, ALICE, {
+      title: 'With cover',
+      body: 'Edited',
+      cover: imageRef('b'),
+      supersedes: id,
+    });
+    // Quoting the document as another writer must never authorize its image.
+    await chainPost(BOB, doc.content, doc.media);
+    await chainPost(BOB, 'Unavailable repost', [
+      'ipfs:superhero:articles:' + img('z'),
+      imageRef('b'),
+    ]);
+    const flagged = await publish(bob, BOB, {
+      title: 'Flagged',
+      body: 'Photo',
+      cover: imageRef('c'),
+    });
+    const files = ['image.webp', 'thumb.webp'].map((name) => ({
+      name,
+      bytes: 42,
+      sha256: 'e'.repeat(64),
+    }));
+    const transfer = jest.fn(async (_route, { cid }) => ({
+      version: 1,
+      cid,
+      files,
+      owner: cid === img('b') ? ALICE : BOB,
+      screening: {
+        policy: 'still-image-v1',
+        status: cid === img('b') ? 'no_flags' : 'review',
+      },
+    }));
+    const remote = new ProfileMediaRemote(media, { request: transfer } as any);
+    const deliver = jest
+      .spyOn(remote, 'location')
+      .mockResolvedValue('temporary-ticket');
+    const restricted = jest
+      .spyOn(remote, 'restrictedImage')
+      .mockResolvedValue(Buffer.from('private'));
+    const covers = new ArticleCovers(
+      ds as any,
+      app.get(ArticlesReader),
+      remote,
+    );
+    const assets = new ProfileMediaAssets(ds as any, remote, media, covers);
+    const ready = async (cid: string) => {
+      for (let i = 0; i < 80; i++) {
+        const { visibility } = await assets.visibility(cid);
+        if (visibility !== 'pending') return visibility;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error('Cover still pending');
+    };
+    try {
+      await expect(assets.visibility(img('z'))).rejects.toMatchObject({
+        status: 404,
+      });
+      await expect(
+        assets.image(img('b'), 'manifest.json'),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(transfer).not.toHaveBeenCalled();
+      await expect(assets.visibility(img('b'))).resolves.toEqual({
+        visibility: 'pending',
+      });
+      expect(
+        await Promise.all([ready(img('b')), ready(img('b')), ready(img('c'))]),
+      ).toEqual(['visible', 'visible', 'hidden']);
+      expect(transfer).toHaveBeenCalledTimes(2);
+      expect(transfer.mock.calls.map((call) => call[1])).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            operation: 'article-cover',
+            cid: img('b'),
+            authors: [ALICE],
+          }),
+          expect.objectContaining({
+            operation: 'article-cover',
+            cid: img('c'),
+            authors: [BOB],
+          }),
+        ]),
+      );
+      await expect(assets.image(img('b'), 'thumb.webp')).resolves.toBe(
+        'temporary-ticket',
+      );
+      await expect(assets.image(img('c'), 'image.webp')).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(restricted).not.toHaveBeenCalled();
+      await expect(assets.image(img('c'), 'image.webp', true)).resolves.toEqual(
+        Buffer.from('private'),
+      );
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(
+        await ds.query('SELECT cid FROM profile_media_assets WHERE scope=$1', [
+          media.scope,
+        ]),
+      ).toEqual([]);
+      // Local cleanup and deletion always take priority over a cached receipt.
+      await ds.query(
+        `INSERT INTO profile_media_assets(scope,cid,address,role,ready,deleted_at)
+        VALUES ($1,$2,$3,'post',true,now())`,
+        [media.scope, img('b'), ALICE],
+      );
+      await expect(
+        assets.image(img('b'), 'image.webp', true),
+      ).rejects.toMatchObject({ status: 404 });
+      await ds.query('DELETE FROM profile_media_assets WHERE scope=$1', [
+        media.scope,
+      ]);
+      await ds.query('UPDATE posts SET is_hidden=true WHERE id=$1', [
+        flagged.id,
+      ]);
+      await expect(
+        assets.image(img('c'), 'image.webp', true),
+      ).rejects.toMatchObject({ status: 404 });
+      await publish(alice, ALICE, {
+        title: 'Cover removed',
+        body: 'New text',
+        supersedes: id,
+      });
+      await expect(assets.image(img('b'), 'thumb.webp')).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(deliver).toHaveBeenCalledTimes(1);
+    } finally {
+      await covers.onModuleDestroy();
+    }
+  });
+
+  it('keeps covers pending for every viewer when screening is unavailable', async () => {
+    const media = { enabled: true, scope: 'reader' } as any;
+    await publish(alice, ALICE, {
+      title: 'Screening unavailable',
+      body: 'Waiting',
+      cover: imageRef('a'),
+    });
+    const request = jest
+      .fn()
+      .mockRejectedValue(new ServiceUnavailableException());
+    const remote = new ProfileMediaRemote(media, { request } as any);
+    const covers = new ArticleCovers(
+      ds as any,
+      app.get(ArticlesReader),
+      remote,
+    );
+    const assets = new ProfileMediaAssets(ds as any, remote, media, covers);
+    try {
+      await expect(assets.visibility(img('a'))).resolves.toEqual({
+        visibility: 'pending',
+      });
+      for (let i = 0; !request.mock.calls.length && i < 80; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(request).toHaveBeenCalledTimes(1);
+      await expect(assets.visibility(img('a'))).resolves.toEqual({
+        visibility: 'pending',
+      });
+      await expect(
+        assets.image(img('a'), 'image.webp', true),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      await covers.onModuleDestroy();
     }
   });
 

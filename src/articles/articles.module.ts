@@ -22,6 +22,7 @@ import { ArticlesReader } from './articles-reader.service';
     ...(shortsHostedConfigured() ? [ShortsServiceModule] : []),
   ],
   controllers: [ArticlesController],
+  exports: [ArticlesReader],
   providers: [
     {
       provide: ARTICLE_STORAGE_CONFIG,
