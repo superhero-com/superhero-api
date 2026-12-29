@@ -18,6 +18,11 @@ import {
 // Only the authenticated browser session expires. The preference has no TTL.
 export const VIEWER_SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** Sign-ins that must not work in place of an image upload session. */
+type SeparatePurpose = 'nsfw' | 'schedule';
+const purposePrefix = (purpose?: string) =>
+  purpose === 'nsfw' ? 'settings:' : purpose === 'schedule' ? 'schedule:' : '';
+
 @Injectable()
 export class ProfileMediaAuth {
   constructor(
@@ -46,7 +51,7 @@ export class ProfileMediaAuth {
   }
   async challenge(
     address: string,
-    purpose?: 'post' | 'nsfw',
+    purpose?: 'post' | SeparatePurpose,
     requestOrigin?: string,
   ) {
     if (!imageAddress(address))
@@ -55,25 +60,30 @@ export class ProfileMediaAuth {
     const id = randomBytes(24).toString('hex');
     const expiresAt = Date.now() + 300000;
     const viewing = purpose === 'nsfw';
+    const scheduling = purpose === 'schedule';
     const title = viewing
       ? 'Superhero content settings'
-      : purpose === 'post'
-        ? 'Superhero post images'
-        : 'Superhero profile images';
+      : scheduling
+        ? 'Superhero scheduled posts'
+        : purpose === 'post'
+          ? 'Superhero post images'
+          : 'Superhero profile images';
     const action =
       purpose === 'post'
         ? 'Publishing a post requires a separate signature.'
         : 'Changing your avatar or cover requires a separate signature.';
     const permission = viewing
       ? 'Sign in to view and change your NSFW setting for images and Shorts. Your choice is saved until you change it. This grants no upload or spending permission.'
-      : `Allow image uploads for 30 minutes. ${action}`;
+      : scheduling
+        ? 'View, change and cancel your scheduled posts for 30 minutes.'
+        : `Allow image uploads for 30 minutes. ${action}`;
     const message = `${title}\nOrigin: ${profileMediaOrigin(this.config, requestOrigin)}\nNetwork: ${this.config.network}\nContract: ${this.config.contract}\nAddress: ${address}\nNonce: ${id}\nExpires: ${new Date(expiresAt).toISOString()}\n${permission} No tokens are transferred.`;
     await this.db.query(
       `INSERT INTO profile_media_auth(scope,id,address,kind,message,expires_at)
       VALUES($1,$2,$3,'challenge',$4,$5)`,
       [
         this.config.scope,
-        viewing ? 'settings:' + id : id,
+        purposePrefix(purpose) + id,
         address,
         message,
         new Date(expiresAt),
@@ -84,7 +94,7 @@ export class ProfileMediaAuth {
   async verify(
     id: string,
     signature: string,
-    purpose?: 'nsfw',
+    purpose?: SeparatePurpose,
     origin?: string,
   ) {
     if (
@@ -97,7 +107,7 @@ export class ProfileMediaAuth {
     const rows = await this.db.query(
       `DELETE FROM profile_media_auth WHERE scope=$1 AND id=$2
       AND kind='challenge' RETURNING *`,
-      [this.config.scope, purpose === 'nsfw' ? 'settings:' + id : id],
+      [this.config.scope, purposePrefix(purpose) + id],
     );
     const row = Array.isArray(rows[0]) ? rows[0][0] : rows[0];
     if (
@@ -119,7 +129,7 @@ export class ProfileMediaAuth {
       VALUES($1,$2,$3,'session',$4)`,
       [
         this.config.scope,
-        viewerKey ? 'settings:' + this.hash(token) : this.hash(token),
+        purposePrefix(purpose) + this.hash(token),
         row.address,
         new Date(expiresAt),
       ],
@@ -131,13 +141,13 @@ export class ProfileMediaAuth {
       viewerKey,
     };
   }
-  async authenticate(header?: string): Promise<string> {
+  async authenticate(header?: string, purpose?: 'schedule'): Promise<string> {
     if (typeof header !== 'string' || !/^Bearer [a-f0-9]{64}$/.test(header))
       throw new UnauthorizedException('Sign in with your wallet');
     const rows = await this.db.query(
       `SELECT address FROM profile_media_auth WHERE scope=$1 AND id=$2
       AND kind='session' AND expires_at>now()`,
-      [this.config.scope, this.hash(header.slice(7))],
+      [this.config.scope, purposePrefix(purpose) + this.hash(header.slice(7))],
     );
     if (!rows.length)
       throw new UnauthorizedException('Sign in with your wallet');

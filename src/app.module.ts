@@ -47,6 +47,7 @@ import { TokenGatedRoomsModule } from './token-gated-rooms/token-gated-rooms.mod
 import { SearchModule } from './search/search.module';
 import { FeedModule } from './feed/feed.module';
 import { ArticlesModule } from './articles/articles.module';
+import { ScheduledPostsModule } from './scheduled-posts/scheduled-posts.module';
 
 @Module({
   imports: [
@@ -140,6 +141,7 @@ import { ArticlesModule } from './articles/articles.module';
     SearchModule,
     FeedModule,
     ArticlesModule,
+    ScheduledPostsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
