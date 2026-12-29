@@ -5,6 +5,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, EntityManager } from 'typeorm';
 import { Post } from '@/social/entities/post.entity';
 import { Topic } from '@/social/entities/topic.entity';
+import { resolvePostAuthor } from '@/social/utils/post-author.util';
 import { detectPostLanguage } from '@/social/utils/post-language.util';
 import { refreshThreadCommentCounts } from '@/social/utils/thread-comment-counts.util';
 import { linkTipsToPosts } from '@/tipping/utils/link-post-tips.util';
@@ -362,6 +363,17 @@ export class PostPersistenceService {
     });
   }
 
+  /** The post's author, or null when a relayed call proves none. */
+  getAuthor(tx: Tx): string | null {
+    return resolvePostAuthor({
+      contractId: tx.contract_id || tx.raw?.contractId,
+      function: tx.function || tx.raw?.function,
+      callerId: tx.caller_id || tx.raw?.callerId,
+      returnType: tx.raw?.returnType,
+      arguments: tx.raw?.arguments,
+    });
+  }
+
   /**
    * Creates post data from transaction
    */
@@ -385,7 +397,7 @@ export class PostPersistenceService {
       slug: slug,
       type: tx.function || tx.raw?.function || 'unknown',
       tx_hash: tx.hash,
-      sender_address: tx.caller_id || tx.raw?.callerId || '',
+      sender_address: this.getAuthor(tx) ?? '',
       contract_address: tx.contract_id || tx.raw?.contractId || '',
       content: parsedContent.content,
       language: detectPostLanguage(parsedContent.content),

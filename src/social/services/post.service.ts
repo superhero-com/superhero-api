@@ -38,7 +38,9 @@ import {
   parsePostContent,
   validatePostContent,
 } from '../utils/content-parser.util';
+import { resolvePostAuthor } from '../utils/post-author.util';
 import { detectPostLanguage } from '../utils/post-language.util';
+import { isRelayedCopy } from '../utils/relayed-copy.util';
 import {
   recountAllThreadComments,
   refreshThreadCommentCounts,
@@ -475,6 +477,24 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
         return existingPost;
       }
 
+      const author = resolvePostAuthor(transaction.tx);
+      if (author === null) {
+        this.logger.warn('Relayed post without a verified author', { txHash });
+        return null;
+      }
+      if (
+        await isRelayedCopy(this.postRepository.manager, {
+          function: transaction.tx.function,
+          arguments: transaction.tx.arguments,
+          hash: txHash,
+          author,
+          time: new Date(transaction.microTime),
+        })
+      ) {
+        this.logger.warn('Ignoring a copy of a scheduled post', { txHash });
+        return null;
+      }
+
       const content = validatePostContent(
         transaction.tx?.arguments?.[0]?.value,
         transaction.tx?.arguments?.[1]?.value,
@@ -527,7 +547,7 @@ export class PostService implements OnApplicationBootstrap, OnModuleDestroy {
         slug: slug,
         type: transaction.tx.function || 'unknown',
         tx_hash: txHash,
-        sender_address: transaction.tx.callerId,
+        sender_address: author,
         contract_address: transaction.tx.contractId,
         content: parsedContent.content,
         language: detectPostLanguage(parsedContent.content),

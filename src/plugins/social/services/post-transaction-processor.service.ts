@@ -5,6 +5,7 @@ import { Post } from '@/social/entities/post.entity';
 import { Tx } from '@/mdw-sync/entities/tx.entity';
 import { IPostContract } from '@/social/interfaces/post.interfaces';
 import { parsePostContent } from '@/social/utils/content-parser.util';
+import { isRelayedCopy } from '@/social/utils/relayed-copy.util';
 import { SyncDirection } from '../../plugin.interface';
 import { SyncDirectionEnum } from '@/mdw-sync/types/sync-direction';
 import { PostTransactionValidationService } from './post-transaction-validation.service';
@@ -88,6 +89,17 @@ export class PostTransactionProcessorService {
 
     const contract = validation.contract;
 
+    // A relayed call the contract refused names an author who signed nothing.
+    const author = this.persistenceService.getAuthor(tx);
+    if (author === null) {
+      return {
+        post: null,
+        success: false,
+        skipped: true,
+        error: 'Relayed post without a verified author',
+      };
+    }
+
     // Detect post type
     const postTypeInfo = this.typeDetectionService.detectPostType(tx);
     if (!postTypeInfo) {
@@ -152,6 +164,24 @@ export class PostTransactionProcessorService {
         post: existingPost,
         success: true,
         skipped: false,
+      };
+    }
+
+    if (
+      await isRelayedCopy(this.postRepository.manager, {
+        hash: txHash,
+        author,
+        function: tx.function,
+        arguments: tx.raw?.arguments,
+        time: new Date(Number(tx.micro_time)),
+      })
+    ) {
+      this.logger.warn('Ignoring a copy of a scheduled post', { txHash });
+      return {
+        post: null,
+        success: false,
+        skipped: true,
+        error: 'Copy of a scheduled post',
       };
     }
 
