@@ -40,7 +40,9 @@ export interface ProfileImages {
   avatar_preview_ref: string;
   cover_ref: string;
   cover_preview_ref: string;
+  avatar_nsfw: boolean;
   avatar_cid: string | null;
+  cover_nsfw: boolean;
   cover_cid: string | null;
 }
 
@@ -347,11 +349,13 @@ export class ProfileMediaService implements OnApplicationBootstrap {
       avatar_preview_ref: '',
       cover_ref: '',
       cover_preview_ref: '',
+      avatar_nsfw: false,
       avatar_cid: null,
+      cover_nsfw: false,
       cover_cid: null,
     };
   }
-  async images(address: string, viewing = false): Promise<ProfileImages> {
+  async images(address: string): Promise<ProfileImages> {
     const result = this.empty(address);
     if (!this.config.enabled) return result;
     if (!imageAddress(address))
@@ -381,29 +385,32 @@ export class ProfileMediaService implements OnApplicationBootstrap {
           [this.config.scope, asset.cid],
         );
       if (
-        !(viewing ? imageScreened(asset) : imageCleared(asset)) ||
+        !imageScreened(asset) ||
         asset.cleanup_requested_at ||
         asset.deleted_at
       )
         continue;
-      const url = `${this.config.publicUrl}/images/${asset.cid}`;
+      const nsfw = !imageCleared(asset);
+      const url = `${this.config.publicUrl}/images/${asset.cid}/${nsfw ? 'nsfw-' : ''}`;
       if (asset.role === 'avatar') {
-        result.avatarurl = `${url}/image.webp`;
-        result.avatar_thumbnail_url = `${url}/thumb.webp`;
+        result.avatar_nsfw = nsfw;
+        result.avatarurl = `${url}image.webp`;
+        result.avatar_thumbnail_url = `${url}thumb.webp`;
         result.avatar_cid = asset.cid;
         result.avatar_ref = imageReference(asset.cid);
         result.avatar_preview_ref = imageReference(asset.cid, true);
       } else {
-        result.coverurl = `${url}/image.webp`;
+        result.cover_nsfw = nsfw;
+        result.coverurl = `${url}image.webp`;
         result.cover_cid = asset.cid;
-        result.cover_thumbnail_url = `${url}/thumb.webp`;
+        result.cover_thumbnail_url = `${url}thumb.webp`;
         result.cover_ref = imageReference(asset.cid);
         result.cover_preview_ref = imageReference(asset.cid, true);
       }
     }
     return result;
   }
-  async batch(addresses: string[], viewing = false) {
+  async batch(addresses: string[]) {
     if (
       !Array.isArray(addresses) ||
       addresses.length > 50 ||
@@ -415,9 +422,7 @@ export class ProfileMediaService implements OnApplicationBootstrap {
     for (let i = 0; i < unique.length; i += 4)
       results.push(
         ...(await Promise.all(
-          unique
-            .slice(i, i + 4)
-            .map((address) => this.images(address, viewing)),
+          unique.slice(i, i + 4).map((address) => this.images(address)),
         )),
       );
     return results;

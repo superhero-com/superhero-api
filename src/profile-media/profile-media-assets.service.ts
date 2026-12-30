@@ -156,21 +156,22 @@ export class ProfileMediaAssets {
 
   async visibility(cid: string) {
     const asset = await this.publicAsset(cid);
-    if (asset.screen_policy !== IMAGE_POLICY || !asset.screen_status)
-      return { visibility: 'pending' };
-    return { visibility: imageCleared(asset) ? 'visible' : 'hidden' };
+    if (!imageScreened(asset)) return { visibility: 'pending' };
+    return { visibility: 'visible', nsfw: !imageCleared(asset) };
   }
 
-  async image(cid: string, name: string, viewing = false) {
-    if (!['image.webp', 'thumb.webp'].includes(name))
-      throw new NotFoundException('Image not found');
+  async image(cid: string, filename: string) {
+    // Distinct public URLs keep older clients from embedding flagged media
+    // as an ordinary image. Neither variant depends on the requester.
+    const match = /^(nsfw-)?(image\.webp|thumb\.webp)$/.exec(filename);
+    if (!match) throw new NotFoundException('Image not found');
+    const [, prefix, name] = match;
     const asset = await this.publicAsset(cid);
-    if (!(viewing ? imageScreened(asset) : imageCleared(asset)))
+    const nsfw = !imageCleared(asset);
+    if (!imageScreened(asset) || Boolean(prefix) !== nsfw)
       throw new NotFoundException('Image not found');
     const file = asset.files.find((entry: any) => entry.name === name);
     if (!file) throw new NotFoundException('Image not found');
-    return imageCleared(asset)
-      ? this.storage.location(cid, file)
-      : this.storage.restrictedImage(cid, file);
+    return this.storage.location(cid, file, nsfw);
   }
 }

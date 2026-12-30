@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   Inject,
   Injectable,
@@ -143,11 +142,13 @@ export class ProfileMediaRemote {
     return screeningStatus(result.screening);
   }
 
-  async location(cid: string, file: ImageFile, restricted = false) {
+  async location(cid: string, file: ImageFile, nsfw = false) {
     const { ticket, keyId } = await this.request('delivery', {
       cid,
       file,
-      ...(restricted
+      // The v1 transfer protocol calls the flagged rendition viewerPolicy.
+      // Both policy tags attest to screening and carry no viewer identity.
+      ...(nsfw
         ? { viewerPolicy: IMAGE_POLICY }
         : { clearedPolicy: IMAGE_POLICY }),
     });
@@ -161,32 +162,6 @@ export class ProfileMediaRemote {
       this.transport!.config.origin + '/profile-images/' + keyId + '/' + ticket
     );
   }
-  /** Never redirect a viewer to a reusable public ticket for a flagged asset. */
-  async restrictedImage(cid: string, file: ImageFile) {
-    const url = await this.location(cid, file, true);
-    const response = await fetch(url, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(15000),
-    });
-    if (
-      !response.ok ||
-      Number(response.headers.get('content-length')) !== file.bytes ||
-      !Number.isSafeInteger(file.bytes) ||
-      file.bytes < 1 ||
-      file.bytes > 3145728
-    ) {
-      await response.body?.cancel();
-      throw invalid();
-    }
-    const data = Buffer.from(await response.arrayBuffer());
-    if (
-      data.length !== file.bytes ||
-      createHash('sha256').update(data).digest('hex') !== file.sha256
-    )
-      throw invalid();
-    return data;
-  }
-
   async blocks(cid: string) {
     const { blocks } = await this.request('inventory', { cid }, 35000);
     if (

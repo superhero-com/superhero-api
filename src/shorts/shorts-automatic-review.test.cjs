@@ -22,7 +22,7 @@ test('validated clean evidence automatically approves its exact original and rec
   assert.ok(r.automaticApproval.at > 0); assert.equal(r.reviewHistory, undefined, 'does not impersonate an operator');
   const snapshot = structuredClone(r); assert.equal(applyAutomaticApproval(r), false); assert.deepEqual(r, snapshot);
 });
-test('a complete flagged scan approves restricted delivery and preserves its evidence', () => {
+test('a complete flagged scan preserves its classification and evidence on approval', () => {
   const { officialContentPolicy, creatorContent } = require('./shorts-eligibility');
   for (const status of ['review','blocked']) {
     const r = record();

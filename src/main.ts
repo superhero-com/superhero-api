@@ -18,13 +18,6 @@ import { resolveTrustProxyValue } from './configs/trust-proxy';
 import { registerProcessGuards } from './process-guards';
 import { registerRootNotFoundHandler } from './root-not-found';
 import { registerBodyParsers } from './body-parsers';
-import {
-  PROFILE_MEDIA_CONFIG,
-  ProfileMediaConfig,
-  viewerOrigins,
-} from './profile-media/profile-media.config';
-import type { Request } from 'express';
-
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const bootstrapLogger = new Logger('Bootstrap');
 
@@ -62,21 +55,7 @@ async function bootstrap() {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: hasExplicitAllowlist(),
   };
-  const media = app.get<ProfileMediaConfig>(PROFILE_MEDIA_CONFIG);
-  const viewerCorsOrigins = viewerOrigins(media, publicCors.origin);
-  app.enableCors((req: Request, done) => {
-    // Only the configured wallet origins can resume a browser session.
-    done(
-      null,
-      req.path.startsWith('/api/profile-media/auth/viewer/')
-        ? {
-            origin: viewerCorsOrigins,
-            methods: ['POST', 'OPTIONS'],
-            credentials: true,
-          }
-        : publicCors,
-    );
-  });
+  app.enableCors(publicCors);
   // Behind a reverse proxy (nginx / ELB / Cloudflare) Express otherwise reports
   // the proxy's IP as `req.ip` for every client, which collapses the per-IP
   // RateLimitGuard into one shared bucket (self-DoS) and blinds any IP-based

@@ -85,7 +85,7 @@ test('delivery selection is atomic, reversible, scoped and independent of canoni
 
   await t.test('prepared candidates cannot serve or select without an acknowledged current version', async () => {
     assert.deepEqual(await selections.state(scope, original), initial);
-    assert.deepEqual(await shorts.playbackDescriptor(original.id), golden.descriptor);
+    assert.deepEqual(await shorts.playbackDescriptor(original.id), { ...golden.descriptor, nsfw: false });
     await assert.rejects(selections.historical({ ...scope, network: 'ae_mainnet' }, original, golden.sourceKey), { status: 404 });
     await assert.rejects(shorts.playbackVersion(original.id, first.sourceKey), { status: 404 });
     await assert.rejects(selections.commit(scope, original.id, initial, first.sourceKey, randomUUID(), 'activate'), { status: 404 });
@@ -114,8 +114,8 @@ test('delivery selection is atomic, reversible, scoped and independent of canoni
     assert.deepEqual(await selections.commit(scope, original.id, initial, active.sourceKey, operation, 'activate'), receipt);
     await assert.rejects(selections.commit(scope, original.id, initial, [first, second][1 - index].sourceKey, operation, 'activate'), { status: 409 });
     assert.equal(await count(), 1);
-    assert.deepEqual(await shorts.playbackDescriptor(original.id), active.descriptor);
-    assert.deepEqual(await shorts.playbackVersion(original.id, golden.sourceKey), golden.descriptor);
+    assert.deepEqual(await shorts.playbackDescriptor(original.id), { ...active.descriptor, nsfw: false });
+    assert.deepEqual(await shorts.playbackVersion(original.id, golden.sourceKey), { ...golden.descriptor, nsfw: false });
     assert.deepEqual((await shorts.playbackPackage(original.id, golden.sourceKey)).prepared, validateSourcePackage(golden.descriptor, golden.package));
     assert.doesNotMatch(JSON.stringify(await shorts.playbackDescriptor(original.id)), /privateMedia|objectKey|moderation|safety/);
   });
@@ -129,8 +129,8 @@ test('delivery selection is atomic, reversible, scoped and independent of canoni
       await assert.rejects(coordinator.select(original.id, golden.sourceKey, expected, randomUUID()), { status: 503 });
       const rolledBack = await coordinator.select(original.id, golden.sourceKey, expected, randomUUID(), 'rollback');
       assert.equal(rolledBack.revision, '2'); assert.deepEqual(verified, [original.id]);
-      assert.deepEqual(await shorts.playbackDescriptor(original.id), golden.descriptor);
-      assert.deepEqual(await shorts.playbackVersion(original.id, active.sourceKey), active.descriptor);
+      assert.deepEqual(await shorts.playbackDescriptor(original.id), { ...golden.descriptor, nsfw: false });
+      assert.deepEqual(await shorts.playbackVersion(original.id, active.sourceKey), { ...active.descriptor, nsfw: false });
       await assert.rejects(selections.commit(scope, original.id, initial, active.sourceKey, randomUUID(), 'activate'), { code: 'SH409' }, 'ABA cannot reuse revision zero');
     } finally { await coordinator.onModuleDestroy(); if (env === undefined) delete process.env.SHORTS_DELIVERY_SELECTION_ENABLED; else process.env.SHORTS_DELIVERY_SELECTION_ENABLED = env; }
   });
@@ -176,9 +176,9 @@ test('delivery selection is atomic, reversible, scoped and independent of canoni
     // Owner-only fixture time travel. Runtime roles never disable guards.
     await owner.query("ALTER TABLE shorts_delivery_selections DISABLE TRIGGER USER; UPDATE shorts_delivery_selections SET selected_at=clock_timestamp()-interval '2 hours'; ALTER TABLE shorts_delivery_selections ENABLE TRIGGER USER");
     await assert.rejects(shorts.playbackVersion(original.id, golden.sourceKey), { status: 404 });
-    assert.deepEqual(await shorts.playbackDescriptor(original.id), active.descriptor);
+    assert.deepEqual(await shorts.playbackDescriptor(original.id), { ...active.descriptor, nsfw: false });
     await selections.commit(scope, original.id, await selections.state(scope, original), golden.sourceKey, randomUUID(), 'rollback');
-    assert.deepEqual(await shorts.playbackVersion(original.id, active.sourceKey), active.descriptor);
+    assert.deepEqual(await shorts.playbackVersion(original.id, active.sourceKey), { ...active.descriptor, nsfw: false });
     assert.deepEqual((await owner.query('SELECT body FROM shorts_content WHERE network=$1 AND contract=$2 AND id=$3', args))[0].body, original);
     // Exercise the capacity boundary without manufacturing a thousand switches.
     await owner.query('ALTER TABLE shorts_delivery_selections DISABLE TRIGGER USER; UPDATE shorts_delivery_selections SET revision=1023 WHERE revision=4; ALTER TABLE shorts_delivery_selections ENABLE TRIGGER USER');

@@ -95,8 +95,8 @@ test('candidate and acknowledgement endpoints recheck the canonical post and red
   assert.equal(descriptor.id, id); assert.equal(descriptor.cid, f.original.cid);
   assert.equal(descriptor.derivatives.generation.job, job);
   assert.doesNotMatch(JSON.stringify(descriptor), /private|moderation|safety/);
-  assert.deepEqual(await f.shorts.playbackDescriptor(id), golden.descriptor, 'candidate does not change public playback');
-  assert.deepEqual(await f.shorts.playbackVersion(id, golden.sourceKey), golden.descriptor);
+  assert.deepEqual(await f.shorts.playbackDescriptor(id), { ...golden.descriptor, nsfw: false }, 'candidate does not change public playback');
+  assert.deepEqual(await f.shorts.playbackVersion(id, golden.sourceKey), { ...golden.descriptor, nsfw: false });
   await assert.rejects(f.shorts.playbackVersion(id, f.candidate.sourceKey), { status: 404 }, 'prepared candidates have no selection history');
   let reads = 0;
   f.shorts.deliveryPackages = { get: async actual => { reads++; assert.deepEqual(actual, descriptor); return golden.package; } };

@@ -1,5 +1,3 @@
-import { ProfileMediaAuth } from '../profile-media/profile-media-auth.service';
-import { flagged } from './shorts-safety.service';
 import { shortsStorageScope } from './shorts-runtime-scope';
 import type { UploadInput } from './shorts-upload-input';
 import { ShortsHostedUploadsService } from './shorts-hosted-uploads.service';
@@ -20,7 +18,6 @@ import {
   HttpCode,
   HttpException,
   GoneException,
-  NotFoundException,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -67,14 +64,7 @@ export class ShortsController {
     @Optional()
     private readonly likeSponsorships?: ShortsLikeSponsorshipService,
     @Optional() private readonly tips?: ShortsTipsService,
-    @Optional() private readonly viewers?: ProfileMediaAuth,
   ) {}
-  private async canView(header?: string) {
-    return (await this.viewers?.canView(header)) === true;
-  }
-  private async publicDescriptor(id: string) {
-    if (await this.shorts.requiresOptIn(id)) throw new NotFoundException();
-  }
   private get uploads() {
     if (!this.hostedUploads)
       throw new ServiceUnavailableException(
@@ -171,67 +161,33 @@ export class ShortsController {
   }
   @Get()
   @Header('Cache-Control', 'no-store')
-  async list(
-    @Query('address') address = '',
-    @Query('topic') topic = 'All',
-    @Headers('authorization') header?: string,
-  ) {
-    return this.shorts.list(address, topic, false, await this.canView(header));
+  async list(@Query('address') address = '', @Query('topic') topic = 'All') {
+    return this.shorts.list(address, topic, false);
   }
   @Get('feed')
   @Header('Cache-Control', 'no-store')
-  async feed(
-    @Query('address') address = '',
-    @Query('cursor') cursor?: string,
-    @Headers('authorization') header?: string,
-  ) {
-    return this.shorts.catalog(
-      address,
-      cursor,
-      false,
-      await this.canView(header),
-    );
+  async feed(@Query('address') address = '', @Query('cursor') cursor?: string) {
+    return this.shorts.catalog(address, cursor, false);
   }
   @Get('feed/following')
   @Header('Cache-Control', 'no-store')
   async followingFeed(
     @Query('address') address = '',
     @Query('cursor') cursor?: string,
-    @Headers('authorization') header?: string,
   ) {
-    return this.shorts.followingCatalog(
-      address,
-      cursor,
-      await this.canView(header),
-    );
+    return this.shorts.followingCatalog(address, cursor);
   }
   @Post('feed/following/state')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)
-  async followingState(
-    @Body() body: { address?: string; ids?: unknown },
-    @Headers('authorization') header?: string,
-  ) {
-    return this.shorts.catalogState(
-      body?.address || '',
-      body?.ids,
-      true,
-      await this.canView(header),
-    );
+  async followingState(@Body() body: { address?: string; ids?: unknown }) {
+    return this.shorts.catalogState(body?.address || '', body?.ids, true);
   }
   @Post('feed/state')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)
-  async feedState(
-    @Body() body: { address?: string; ids?: unknown },
-    @Headers('authorization') header?: string,
-  ) {
-    return this.shorts.catalogState(
-      body?.address || '',
-      body?.ids,
-      false,
-      await this.canView(header),
-    );
+  async feedState(@Body() body: { address?: string; ids?: unknown }) {
+    return this.shorts.catalogState(body?.address || '', body?.ids, false);
   }
   @Get('content')
   @Header('Cache-Control', 'no-store')
@@ -287,12 +243,8 @@ export class ShortsController {
   }
   @Get('shared/:id')
   @Header('Cache-Control', 'no-store')
-  async shared(
-    @Param('id') id: string,
-    @Query('address') address = '',
-    @Headers('authorization') header?: string,
-  ) {
-    return this.shorts.shared(id, address, await this.canView(header));
+  async shared(@Param('id') id: string, @Query('address') address = '') {
+    return this.shorts.shared(id, address);
   }
   @Get('performance')
   @Header('Cache-Control', 'no-store')
@@ -327,13 +279,10 @@ export class ShortsController {
     @Param('id') id: string,
     @Headers('authorization') authorization: string,
     @Res() res: Response,
-    @Headers('x-nsfw-viewer') viewer?: string,
   ) {
     const address = await this.auth.authenticate(authorization);
     const short = await this.shorts.item(id);
     if (address !== short.creator) await this.auth.operator(authorization);
-    if (flagged(short) && !(await this.canView(viewer)))
-      throw new NotFoundException();
     const controller = new AbortController();
     const cancel = () => controller.abort();
     res.once('close', cancel);
@@ -613,7 +562,6 @@ export class ShortsController {
   @Get('playback/:id')
   @Header('Cache-Control', 'no-store')
   async playbackDescriptor(@Param('id') id: string) {
-    await this.publicDescriptor(id);
     return this.shorts.playbackDescriptor(id);
   }
   @Get('playback/:id/versions/:sourceKey')
@@ -622,7 +570,6 @@ export class ShortsController {
     @Param('id') id: string,
     @Param('sourceKey') key: string,
   ) {
-    await this.publicDescriptor(id);
     return this.shorts.playbackVersion(id, key);
   }
   @Get('playback/:id/prepared/:sourceKey')
@@ -631,7 +578,6 @@ export class ShortsController {
     @Param('id') id: string,
     @Param('sourceKey') sourceKey: string,
   ) {
-    await this.publicDescriptor(id);
     return this.shorts.playbackPackage(id, sourceKey);
   }
   @Get('playback/:id/generations/:jobId')
@@ -640,7 +586,6 @@ export class ShortsController {
     @Param('id') id: string,
     @Param('jobId') jobId: string,
   ) {
-    await this.publicDescriptor(id);
     return this.shorts.playbackGeneration(id, jobId);
   }
   @Get('playback/:id/generations/:jobId/prepared/:sourceKey')
@@ -650,7 +595,6 @@ export class ShortsController {
     @Param('jobId') jobId: string,
     @Param('sourceKey') key: string,
   ) {
-    await this.publicDescriptor(id);
     return this.shorts.generationPackage(id, jobId, key);
   }
   @Get('media/:id/:file')
