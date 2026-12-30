@@ -1,7 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsIn,
-  IsBoolean,
   IsOptional,
   IsArray,
   ArrayMinSize,
@@ -19,23 +18,13 @@ import {
 import { ImageRole, MediaRole } from './profile-media.config';
 
 export class ImageChallengeDto {
-  @ApiProperty({ enum: ['post', 'nsfw'], required: false })
+  @ApiProperty({ enum: ['post'], required: false })
   @IsOptional()
-  @IsIn(['post', 'nsfw'])
-  purpose?: 'post' | 'nsfw';
+  @IsIn(['post'])
+  purpose?: 'post';
   @ApiProperty() @IsString() @MaxLength(100) address: string;
-}
-export class ViewerSettingsDto {
-  @ApiProperty() @IsString() @MaxLength(100) address: string;
-  @ApiProperty({ required: false })
-  @ValidateIf((body) => body.showNsfw !== undefined)
-  @IsBoolean()
-  showNsfw?: boolean;
 }
 export class ImageVerifyDto {
-  @IsOptional()
-  @IsIn(['nsfw'])
-  purpose?: 'nsfw';
   @ApiProperty() @Matches(/^[a-f0-9]{48}$/) id: string;
   @ApiProperty() @IsString() @MaxLength(256) signature: string;
 }

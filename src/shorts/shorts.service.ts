@@ -235,22 +235,19 @@ export class ShortsService {
       mine: s.creator === address,
     };
   }
-  async shared(id: string, actor = '', viewing = false) {
+  async shared(id: string, actor = '') {
     const short = await this.ensurePlayable(id);
-    if (flagged(short) && !viewing)
-      throw new NotFoundException('Video is not available');
     const result = await this.describe(
       short,
       actor ? this.chain.address(actor) : '',
     );
     const current = await this.item(id);
     if (
-      (flagged(current) && !viewing) ||
       result.publicationStatus !== 'published' ||
       !officialContentPolicy(current, this.demoAutoApprove).serve
     )
       throw new NotFoundException('Video is not available');
-    return result;
+    return { ...result, nsfw: flagged(current) };
   }
   private async catalogRead<T>(work: () => Promise<T>) {
     // Per-instance work limit, in addition to shared HTTP and database admission.
@@ -288,16 +285,10 @@ export class ShortsService {
       }
     });
   }
-  private async catalogItem(
-    s: ShortRecord,
-    address: string,
-    studio: boolean,
-    viewing = false,
-  ) {
+  private async catalogItem(s: ShortRecord, address: string, studio: boolean) {
     if (
       !studio &&
-      ((flagged(s) && !viewing) ||
-        !officialContentPolicy(s, this.demoAutoApprove).discover ||
+      (!officialContentPolicy(s, this.demoAutoApprove).discover ||
         (this.records.shared && s.publication !== 'published'))
     )
       return undefined;
@@ -307,9 +298,8 @@ export class ShortsService {
       const current = await this.item(s.id);
       return result.publicationStatus === 'published' &&
         (!this.records.shared || current.publication === 'published') &&
-        (!flagged(current) || viewing) &&
         officialContentPolicy(current, this.demoAutoApprove).discover
-        ? result
+        ? { ...result, nsfw: flagged(current) }
         : undefined;
     } catch (error) {
       if (error instanceof NotFoundException && !studio) return undefined;
@@ -317,7 +307,7 @@ export class ShortsService {
     }
   }
   /** A page bounds scanned records as well as chain work; an empty page may have a next cursor. */
-  async catalog(actor = '', cursor?: string, studio = false, viewing = false) {
+  async catalog(actor = '', cursor?: string, studio = false) {
     const address = actor ? this.chain.address(actor) : '';
     if (studio && !address)
       throw new BadRequestException('Creator access required');
@@ -337,7 +327,7 @@ export class ShortsService {
         paging.after,
       );
       const rows = await this.catalogMap(page.items, (s) =>
-        this.catalogItem(s, address, studio, viewing),
+        this.catalogItem(s, address, studio),
       );
       return {
         items: rows.filter((row) => row !== undefined),
@@ -346,7 +336,7 @@ export class ShortsService {
     });
   }
   /** Select globally from followed creators, then apply the same public content checks. */
-  async followingCatalog(actor = '', cursor?: string, viewing = false) {
+  async followingCatalog(actor = '', cursor?: string) {
     if (typeof actor !== 'string' || !actor || actor.length > 100)
       throw new BadRequestException('Choose an account for Following');
     const address = this.chain.address(actor);
@@ -361,9 +351,7 @@ export class ShortsService {
       );
       const results = await this.catalogMap(page.ids, async (id) => {
         const record = await this.records.find(id);
-        return record
-          ? this.catalogItem(record, address, false, viewing)
-          : undefined;
+        return record ? this.catalogItem(record, address, false) : undefined;
       });
       const rows = results.filter((row) => row !== undefined);
       const current = await this.following!.creators(
@@ -404,6 +392,7 @@ export class ShortsService {
           reportDetails: s.reportDetails || [],
           classification: s.classification,
           safety: s.safety,
+          nsfw: flagged(s),
           reviewReason: s.reviewReason,
           reviewedTopic: s.reviewedTopic,
           reviewHistory: s.reviewHistory,
@@ -421,12 +410,7 @@ export class ShortsService {
     });
   }
   /** Refresh only a bounded client window; IDs never bypass public eligibility. */
-  async catalogState(
-    actor: string,
-    ids: unknown,
-    following = false,
-    viewing = false,
-  ) {
+  async catalogState(actor: string, ids: unknown, following = false) {
     if (
       typeof actor !== 'string' ||
       actor.length > 100 ||
@@ -450,7 +434,7 @@ export class ShortsService {
       const rows = await this.catalogMap(ids as string[], async (id) => {
         const record = await this.records.find(id);
         return record?.publication === 'published'
-          ? this.catalogItem(record, address, false, viewing)
+          ? this.catalogItem(record, address, false)
           : undefined;
       });
       const visible = rows.filter((row) => row !== undefined);
@@ -466,7 +450,7 @@ export class ShortsService {
       };
     });
   }
-  async list(actor = '', topic = 'All', studio = false, viewing = false) {
+  async list(actor = '', topic = 'All', studio = false) {
     if (this.records.shared)
       throw new GoneException(
         'Use the paginated Shorts feed or Studio endpoints',
@@ -475,7 +459,7 @@ export class ShortsService {
     const rows = await this.catalogRead(async () =>
       this.catalogMap(
         await this.records.all(studio ? address : undefined),
-        (s) => this.catalogItem(s, address, studio, viewing),
+        (s) => this.catalogItem(s, address, studio),
       ),
     );
     return rows.filter(Boolean).sort((a, b) => {
@@ -782,10 +766,6 @@ export class ShortsService {
     // Compatibility only: views must qualify through measured playback.
     return this.analytics.counters(id);
   }
-  async requiresOptIn(id: string) {
-    return flagged(await this.item(id));
-  }
-
   // Public metadata only. Video bytes are delivered by superhero-video-streaming.
   async playbackDescriptor(id: string) {
     const short = await this.ensurePlayable(id);
@@ -797,9 +777,12 @@ export class ShortsService {
       const current = await this.ensurePlayable(id);
       if (selected.record.id !== current.id)
         assertDeliveryEligible(current, selected.record);
-      return selected.descriptor;
+      return { ...selected.descriptor, nsfw: flagged(current) };
     }
-    return shortsPlaybackDescriptor(short, shortsStorageScope(this.chain));
+    return {
+      ...shortsPlaybackDescriptor(short, shortsStorageScope(this.chain)),
+      nsfw: flagged(short),
+    };
   }
   async playbackVersion(id: string, key: string) {
     if (!/^[a-f0-9]{64}$/.test(key)) throw new NotFoundException();
@@ -813,7 +796,7 @@ export class ShortsService {
       const current = await this.ensurePlayable(id);
       if (selected.record.id !== current.id)
         assertDeliveryEligible(current, selected.record);
-      return selected.descriptor;
+      return { ...selected.descriptor, nsfw: flagged(current) };
     }
     const descriptor = await this.playbackDescriptor(id);
     if (sourceKey(descriptor) !== key) throw new NotFoundException();

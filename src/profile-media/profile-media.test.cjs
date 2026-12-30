@@ -26,7 +26,7 @@ const { ProfileMediaUploads, PROFILE_MEDIA_OBJECTS } = require('./profile-media-
 const { ProfileMediaCoordinator } = require('./profile-media-coordinator.service');
 const { imageReference, profileImageReference } = require('./image-reference');
 const { verifyAeAddressSignature } = require('../profile/services/profile-signature.util');
-const { PROFILE_MEDIA_CONFIG, viewerOrigins } = require('./profile-media.config');
+const { PROFILE_MEDIA_CONFIG } = require('./profile-media.config');
 const { ShortsPrivateObjectsService } = require('../shorts/shorts-private-objects.service');
 
 const url = process.env.PROFILE_MEDIA_TEST_DATABASE_URL;
@@ -432,16 +432,16 @@ test('existing full images and previews stay private until their current check c
       await post('/attachments',{cids:[old.cid]}).expect(400);
       verdict = status;
       await worker.screenExisting();
-      await images().get(base+'/status').expect(200, {visibility: status === 'no_flags' ? 'visible' : 'hidden'});
+      await images().get(base+'/status').expect(200, {visibility: 'visible', nsfw: status !== 'no_flags'});
     }
     await images().get(base + '/image.webp').expect(302);
     await images().get(base + '/thumb.webp').expect(302);
   } finally { storage.transport.request = original; }
 });
 
-test('flagged uploads can be attached but only a signed opt-in can read them', {skip:!url}, async () => {
+test('flagged uploads have public classified renditions independent of viewer identity', {skip:!url}, async () => {
   await db.query('DELETE FROM profile_media_rates WHERE scope=$1', [config.scope]);
-  const original = storage.transport.request, get = global.fetch;
+  const original = storage.transport.request;
   const id = await upload(png, 'post');
   try {
     storage.transport.request = async (route,body) => {
@@ -461,35 +461,14 @@ test('flagged uploads can be attached but only a signed opt-in can read them', {
     assert.equal(row.status,'ready');
     await post('/attachments',{cids:[row.cid]}).expect(201);
     const base = '/profile-images/images/' + row.cid;
-    await images().get(base+'/status').expect(200, {visibility:'hidden'});
-    const {body} = await post('/auth/challenge',{address:alice.address,purpose:'nsfw'}).expect(201);
-    assert.match(body.message, /Your choice is saved until you change it/);
-    const proof = {id:body.id,signature:Buffer.from(await alice.signMessage(body.message)).toString('hex')};
-    await post('/auth/verify',proof).expect(401);
-    const signIn = () => post('/auth/viewer/verify',proof).set('Origin',config.origin);
-    const login = await signIn().expect('Cache-Control', 'private, no-store').expect(201);
-    const viewer = login.body;
-    assert.equal(viewer.showNsfw,false);
-    assert.equal(viewer.viewerKey, undefined);
-    const cookie = login.headers['set-cookie'][0];
-    assert.match(cookie,/HttpOnly; Secure; SameSite=Strict/);
-    assert.ok(!cookie.includes(viewer.token));
-    const settings = (data, origin = config.origin) =>
-      post('/auth/viewer/settings', {address:alice.address,...data})
-        .set('Origin',origin).set('Cookie',cookie.split(';')[0]);
-    await signIn().expect(401);
-    await settings({showNsfw:true},'https://other.example').expect(403);
-    await settings({showNsfw:true, address:bob.address}).expect(401);
-    await settings({showNsfw:'false'}).expect(400);
-    await post('/auth/viewer/settings',{address:alice.address,showNsfw:true},viewer.token)
-      .set('Origin',config.origin).expect(401);
-    await images().get(base+'/image.webp').set('Authorization','Bearer '+viewer.token).expect(404);
-    assert.equal((await settings({showNsfw:true}).expect(201)).body.showNsfw,true);
-    const restored = await settings({}).expect(201);
-    assert.equal(restored.body.showNsfw,true);
-    assert.equal(restored.headers['set-cookie'],undefined);
-    await post('/attachments',{cids:[row.cid]},viewer.token).expect(401);
-    // A linked profile stays intact. Only the reference returned to each viewer changes.
+    await images().get(base+'/status').expect(200, {visibility:'visible',nsfw:true});
+    await post('/auth/challenge',{address:alice.address,purpose:'nsfw'}).expect(400);
+    await post('/auth/viewer/settings',{address:alice.address}).expect(404);
+    for (const name of ['image.webp','thumb.webp']) {
+      await images().get(base+'/'+name).expect(404);
+      await images().get(base+'/nsfw-'+name).expect(302);
+      await images().get(base+'/nsfw-'+name).set('Authorization','Bearer '+token).expect(302);
+    }
     const profile = async session => {
       const req = api().get(path+'/batch').query({addresses:alice.address});
       if (session) req.set('Authorization','Bearer '+session);
@@ -499,83 +478,17 @@ test('flagged uploads can be attached but only a signed opt-in can read them', {
     assert.ok(before.avatar_cid && before.cover_cid);
     await db.query("UPDATE profile_media_assets SET screen_status='review' WHERE scope=$1 AND cid=ANY($2::text[])",
       [config.scope,[before.avatar_cid,before.cover_cid]]);
-    for (const session of [undefined, token]) {
-      const hidden = await profile(session);
-      assert.equal(hidden.avatar_cid,null);
-      assert.equal(hidden.cover_cid,null);
-    }
-    assert.deepEqual(await profile(viewer.token),before);
+    const flagged = await profile();
+    assert.deepEqual(await profile(token), flagged);
+    assert.equal(before.avatar_nsfw, false);
+    assert.equal(flagged.avatar_nsfw, true);
+    assert.equal(flagged.cover_nsfw, true);
+    assert.equal(flagged.avatar_cid, before.avatar_cid);
+    assert.equal(flagged.cover_cid, before.cover_cid);
+    assert.match(flagged.avatarurl, /\/nsfw-image\.webp$/);
     await db.query("UPDATE profile_media_assets SET screen_policy='outdated' WHERE scope=$1 AND cid=$2",
       [config.scope,before.avatar_cid]);
-    assert.equal((await profile(viewer.token)).avatar_cid,null);
-    await images().get('/profile-images/images/'+before.avatar_cid+'/thumb.webp')
-      .set('Authorization','Bearer '+viewer.token).expect(404);
-    for (const name of ['image.webp','thumb.webp']) {
-      global.fetch = async () => new Response(name,{headers:{'content-length':String(name.length)}});
-      await images().get(base+'/'+name).expect(404);
-      await images().get(base+'/'+name).set('Authorization','Bearer '+token).expect(404);
-      const res = await images().get(base+'/'+name).set('Authorization','Bearer '+viewer.token)
-        .expect('Cache-Control','private, no-store').expect(200);
-      assert.equal(res.headers.location,undefined);
-      assert.equal(res.body.toString(),name);
-    }
-    const logout = await post('/auth/viewer/logout',{},viewer.token)
-      .set('Origin',config.origin).set('Cookie',cookie.split(';')[0]).expect(201);
-    assert.match(logout.headers['set-cookie'][0], /Expires=Thu, 01 Jan 1970/);
-    await settings({}).expect(401);
-    await settings({}).expect(401);
-    assert.equal((await profile(viewer.token)).cover_cid,null);
-    await images().get(base+'/image.webp').set('Authorization','Bearer '+viewer.token).expect(404);
-  } finally { storage.transport.request = original; global.fetch = get; }
-});
-
-test('viewer routes respect the wallet site and deployment allowlists', () => {
-  const media = {...config, origins: [config.origin, 'https://preview.example']};
-  assert.deepEqual(viewerOrigins(media, true), media.origins);
-  assert.deepEqual(viewerOrigins(media, [config.origin,'https://other.example']), [config.origin]);
-  assert.deepEqual(viewerOrigins(media, ['https://other.example']), []);
-  assert.deepEqual(viewerOrigins({enabled:false}, true), []);
-});
-
-test('preferences follow the wallet across logins and opt-out revokes every viewer', {skip:!url}, async () => {
-  await db.query('DELETE FROM profile_media_rates WHERE scope=$1', [config.scope]);
-  const signIn = async wallet => {
-    const {body} = await post('/auth/challenge',{address:wallet.address,purpose:'nsfw'}).expect(201);
-    const signature = Buffer.from(await wallet.signMessage(body.message)).toString('hex');
-    const login = await post('/auth/viewer/verify',{id:body.id,signature}).set('Origin',config.origin).expect(201);
-    const session = login.body;
-    return {
-      ...session,
-      change: showNsfw => post('/auth/viewer/settings',{address:wallet.address, showNsfw})
-        .set('Cookie',login.headers['set-cookie'][0].split(';')[0]).set('Origin',config.origin),
-    };
-  };
-  const auth = app.get(ProfileMediaAuth);
-  const first = await signIn(alice);
-  await first.change(true).expect(201);
-  assert.ok(first.expiresAt > Date.now()+1800000);
-  await db.query("UPDATE profile_media_auth SET expires_at=now()+interval '5 minutes' WHERE scope=$1 AND id=$2",
-    [config.scope, 'settings:'+auth.hash(first.token)]);
-  const refresh = await first.change().expect(201);
-  assert.ok(refresh.body.expiresAt > Date.now()+1800000);
-  assert.match(refresh.headers['set-cookie'][0], /HttpOnly; Secure; SameSite=Strict/);
-  const next = await signIn(alice);
-  const other = await signIn(bob);
-  assert.equal(next.showNsfw,true);
-  assert.equal(other.showNsfw,false);
-  assert.equal(await auth.viewerActive(auth.hash(other.token)),false);
-  assert.equal(await auth.viewerActive(auth.hash(first.token)),true);
-  await next.change(false).expect(201);
-  assert.equal(await auth.viewerActive(auth.hash(first.token)),false);
-  assert.equal(await auth.viewerActive(auth.hash(next.token)),false);
-  assert.equal((await signIn(alice)).showNsfw,false);
-  await other.change(true).expect(201);
-  await post('/auth/viewer/logout',{},other.token).set('Origin',config.origin).expect(201);
-  await other.change(false).expect(401);
-  const renewed = await signIn(bob);
-  assert.equal(renewed.showNsfw,true);
-  await db.query("UPDATE profile_media_auth SET expires_at=now() WHERE scope=$1 AND address=$2 AND kind='session'",[config.scope,bob.address]);
-  await renewed.change(false).expect(401);
-  assert.equal(await auth.viewerActive(auth.hash(renewed.token)),false);
-  assert.equal((await signIn(bob)).showNsfw,true);
+    assert.equal((await profile()).avatar_cid,null);
+    await images().get('/profile-images/images/'+before.avatar_cid+'/nsfw-thumb.webp').expect(404);
+  } finally { storage.transport.request = original; }
 });

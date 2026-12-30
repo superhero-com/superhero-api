@@ -4,8 +4,7 @@
  *
  * This API is intentionally **public**: it is consumed from browsers by
  * third-party dashboards, explorers, and apps we do not know about in
- * advance. Cookie-authenticated viewer routes have a separate, narrower
- * allowlist that also respects any configured deployment restrictions.
+ * advance.
  *
  * Behaviour:
  *  - unset / empty → `true` (allow every origin; the default)

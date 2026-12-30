@@ -50,7 +50,7 @@ export function creatorContent(short: ShortRecord, demoAutoApprove = false) {
     id: short.id,
     creator: short.creator,
     title: short.title,
-    ...(flagged(short) ? { nsfw: true } : {}),
+    nsfw: flagged(short),
     topic: short.reviewedTopic || short.topic,
     cid: short.cid,
     bytes: short.bytes,

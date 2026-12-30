@@ -30,12 +30,7 @@ async function bootstrap() {
   const origins = ['http://localhost:5180', 'http://127.0.0.1:5180'];
   app.enableCors({
     origin: origins,
-    allowedHeaders: [
-      'Content-Type',
-      'X-Shorts-Local',
-      'Authorization',
-      'X-NSFW-Viewer',
-    ],
+    allowedHeaders: ['Content-Type', 'X-Shorts-Local', 'Authorization'],
     methods: ['GET', 'POST', 'OPTIONS'],
   });
   app.use((req: Request, res: Response, next: NextFunction) => {

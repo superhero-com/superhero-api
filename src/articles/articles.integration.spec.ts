@@ -589,9 +589,6 @@ d('articles on chain and IPFS (integration)', () => {
     const deliver = jest
       .spyOn(remote, 'location')
       .mockResolvedValue('temporary-ticket');
-    const restricted = jest
-      .spyOn(remote, 'restrictedImage')
-      .mockResolvedValue(Buffer.from('private'));
     const covers = new ArticleCovers(
       ds as any,
       app.get(ArticlesReader),
@@ -619,7 +616,7 @@ d('articles on chain and IPFS (integration)', () => {
       });
       expect(
         await Promise.all([ready(img('b')), ready(img('b')), ready(img('c'))]),
-      ).toEqual(['visible', 'visible', 'hidden']);
+      ).toEqual(['visible', 'visible', 'visible']);
       expect(transfer).toHaveBeenCalledTimes(2);
       expect(transfer.mock.calls.map((call) => call[1])).toEqual(
         expect.arrayContaining([
@@ -641,11 +638,14 @@ d('articles on chain and IPFS (integration)', () => {
       await expect(assets.image(img('c'), 'image.webp')).rejects.toMatchObject({
         status: 404,
       });
-      expect(restricted).not.toHaveBeenCalled();
-      await expect(assets.image(img('c'), 'image.webp', true)).resolves.toEqual(
-        Buffer.from('private'),
+      await expect(assets.visibility(img('c'))).resolves.toEqual({
+        visibility: 'visible',
+        nsfw: true,
+      });
+      await expect(assets.image(img('c'), 'nsfw-image.webp')).resolves.toBe(
+        'temporary-ticket',
       );
-      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(deliver).toHaveBeenCalledTimes(2);
       expect(
         await ds.query('SELECT cid FROM profile_media_assets WHERE scope=$1', [
           media.scope,
@@ -657,9 +657,9 @@ d('articles on chain and IPFS (integration)', () => {
         VALUES ($1,$2,$3,'post',true,now())`,
         [media.scope, img('b'), ALICE],
       );
-      await expect(
-        assets.image(img('b'), 'image.webp', true),
-      ).rejects.toMatchObject({ status: 404 });
+      await expect(assets.image(img('b'), 'image.webp')).rejects.toMatchObject({
+        status: 404,
+      });
       await ds.query('DELETE FROM profile_media_assets WHERE scope=$1', [
         media.scope,
       ]);
@@ -667,7 +667,7 @@ d('articles on chain and IPFS (integration)', () => {
         flagged.id,
       ]);
       await expect(
-        assets.image(img('c'), 'image.webp', true),
+        assets.image(img('c'), 'nsfw-image.webp'),
       ).rejects.toMatchObject({ status: 404 });
       await publish(alice, ALICE, {
         title: 'Cover removed',
@@ -677,7 +677,7 @@ d('articles on chain and IPFS (integration)', () => {
       await expect(assets.image(img('b'), 'thumb.webp')).rejects.toMatchObject({
         status: 404,
       });
-      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(deliver).toHaveBeenCalledTimes(2);
     } finally {
       await covers.onModuleDestroy();
     }
@@ -712,7 +712,7 @@ d('articles on chain and IPFS (integration)', () => {
         visibility: 'pending',
       });
       await expect(
-        assets.image(img('a'), 'image.webp', true),
+        assets.image(img('a'), 'nsfw-image.webp'),
       ).rejects.toMatchObject({ status: 404 });
       expect(request).toHaveBeenCalledTimes(1);
     } finally {

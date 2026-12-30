@@ -54,7 +54,7 @@ test('original-file playback keeps canonical CID and original size while exposin
   let publication = { cid, creator: short.creator, size: 5000n, withdrawn: false };
   const chain = { release: { network: 'ae_uat', contract: 'ct_fixture' }, state: { contract: 'ct_fixture', shorts: [short] }, read: async () => publication };
   const service = new ShortsService(chain);
-  assert.deepEqual(await service.playbackDescriptor(short.id), { id: short.id, cid, network: 'ae_uat', contract: 'ct_fixture', bytes: 5000, original, derivatives, files });
+  assert.deepEqual(await service.playbackDescriptor(short.id), { id: short.id, nsfw: false, cid, network: 'ae_uat', contract: 'ct_fixture', bytes: 5000, original, derivatives, files });
   for (const changed of [{ ...publication, cid: delivery }, { ...publication, size: 500n }]) {
     const saved = publication; publication = changed;
     await assert.rejects(service.playbackDescriptor(short.id), { status: 404 }); publication = saved;
@@ -152,22 +152,20 @@ test('approved content is playable, but revocation and a pending rescan immediat
   f.short.moderation = 'approved';
   f.short.safety = { status: 'review', evidenceHash: 'current' };
   f.short.visualReviewHash = 'current';
-  await assert.rejects(f.service.shared(f.short.id), { status: 404 });
-  assert.equal((await f.service.shared(f.short.id, '', true)).status, 'active');
+  assert.equal((await f.service.shared(f.short.id)).status, 'active');
   f.short.moderation = 'rejected';
   await assert.rejects(f.service.playbackDescriptor(f.short.id), { status: 404 });
 });
 
-test('a flagged original can be published without unlocking it for anonymous viewers', async () => {
+test('a published flagged original carries its classification until removed', async () => {
   const f = fixture({ moderation: 'pending', duration: 2 });
   f.short.safety = require('./testing/visual-evidence.cjs').visualEvidence(f.short, 'blocked');
   await f.service.publish('creator', f.short.id);
   assert.deepEqual(f.effects, ['pin', 'publish', 'enqueue']);
   assert.equal(f.short.safety.status, 'blocked');
-  await assert.rejects(f.service.shared(f.short.id), { status: 404 });
-  assert.equal((await f.service.shared(f.short.id, '', true)).nsfw, true);
+  assert.equal((await f.service.shared(f.short.id)).nsfw, true);
   f.short.moderation = 'rejected';
-  await assert.rejects(f.service.shared(f.short.id, '', true), { status: 404 });
+  await assert.rejects(f.service.shared(f.short.id), { status: 404 });
 });
 
 test('safety is rechecked after asynchronous storage or chain work', async () => {

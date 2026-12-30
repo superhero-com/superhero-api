@@ -24,7 +24,7 @@ export function applyAutomaticApproval(short: ShortRecord) {
   if (!canAutomaticallyApprove(short)) return false;
   short.moderation = 'approved';
   short.reviewReason = flagged(short)
-    ? 'Flagged by the scanner. Only available to opted-in viewers.'
+    ? 'Flagged by the scanner. Hidden by default in Superhero.'
     : 'Approved automatically: the video passed automated review.';
   short.automaticApproval = {
     policy: flagged(short) ? 'nsfw-viewer-v1' : 'visual-review-v1',

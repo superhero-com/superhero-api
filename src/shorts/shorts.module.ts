@@ -161,8 +161,6 @@ export class ShortsTestnetModule implements NestModule {
           ShortsPrivateInputCleanupControlController,
         ],
         imports: [
-          (await import('../profile-media/profile-media-core.module'))
-            .ProfileMediaCoreModule,
           ProfileSpendQueueModule,
           ShortsServiceModule,
           ShortsWorkerApiModule,
